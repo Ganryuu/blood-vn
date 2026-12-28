@@ -1,0 +1,21 @@
+/// `tools`: the four tool packages served to agents over the Model Context Protocol, as one
+/// program on stdio: `blood-vn-tools`.
+Package {
+    name: "tools"
+    version: "0.1.0"
+    entry: "tools.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net]
+    deps: [
+        Dep { name: "crawl", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net] }
+        Dep { name: "pix", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "sound", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "words", caps: [.Fs, .Stdio, .Env, .Clock] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [
+        Dep { name: "zip", source: .Blood }
+    ]
+}

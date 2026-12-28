@@ -1,0 +1,234 @@
+/// The tools as an agent sees them: names, what each is for, and the JSON schema of its
+/// arguments. The words here are all a model knows about a tool before it calls one, so they
+/// say what the tool is for in a story project, what comes back, and what it will not do.
+namespace tools
+
+/// Which library answers a tool.
+@derive(Copy, Eq, Show)
+pub enum Family {
+    Web
+    Pictures
+    Sound
+    Words
+}
+
+/// One tool as it is offered.
+pub struct Spec {
+    pub name: str
+    pub family: Family
+    /// One line, for `--list` and as the tool's title.
+    pub summary: str
+    /// What a model is told.
+    pub description: str
+    /// The JSON schema of its arguments.
+    pub schema: str
+    /// Whether it leaves the tool folder and the saved words as they were.
+    pub read_only: bool = false
+    /// Whether it replaces a file that is already where it writes.
+    pub overwrites: bool = false
+    /// Whether it reaches the internet.
+    pub online: bool = false
+}
+
+priv const PATHS: str = "Paths are relative to the tool folder the server was started with; a path that leaves that folder is refused."
+
+/// Every tool, in the order it is listed.
+pub fn specs() -> Vec<Spec> {
+    [
+        Spec {
+            name: "crawl_site"
+            family: .Web
+            summary: "Crawl a website and list each page's pictures, sounds, films and licence hints"
+            description: "Fetch a web page and the pages it links to on the same site, politely, and report for each page its title, its pictures, sounds and films (address, kind, alt text) and any sign that they may be reused (a rel=license link, a Creative Commons link, words such as CC0 or public domain). Use it to find backgrounds, sprites, music and voice clips for a visual novel, then fetch the ones you want with download_file. robots.txt is always obeyed, requests to one site are spaced out, and addresses on private networks are refused. A licence hint is a reason to read the page, not a licence. Returns counts of links, not the links."
+            schema: r#"{"type":"object","properties":{
+                "url":{"type":"string","description":"Where to start: an http:// or https:// address. The crawl stays on this site."},
+                "max_pages":{"type":"integer","minimum":1,"maximum":200,"default":10,"description":"Stop after this many pages."},
+                "max_depth":{"type":"integer","minimum":0,"maximum":16,"default":1,"description":"How many links away from the start to go. 0 fetches only the start page."},
+                "delay_ms":{"type":"integer","minimum":250,"maximum":10000,"default":500,"description":"Milliseconds between two requests to the site. Less than 250 is raised to 250."},
+                "max_media":{"type":"integer","minimum":0,"maximum":100,"default":20,"description":"The most media listed for one page; media_found says how many there were."},
+                "max_seconds":{"type":"integer","minimum":5,"maximum":900,"default":120,"description":"Stop the crawl after this long and return what it has."}
+            },"required":["url"],"additionalProperties":false}"#
+            read_only: true
+            online: true
+        }
+        Spec {
+            name: "download_file"
+            family: .Web
+            summary: "Download one file from the internet into the tool folder"
+            description: "Fetch one address, following redirects, and write what it holds to a file: a picture, a sound, anything. Nothing is written when the answer is not a success or is larger than max_bytes. robots.txt is obeyed and addresses on private networks are refused. $PATHS Check that you may use a file before you put it in a story."
+            schema: r#"{"type":"object","properties":{
+                "url":{"type":"string","description":"The http:// or https:// address of the file."},
+                "path":{"type":"string","description":"Where to write it, for example assets/bg/harbour.jpg. Folders on the way are made. A file already there is replaced."},
+                "max_bytes":{"type":"integer","minimum":1,"maximum":200000000,"default":20000000,"description":"Refuse a file larger than this."}
+            },"required":["url","path"],"additionalProperties":false}"#
+            overwrites: true
+            online: true
+        }
+        Spec {
+            name: "image_info"
+            family: .Pictures
+            summary: "Say what a picture file holds: format, size, transparency, colours"
+            description: "Read a picture (PNG, JPEG, WebP, GIF, BMP, QOI or PPM) and report its format, width and height, file size, whether any pixel is transparent, whether it is greyscale, and its colour count when that is 256 or fewer. Use it before compress_image to decide on a size. $PATHS"
+            schema: r#"{"type":"object","properties":{
+                "path":{"type":"string","description":"The picture, for example assets/bg/harbour.png."}
+            },"required":["path"],"additionalProperties":false}"#
+            read_only: true
+        }
+        Spec {
+            name: "compress_image"
+            family: .Pictures
+            summary: "Shrink a picture to fit a size and write it in the smallest format that still looks the same"
+            description: "Resize a picture to fit inside max_width by max_height (never enlarging, keeping its shape) and write it again. With format auto it tries JPEG, PNG, palette PNG and lossless WebP, decodes each result, measures it against the original, and keeps the smallest that still scores a multi-scale SSIM of 0.99; pictures with transparency stay PNG or WebP. A visual novel background wants max_width 1280 and max_height 720. With format auto the written file takes the chosen format's extension, so read `output` in the result and use that name in the story. $PATHS"
+            schema: r#"{"type":"object","properties":{
+                "input":{"type":"string","description":"The picture to read."},
+                "output":{"type":"string","description":"Where to write. With format auto the extension is replaced by the chosen format's (.jpg, .png or .webp). A file already there is replaced; it may be the input itself."},
+                "max_width":{"type":"integer","minimum":0,"maximum":16384,"default":0,"description":"Widest the result may be, in pixels. 0 means no limit."},
+                "max_height":{"type":"integer","minimum":0,"maximum":16384,"default":0,"description":"Tallest the result may be, in pixels. 0 means no limit."},
+                "format":{"type":"string","enum":["auto","jpeg","png","png8","webp"],"default":"auto","description":"auto picks the smallest that holds the quality floor. jpeg has no transparency. png is lossless. png8 is a PNG with a palette of 256 colours. webp is lossless WebP."},
+                "quality":{"type":"integer","minimum":0,"maximum":100,"default":0,"description":"JPEG quality, 1 to 100. 0 searches for the lowest quality from 75 to 95 that holds the floor."}
+            },"required":["input","output"],"additionalProperties":false}"#
+            overwrites: true
+        }
+        Spec {
+            name: "audio_info"
+            family: .Sound
+            summary: "Measure a WAV or FLAC file: length, sample rate, loudness (LUFS) and peaks"
+            description: "Read a WAV or FLAC file and report its format, sample rate, channels, length in seconds, integrated loudness in LUFS (ITU-R BS.1770), true peak and loudness range. Use it to check a clip before and after preparing it. $PATHS"
+            schema: r#"{"type":"object","properties":{
+                "path":{"type":"string","description":"The sound file, for example assets/voice/line-03.wav."}
+            },"required":["path"],"additionalProperties":false}"#
+            read_only: true
+        }
+        Spec {
+            name: "prepare_voice"
+            family: .Sound
+            summary: "Make a voice line ready for a story: mono, silence trimmed, levelled to -16 LUFS"
+            description: "Turn a recorded or synthesised voice line into one ready to ship: one channel, rumble below 80 Hz removed, silence cut from both ends, short fades so the cuts do not click, and loudness brought to -16 LUFS with true peaks under -1 dBTP, so every line in a story plays at the same level. Reads WAV or FLAC; the output's extension (.wav or .flac) picks the format, and FLAC is smaller. The result reports the levels before and after and each step taken. $PATHS"
+            schema: r#"{"type":"object","properties":{
+                "input":{"type":"string","description":"The voice recording to read (WAV or FLAC)."},
+                "output":{"type":"string","description":"Where to write; must end in .wav or .flac and must not be the input file."}
+            },"required":["input","output"],"additionalProperties":false}"#
+            overwrites: true
+        }
+        Spec {
+            name: "prepare_soundtrack"
+            family: .Sound
+            summary: "Make a music track ready for a story: levelled to -20 LUFS, faded or made to loop"
+            description: "Turn a piece of music into a bed for a story: loudness brought to -20 LUFS (4 LU under the voices, so speech stays clear) with true peaks under -1 dBTP, and either a short fade in and a one second fade out, or, with loop_ms, a seamless loop: that much of its end is crossfaded into its start, so the track can repeat without a click and is shorter by that much. Reads WAV or FLAC; the output's extension (.wav or .flac) picks the format. $PATHS"
+            schema: r#"{"type":"object","properties":{
+                "input":{"type":"string","description":"The music to read (WAV or FLAC)."},
+                "output":{"type":"string","description":"Where to write; must end in .wav or .flac and must not be the input file."},
+                "loop_ms":{"type":"integer","minimum":0,"maximum":30000,"default":0,"description":"0: the track plays once, with faded ends. Above 0: make it loop, crossfading this many milliseconds of its end into its start; 2000 suits most music."}
+            },"required":["input","output"],"additionalProperties":false}"#
+            overwrites: true
+        }
+        Spec {
+            name: "mix_voice_over_music"
+            family: .Sound
+            summary: "Lay a voice line over music, lowering the music while the voice plays"
+            description: "Mix a voice file over a music file into one file. The music drops by 12 dB just before the voice starts and comes back after it ends (sidechain ducking), and the result is kept under -1 dBTP. Use it to hear how a line sits on its bed, or to make a narrated intro. A voice at another sample rate is resampled to the music's. Reads WAV or FLAC; the output's extension (.wav or .flac) picks the format. $PATHS"
+            schema: r#"{"type":"object","properties":{
+                "music":{"type":"string","description":"The music bed (WAV or FLAC)."},
+                "voice":{"type":"string","description":"The voice line (WAV or FLAC)."},
+                "output":{"type":"string","description":"Where to write; must end in .wav or .flac and must not be either input."},
+                "at_ms":{"type":"integer","minimum":0,"default":0,"description":"Where in the music the voice begins, in milliseconds."}
+            },"required":["music","voice","output"],"additionalProperties":false}"#
+            overwrites: true
+        }
+        Spec {
+            name: "lookup_word"
+            family: .Words
+            summary: "Look a Japanese word up in the installed dictionaries, by spelling or reading"
+            description: "Find the dictionary entries whose term or reading is exactly the text given, best first: entries spelled that way before entries only read that way, then the more common. Each entry has the term, its reading in kana, its meanings, and part-of-speech tags. Use it to check a word's reading and meaning before putting it in a story for a learner. It does not undo inflection: for a conjugated form such as 食べられなかった, or to find the word at a place in a sentence, use scan_text. The dictionaries are the Yomitan-format ones installed on this machine; with none installed the call says so."
+            schema: r#"{"type":"object","properties":{
+                "term":{"type":"string","description":"The word in its dictionary form, in kanji or kana: 約束, やくそく."},
+                "limit":{"type":"integer","minimum":1,"maximum":50,"default":5,"description":"The most entries to return."}
+            },"required":["term"],"additionalProperties":false}"#
+            read_only: true
+        }
+        Spec {
+            name: "scan_text"
+            family: .Words
+            summary: "Find the dictionary word that starts at a place in Japanese text, undoing inflection"
+            description: "Do what a pop-up dictionary does under the cursor: starting at character `at` of the text, find the longest stretch that is a word, trying the text as written and every dictionary form it could be an inflection of. 守られた at the start of a sentence gives 守る with inflections [passive, past]. Hits come longest first, each with the stretch matched, its dictionary form, the inflections between them and the entries. Furigana markup of the story format ({漢字|かんじ}) is removed first, and `at` counts characters of what is left. To read a whole sentence, call again at `at` plus the `chars` of the hit you accept."
+            schema: r#"{"type":"object","properties":{
+                "text":{"type":"string","description":"Japanese text, at most 4000 bytes: a sentence or a line of a story."},
+                "at":{"type":"integer","minimum":0,"default":0,"description":"The character to start at, counting from 0."},
+                "limit":{"type":"integer","minimum":1,"maximum":32,"default":8,"description":"The most entries the hits carry between them."}
+            },"required":["text"],"additionalProperties":false}"#
+            read_only: true
+        }
+        Spec {
+            name: "save_word"
+            family: .Words
+            summary: "Save a word to the reader's list of words to learn"
+            description: "Keep a word in the reader's saved words, the list the visual novel app shows and that later stories are asked to practise. A reading or meaning left out is taken from the best dictionary entry. Saving a word that is already saved updates the fields given and keeps its counts. Returns the word as stored."
+            schema: r#"{"type":"object","properties":{
+                "word":{"type":"string","description":"The word in its dictionary form: 約束."},
+                "reading":{"type":"string","description":"Its reading in kana. Left out, the dictionary's is used."},
+                "meaning":{"type":"string","description":"A short meaning. Left out, the dictionary's first sense is used."},
+                "sentence":{"type":"string","description":"The sentence the word was met in."},
+                "story":{"type":"string","description":"The story it came from: its folder name or title."}
+            },"required":["word"],"additionalProperties":false}"#
+        }
+        Spec {
+            name: "saved_words"
+            family: .Words
+            summary: "List the words the reader has saved, newest first"
+            description: "List the reader's saved words, the most recently saved first, each with its reading, meaning, the sentence and story it came from, and how often the reader looked it up again or got it wrong. `total` says how many there are in all."
+            schema: r#"{"type":"object","properties":{
+                "limit":{"type":"integer","minimum":1,"maximum":500,"default":50,"description":"The most words to return."}
+            },"additionalProperties":false}"#
+            read_only: true
+        }
+        Spec {
+            name: "hardest_words"
+            family: .Words
+            summary: "The saved words the reader struggles with most, ready to put in the next story"
+            description: "Return the saved words that give the reader the most trouble (a miss counts three times a lookup; ties go to the word seen most recently), so the next story can use them again. Besides the list it returns `practise`, the same words as word:reading:meaning,word:reading:meaning, which is exactly what the app's \"Words to practise\" box and `blood-vn-cli new --words` take."
+            schema: r#"{"type":"object","properties":{
+                "n":{"type":"integer","minimum":1,"maximum":100,"default":10,"description":"How many words."}
+            },"additionalProperties":false}"#
+            read_only: true
+        }
+    ]
+}
+
+/// The tool called `name`, if there is one.
+pub fn spec(name: str) -> Option<Spec> {
+    for s in specs() {
+        if s.name == name { return .Some(s.clone()) }
+    }
+    .None
+}
+
+/// What a client is told about the whole server when it connects.
+pub const INSTRUCTIONS: str = "Tools for making a visual novel for learners of Japanese: find and download media (crawl_site, download_file), shrink pictures (image_info, compress_image), prepare sound (audio_info, prepare_voice, prepare_soundtrack, mix_voice_over_music), and look up and save Japanese words (lookup_word, scan_text, save_word, saved_words, hardest_words). Every file path is relative to one tool folder, and paths that leave it are refused."
+
+/// The tools as the MCP session lists them.
+pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    let tools: Vec<mcp.Tool> = []
+    for s in specs() {
+        let schema = mcp.Schema.parse(s.schema)?
+        let notes = mcp.Tool.Annotations {
+            title: .Some(s.summary.clone())
+            read_only_hint: .Some(s.read_only)
+            destructive_hint: .Some(s.overwrites)
+            open_world_hint: .Some(s.online)
+        }
+        tools.push(mcp.Tool.new(s.name.clone(), s.description.clone(), move schema).with_annotations(move notes))
+    }
+    mcp.Catalog.new(tools: move tools)?
+}
+
+/// The tools in a table for a person: one line each.
+pub fn listing() -> str {
+    let out: str = ""
+    for s in specs() {
+        out.push(s.name)
+        for _ in s.name.len()..22 { out.push(" ") }
+        out.push(s.summary)
+        out.push("\n")
+    }
+    out
+}

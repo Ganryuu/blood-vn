@@ -1,0 +1,221 @@
+/// The `blood-vn-crawl` program: `blood build crawl.main -o bin/blood-vn-crawl`.
+namespace crawl
+
+priv const USAGE: str = "usage: blood-vn-crawl <command>
+  crawl URL... [options]     crawl from the URLs, one JSON object per page per line on stdout
+  fetch URL -o FILE [options] download one file, and print its JSON line
+  --help, --version
+
+options for crawl (defaults are gentle: 4 requests a second to one site, at most):
+  --max-pages N         stop after N pages (100)
+  --max-depth N         links to follow away from the URLs given; 0 fetches only those (3)
+  --max-bytes N         read at most N bytes of a page; longer ones are cut there (4194304)
+  --concurrency N       requests in flight at once, over all sites (16)
+  --per-host N          requests in flight at once to one site, when --delay is 0 (2)
+  --delay MS            milliseconds between two requests to one site (250)
+  --allow HOST          also follow links to HOST; .example.com means every host under it;
+                        may be given more than once
+  --any-host            follow links to any site at all
+  --threads N           threads to fetch on (one for every 32 of --concurrency, up to the cores)
+  -o FILE               write the JSON lines to FILE instead of stdout
+  --summary             end the output with a {\"summary\":{..}} line
+  --quiet               do not print the summary sentence on stderr
+
+options for both:
+  --timeout MS          give up on a request after this long (30000)
+  --connect-timeout MS  give up on a connection after this long (10000)
+  --no-robots           do not ask robots.txt what may be fetched
+  --allow-private       connect to private and loopback addresses (a site on this machine)
+  --user-agent TEXT     the name given to servers (blood-vn-crawl/0.1)
+
+fetch reads at most 67108864 bytes unless --max-bytes says otherwise, and writes no file when
+the answer is not a 2xx or is longer than that.
+"
+
+/// Something wrong with the command line, in words for the person who typed it.
+priv struct Problem {
+    message: str
+}
+
+/// What the command line asked for.
+priv struct Request {
+    config: Config
+    /// Where output goes. Empty for stdout.
+    output: str = ""
+    summary: bool = false
+    quiet: bool = false
+}
+
+priv fn number(flag: str, value: str) -> u64 fails { Problem } {
+    std.num.parse_u64(value) catch { _ => fail Problem { message: "$flag takes a whole number, not `$value`" } }
+}
+
+priv fn fault_words(why: UrlFault) -> str {
+    match why {
+        .Empty => "it is empty"
+        .Scheme => "it must start with http:// or https://"
+        .Host => "its host is not one"
+        .Port => "its port is not one"
+        .TooLong => "it is too long"
+    }
+}
+
+/// Reads the arguments after the command name.
+priv fn parse(args: Vec<str>, fetching: bool) -> Request fails { Problem } {
+    let req = Request { config: Config { seeds: [] } }
+    if fetching { req.config.max_body = 67108864 }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            req.config.seeds.push(arg)
+            continue
+        }
+        match arg {
+            "--any-host" => req.config.any_host = true
+            "--no-robots" => req.config.obey_robots = false
+            "--allow-private" => req.config.allow_private = true
+            "--summary" => req.summary = true
+            "--quiet" => req.quiet = true
+            _ => {
+                if i >= args.len() { fail Problem { message: "$arg needs a value, or is not an option" } }
+                let value = args[i].clone()
+                i += 1
+                match arg {
+                    "--max-pages" => req.config.max_pages = number(arg, value)?
+                    "--max-depth" => req.config.max_depth = number(arg, value)?
+                    "--max-bytes" => req.config.max_body = number(arg, value)?
+                    "--concurrency" => req.config.concurrency = std.num.clamp(number(arg, value)?, 1, 4096)
+                    "--per-host" => req.config.per_host = std.num.max(number(arg, value)?, 1)
+                    "--delay" => req.config.delay_ms = number(arg, value)?
+                    "--timeout" => req.config.timeout_ms = number(arg, value)?
+                    "--connect-timeout" => req.config.connect_ms = number(arg, value)?
+                    "--threads" => req.config.threads = number(arg, value)?
+                    "--allow" => req.config.allow.push(value)
+                    "--user-agent" => req.config.user_agent = value
+                    "-o" | "--output" => req.output = value
+                    _ => fail Problem { message: "unknown option $arg" }
+                }
+            }
+        }
+    }
+    if req.config.seeds.is_empty() { fail Problem { message: "no URL given" } }
+    for seed in req.config.seeds {
+        let _ = Url.parse(seed) catch { BadUrl { why } => fail Problem { message: "`$seed` is not a URL to fetch: ${fault_words(why)}" } }
+    }
+    if fetching && req.config.seeds.len() != 1 { fail Problem { message: "fetch takes one URL" } }
+    if fetching && req.output.is_empty() { fail Problem { message: "fetch needs -o FILE" } }
+    req
+}
+
+/// Writes `bytes` to the output file when there is one, else to stdout.
+priv fn emit(file: Option<std.os.Fd>, bytes: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if bytes.len() == 0 { return true }
+    if file is .Some(fd) { return (try std.sys.Fs.write_all(fd, bytes)).is_ok() }
+    (try std.sys.Stdio.write_out(bytes)).is_ok()
+}
+
+priv fn cmd_crawl(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { Problem }
+{
+    let req = parse(args, false)?
+    let file: Option<std.os.Fd> = if req.output.is_empty() {
+        .None
+    } else {
+        .Some(std.sys.Fs.open(req.output, .Truncate) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("blood-vn-crawl: cannot write ${req.output}")
+                return 1
+            }
+        })
+    }
+    let buffer = std.bytes.Bytes.with_capacity(65536)
+    let good: u64 = 0
+    let writable = true
+    let flushed = std.sys.Clock.now()
+    let summary = run(req.config) { move page =>
+        if page.error.is_empty() && page.status > 0 { good += 1 }
+        page.push_json(mut buffer)
+        buffer.push_byte('\n')
+        // Lines leave in batches when pages come fast, and at once when they come slowly.
+        let now = std.sys.Clock.now()
+        if buffer.len() >= 32768 || now - flushed >= 50000000 {
+            writable = emit(file, buffer.view_of())
+            buffer.clear()
+            flushed = now
+        }
+        writable
+    }
+    if writable && req.summary {
+        summary.push_json(mut buffer)
+        buffer.push_byte('\n')
+    }
+    if writable { writable = emit(file, buffer.view_of()) }
+    if move file is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+    if !req.quiet { std.sys.Stdio.eprintln(summary.line()) }
+    if !writable {
+        std.sys.Stdio.eprintln("blood-vn-crawl: the output could not be written; the crawl was stopped")
+        return 1
+    }
+    if good > 0 { 0 } else { 1 }
+}
+
+priv fn cmd_fetch(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { Problem }
+{
+    let req = parse(args, true)?
+    let page = fetch(req.config.seeds[0], req.config)
+    if (try std.sys.Stdio.write_out("${page.json()}\n")) is .Err(_) {
+        std.sys.Stdio.eprintln("blood-vn-crawl: the output could not be written")
+        return 1
+    }
+    if !page.error.is_empty() {
+        std.sys.Stdio.eprintln("blood-vn-crawl: ${page.url}: ${page.error}")
+        return 1
+    }
+    if page.status < 200 || page.status >= 300 {
+        std.sys.Stdio.eprintln("blood-vn-crawl: ${page.url}: HTTP ${page.status}")
+        return 1
+    }
+    if page.truncated {
+        std.sys.Stdio.eprintln("blood-vn-crawl: ${page.url}: longer than ${req.config.max_body} bytes; nothing was written")
+        return 1
+    }
+    std.sys.Fs.write(req.output, page.body) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("blood-vn-crawl: cannot write ${req.output}")
+            return 1
+        }
+    }
+    if !req.quiet { std.sys.Stdio.eprintln("${page.body.len()} bytes of ${page.content_type} from ${page.final_url} -> ${req.output}") }
+    0
+}
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+{
+    provide { std.tasks.PoolTasks, http.DnsLookup } {
+        let args = std.os.args()
+        let command: str = if args.len() > 0 { args[0].clone() } else { "" }
+        try {
+            match command {
+                "crawl" => cmd_crawl(args)?
+                "fetch" => cmd_fetch(args)?
+                "--help" | "-h" | "help" => if (try std.sys.Stdio.write_out(USAGE)).is_ok() { 0 } else { 1 }
+                "--version" => if (try std.sys.Stdio.write_out("$USER_AGENT\n")).is_ok() { 0 } else { 1 }
+                _ => {
+                    std.sys.Stdio.eprintln(USAGE)
+                    2
+                }
+            }
+        } catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln("blood-vn-crawl: $message\nTry `blood-vn-crawl --help`.")
+                2
+            }
+        }
+    }
+}

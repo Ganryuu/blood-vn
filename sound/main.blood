@@ -1,0 +1,288 @@
+/// The `blood-vn-sound` program: the library on the command line, for agents and scripts.
+/// Every command prints one JSON report on standard output.
+namespace sound
+
+priv const USAGE: str = "usage: blood-vn-sound <command> ...
+
+  info FILE...                    format, length, loudness (LUFS) and peaks of each file
+  normalize IN OUT                bring to a loudness under a true-peak ceiling
+      [--target -16] [--ceiling -1] [--no-limiter] [--max-gain 40]
+  trim IN OUT                     cut silence from both ends
+      [--threshold -50] [--from-peak] [--keep 10]
+  fade IN OUT                     fade in and out          [--in MS] [--out MS]
+  resample IN OUT --rate HZ       change the sample rate
+  voice IN OUT                    voice line: one channel, high-pass, trim, fades, -16 LUFS
+      [--target -16] [--ceiling -1] [--highpass 80] [--threshold -50] [--keep 20]
+      [--fade-in 5] [--fade-out 30] [--rate HZ] [--stereo] [--no-limiter]
+                                  (the trim threshold counts down from the line's own peak)
+  soundtrack IN OUT               music bed: -20 LUFS, faded ends, or a seamless loop
+      [--target -20] [--ceiling -1] [--loop MS] [--fade-in 20] [--fade-out 1000]
+      [--rate HZ] [--no-limiter]
+  mix BED VOICE OUT               the voice over the bed, the bed ducked while it plays
+      [--at MS] [--duck -12] [--threshold -45] [--attack 80] [--hold 300] [--release 600]
+      [--voice-db 0] [--bed-db 0] [--target LUFS] [--ceiling -1]
+  vocal-cut IN OUT                crude: subtract right from left to drop a centred vocal
+  batch JOB IN_DIR OUT_DIR        JOB (voice, soundtrack, normalize, trim, fade, resample,
+      [--format wav|flac] [--jobs N]   vocal-cut) on every WAV and FLAC file in a folder, side
+                                  by side, with that job's options
+
+IN is a WAV or FLAC file; OUT ends in .wav or .flac. Levels are in dB, times in milliseconds.
+Any command that writes also takes:
+  --bits 16|24|32f   sample format to write (default: the input's; FLAC holds 16 or 24)
+  --rate HZ          resample first       --mono | --stereo   change the channel count first
+  --compact          print the report on one line
+Exit status: 0 done, 1 failed (the report says why), 2 the command line was wrong.
+"
+
+/// Options that take a value as their next argument.
+priv const VALUE_FLAGS: [str; 22] = [
+    "--target", "--ceiling", "--max-gain", "--threshold", "--keep", "--in", "--out", "--rate", "--highpass",
+    "--fade-in", "--fade-out", "--loop", "--at", "--duck", "--attack", "--hold", "--release", "--voice-db",
+    "--bed-db", "--bits", "--format", "--jobs",
+]
+
+/// Options that stand alone.
+priv const PLAIN_FLAGS: [str; 7] = ["--no-limiter", "--from-peak", "--stereo", "--mono", "--compact", "--help", "-h"]
+
+/// A command line that cannot be carried out as written.
+priv struct Usage {
+    priv message: str
+}
+
+priv fn known(list: [str], arg: str) -> bool {
+    for f in list {
+        if f == arg { return true }
+    }
+    false
+}
+
+priv fn has_flag(args: [str], flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+/// The value after `flag`, if the flag is given.
+priv fn flag_value(args: [str], flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// A number after `flag`, or `fallback` when the flag is absent.
+priv fn number_flag(args: [str], flag: str, fallback: f64) -> f64 fails { Usage } {
+    let .Some(text) = flag_value(args, flag) else { return fallback }
+    let x = std.num.parse_f64(text.trim()) catch { std.Malformed { .. } => fail Usage { message: "$flag takes a number, not `$text`" } }
+    if !std.f64.is_finite(x) { fail Usage { message: "$flag takes a number, not `$text`" } }
+    x
+}
+
+/// A whole number after `flag`, or `fallback` when the flag is absent.
+priv fn count_flag(args: [str], flag: str, fallback: u64) -> u64 fails { Usage } {
+    let .Some(text) = flag_value(args, flag) else { return fallback }
+    std.num.parse_u64(text.trim()) catch { _ => fail Usage { message: "$flag takes a whole number, not `$text`" } }
+}
+
+/// The arguments that are not options or their values, checking every option is one this
+/// program has.
+priv fn operands(args: [str]) -> Vec<str> fails { Usage } {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if known(VALUE_FLAGS, args[i]) {
+            if i + 1 >= args.len() { fail Usage { message: "${args[i]} needs a value" } }
+            i += 2
+            continue
+        }
+        if args[i].starts_with("--") && !known(PLAIN_FLAGS, args[i]) { fail Usage { message: "there is no option ${args[i]}" } }
+        if !known(PLAIN_FLAGS, args[i]) { out.push(args[i].clone()) }
+        i += 1
+    }
+    out
+}
+
+priv fn depth_flag(args: [str]) -> Option<Depth> fails { Usage } {
+    let .Some(text) = flag_value(args, "--bits") else { return .None }
+    let .Some(d) = Depth.from_name(text) else { fail Usage { message: "--bits takes 16, 24 or 32f, not `$text`" } }
+    .Some(d)
+}
+
+priv fn rate_flag(args: [str]) -> u32 fails { Usage } {
+    count_flag(args, "--rate", 0)?.to_u32()
+}
+
+/// The steps a job name and its options stand for.
+priv fn steps_for(job: str, args: [str]) -> Vec<Step> fails { Usage } {
+    let limiter = !has_flag(args, "--no-limiter")
+    if job == "voice" {
+        let v = Voice {}
+        return Voice {
+            target_lufs: number_flag(args, "--target", v.target_lufs)?
+            ceiling_db: number_flag(args, "--ceiling", v.ceiling_db)?
+            highpass_hz: number_flag(args, "--highpass", v.highpass_hz)?
+            trim: Trim {
+                threshold_db: number_flag(args, "--threshold", v.trim.threshold_db)?
+                from_peak: true
+                keep_ms: number_flag(args, "--keep", v.trim.keep_ms)?
+            }
+            fade_in_ms: number_flag(args, "--fade-in", v.fade_in_ms)?
+            fade_out_ms: number_flag(args, "--fade-out", v.fade_out_ms)?
+            rate: rate_flag(args)?
+            mono: !has_flag(args, "--stereo")
+            limiter
+        }.steps()
+    }
+    if job == "soundtrack" {
+        let s = Soundtrack {}
+        let steps: Vec<Step> = []
+        if has_flag(args, "--mono") { steps.push(.Mono) }
+        if has_flag(args, "--stereo") { steps.push(.Stereo) }
+        let rest = Soundtrack {
+            target_lufs: number_flag(args, "--target", s.target_lufs)?
+            ceiling_db: number_flag(args, "--ceiling", s.ceiling_db)?
+            loop_ms: number_flag(args, "--loop", 0.0)?
+            fade_in_ms: number_flag(args, "--fade-in", s.fade_in_ms)?
+            fade_out_ms: number_flag(args, "--fade-out", s.fade_out_ms)?
+            rate: rate_flag(args)?
+            limiter
+        }.steps()
+        for step in rest { steps.push(step) }
+        return steps
+    }
+    // The plain jobs: channel and rate changes first, then the one thing asked for.
+    let steps: Vec<Step> = []
+    if has_flag(args, "--mono") { steps.push(.Mono) }
+    if has_flag(args, "--stereo") { steps.push(.Stereo) }
+    let rate = rate_flag(args)?
+    if job == "resample" && rate == 0 { fail Usage { message: "resample needs --rate HZ" } }
+    if rate != 0 { steps.push(.Resample { rate }) }
+    if job == "normalize" {
+        let n = Normalize {}
+        steps.push(.Normalize(Normalize {
+            target_lufs: number_flag(args, "--target", n.target_lufs)?
+            ceiling_db: number_flag(args, "--ceiling", n.ceiling_db)?
+            limiter
+            max_gain_db: number_flag(args, "--max-gain", n.max_gain_db)?
+        }))
+    } else if job == "trim" {
+        let t = Trim {}
+        steps.push(.Trim(Trim {
+            threshold_db: number_flag(args, "--threshold", t.threshold_db)?
+            from_peak: has_flag(args, "--from-peak")
+            keep_ms: number_flag(args, "--keep", t.keep_ms)?
+        }))
+    } else if job == "fade" {
+        let in_ms = number_flag(args, "--in", 0.0)?
+        let out_ms = number_flag(args, "--out", 0.0)?
+        if !(in_ms > 0.0) && !(out_ms > 0.0) { fail Usage { message: "fade needs --in MS, --out MS, or both" } }
+        steps.push(.Fade { in_ms, out_ms })
+    } else if job == "vocal-cut" {
+        steps.push(.VocalCut)
+    } else if job != "resample" {
+        fail Usage { message: "there is no job called `$job`" }
+    }
+    steps
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+/// Carries out one command line and returns the exit status.
+priv fn dispatch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Usage, Error, std.sys.IoError } {
+    if args.len() == 0 || has_flag(args, "--help") || has_flag(args, "-h") || args[0] == "help" {
+        std.sys.Stdio.write_out(USAGE)?
+        return 0
+    }
+    let command = args[0].clone()
+    let rest: [str] = args[1..]
+    let ops = operands(rest)?
+    let pretty = !has_flag(rest, "--compact")
+    if command == "info" {
+        if ops.len() == 0 { fail Usage { message: "info takes one or more files" } }
+        if ops.len() == 1 {
+            print(inspect(ops[0])?.to_json(pretty))?
+            return 0
+        }
+        // Several files: one array, with a failed file as an entry that says why.
+        let failed = false
+        let out: str = "["
+        for i in 0..ops.len() {
+            if i > 0 { out.push(",") }
+            out.push(if pretty { "\n" } else { "" })
+            let one: str = try { inspect(ops[i])?.to_json(pretty) } catch {
+                Error { message } => {
+                    failed = true
+                    Error { message }.to_json(pretty)
+                }
+            }
+            out.push(one)
+        }
+        out.push(if pretty { "\n]" } else { "]" })
+        print(out)?
+        return if failed { 1 } else { 0 }
+    }
+    if command == "mix" {
+        if ops.len() != 3 { fail Usage { message: "mix takes a bed, a voice and a file to write" } }
+        let d = Duck {}
+        let job = MixJob {
+            duck: Duck {
+                depth_db: number_flag(rest, "--duck", d.depth_db)?
+                threshold_db: number_flag(rest, "--threshold", d.threshold_db)?
+                attack_ms: number_flag(rest, "--attack", d.attack_ms)?
+                hold_ms: number_flag(rest, "--hold", d.hold_ms)?
+                release_ms: number_flag(rest, "--release", d.release_ms)?
+                at_ms: number_flag(rest, "--at", d.at_ms)?
+                voice_db: number_flag(rest, "--voice-db", d.voice_db)?
+                bed_db: number_flag(rest, "--bed-db", d.bed_db)?
+            }
+            target_lufs: if flag_value(rest, "--target").is_some() { .Some(number_flag(rest, "--target", 0.0)?) } else { .None }
+            ceiling_db: number_flag(rest, "--ceiling", -1.0)?
+            depth: depth_flag(rest)?
+        }
+        print(mix_files(ops[0], ops[1], ops[2], job)?.to_json(pretty))?
+        return 0
+    }
+    if command == "batch" {
+        if ops.len() != 3 { fail Usage { message: "batch takes a job, a folder to read and a folder to write" } }
+        let steps = steps_for(ops[0], rest)?
+        let container: Option<Container> = match flag_value(rest, "--format") {
+            .Some(name) => match Container.of_path(".$name") {
+                .Some(k) => .Some(k)
+                .None => fail Usage { message: "--format takes wav or flac, not `$name`" }
+            }
+            .None => .None
+        }
+        let done = batch(ops[0], ops[1], ops[2], steps, container, depth_flag(rest)?, count_flag(rest, "--jobs", 0)?)?
+        print(done.to_json(pretty))?
+        return if done.failed() == 0 { 0 } else { 1 }
+    }
+    let steps = steps_for(command, rest)?
+    if ops.len() != 2 { fail Usage { message: "$command takes a file to read and a file to write" } }
+    print(convert(command, ops[0], ops[1], steps, depth_flag(rest)?)?.to_json(pretty))?
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let pretty = !has_flag(args, "--compact")
+        try { dispatch(args)? } catch {
+            Usage { message } => {
+                std.sys.Stdio.eprintln("blood-vn-sound: $message\nrun `blood-vn-sound --help` for the commands")
+                2
+            }
+            Error { message } => {
+                std.sys.Stdio.eprintln("blood-vn-sound: $message")
+                // The report goes to standard output even when it is a failure; if that is
+                // closed too, the exit status is all that is left to say so.
+                print(Error { message }.to_json(pretty)) catch { std.sys.IoError { .. } => return 1 }
+                1
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

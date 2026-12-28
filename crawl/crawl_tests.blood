@@ -1,0 +1,336 @@
+/// Whole crawls, run against a small site served from inside the test on 127.0.0.1. Nothing
+/// here leaves the machine.
+namespace crawl
+
+/// The services a crawl needs, as a program would provide them.
+priv bundle TestNet = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, std.tasks.PoolTasks }
+
+/// `<title>Zipped</title><a href="/from-gz">z</a>`, gzipped.
+priv const ZIPPED: [u8; 60] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03\xb3\x29\xc9\x2c\xc9\x49\xb5\x8b\xca\x2c\x28\x48\x4d\xb1\xd1\x87\xf0\x6c\x12\x15\x32\x8a\x52\xd3\x6c\x95\xf4\xd3\x8a\xf2\x73\x75\xd3\xab\x94\xec\xaa\x6c\xf4\x13\xed\x00\xa5\x31\x9b\xdd\x2d\x00\x00\x00"
+
+/// The test site. It remembers every path it was asked for.
+priv struct TestSite {
+    asked: Vec<str>
+    /// Answer for `/robots.txt` with a redirect to where the rules really are.
+    moved_robots: bool = false
+}
+
+priv fn html_reply(mut tx: std.bytes.Bytes, body: str, date: [u8], close: bool) {
+    http.write_bytes_response(mut tx, 200, "text/html; charset=utf-8", body, date, close)
+}
+
+priv fn redirect_reply(mut tx: std.bytes.Bytes, status: u16, to: str) {
+    tx.push_str("HTTP/1.1 $status Moved\r\nLocation: $to\r\nContent-Length: 0\r\n\r\n")
+}
+
+/// A page longer than the cap the truncation test crawls with: one link early, one at the end.
+priv fn big_page() -> str {
+    let out: str = "<title>Big</title><a href=\"/from-big\">early</a>"
+    for _ in 0..2000 { out.push("<p>padding padding padding padding padding padding</p>\n") }
+    out.push("<a href=\"/after-cut\">late</a>")
+    out
+}
+
+impl http.Handler for TestSite {
+    fn check_head(mut _site: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool { true }
+
+    fn handle(mut site: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let from = req.head.target.off.to_u64()
+        let path = std.text.from_utf8_lossy(rx[from..from + req.head.path_len.to_u64()])
+        site.asked.push(path.clone())
+        match path {
+            "/" => html_reply(mut tx, r#"<title>Home &amp; garden</title>
+<a href="/a">a</a> <a href="/b#part">b</a> <a href="/old">old</a> <a href="/private/secret">secret</a>
+<a href="/img/pic.png">picture</a> <a href="/missing">gone</a> <a href="/notes.txt">notes</a>
+<a href="http://other.example/x">elsewhere</a> <a href="mailto:x@site.example">mail</a> <a href="/loop">loop</a> <a href="/gz">gz</a>"#, date, close)
+            "/a" => html_reply(mut tx, "<title>A</title><a href=\"/b\">b</a><a href=\"/deep1\">down</a><a href=\"/\">home</a>", date, close)
+            "/b" => html_reply(mut tx, "<title>B</title><img src=\"/img/pic.png\" alt=\"A picture\"><p>Everything here is CC0.</p>", date, close)
+            "/old" => redirect_reply(mut tx, 301, "/new")
+            "/new" => html_reply(mut tx, "<title>New</title><a href=\"/a\">a</a>", date, close)
+            "/loop" => redirect_reply(mut tx, 302, "/loop2")
+            "/loop2" => redirect_reply(mut tx, 302, "/loop")
+            "/deep1" => html_reply(mut tx, "<title>Deep 1</title><a href=\"/deep2\">down</a>", date, close)
+            "/deep2" => html_reply(mut tx, "<title>Deep 2</title><a href=\"/deep3\">down</a>", date, close)
+            "/deep3" => html_reply(mut tx, "<title>Deep 3</title>", date, close)
+            "/private/secret" => html_reply(mut tx, "<title>Secret</title>", date, close)
+            "/robots.txt" => {
+                if site.moved_robots {
+                    redirect_reply(mut tx, 301, "/rules/robots.txt")
+                } else {
+                    http.write_bytes_response(mut tx, 200, "text/plain", "User-agent: *\nDisallow: /private/\n", date, close)
+                }
+            }
+            "/rules/robots.txt" => http.write_bytes_response(mut tx, 200, "text/plain", "User-agent: *\nDisallow: /private/\nDisallow: /a\n", date, close)
+            "/notes.txt" => http.write_bytes_response(mut tx, 200, "text/plain", "plain words <a href=\"/not-a-link\">x</a>", date, close)
+            "/big" => html_reply(mut tx, big_page(), date, close)
+            "/from-big" => html_reply(mut tx, "<title>From big</title>", date, close)
+            "/gz" => {
+                tx.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: 60\r\n\r\n")
+                tx.push_bytes(ZIPPED)
+            }
+            "/from-gz" => html_reply(mut tx, "<title>From gz</title>", date, close)
+            _ => http.write_bytes_response(mut tx, 404, "text/html", "<title>Not here</title><a href=\"/from-404\">x</a>", date, close)
+        }
+    }
+}
+
+/// What a crawl of the test site came to.
+priv struct Outcome {
+    pages: Vec<Page>
+    summary: Summary
+    /// Every path the site was asked for, in order.
+    asked: Vec<str>
+    port: u16
+}
+
+/// The page reported for the address ending in `path`.
+priv fn Outcome.page(o: Outcome, path: str) -> Option<Page> {
+    let url = "http://127.0.0.1:${o.port}$path"
+    for p in o.pages {
+        if p.url == url { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// How often the site was asked for `path`.
+priv fn Outcome.hits(o: Outcome, path: str) -> u64 {
+    let n: u64 = 0
+    for a in o.asked {
+        if a == path { n += 1 }
+    }
+    n
+}
+
+/// Serves the test site on a free port, crawls it as `make` says given that port, and returns
+/// what happened. `stop_after` above 0 stops the crawl once that many pages were reported.
+priv fn crawl_site(make: u16 -> Config, stop_after: u64) -> Outcome
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    crawl_site_with(make, stop_after, false)?
+}
+
+/// `crawl_site`, on a site whose `robots.txt` has moved when `moved_robots` says so.
+priv fn crawl_site_with(make: u16 -> Config, stop_after: u64, moved_robots: bool) -> Outcome
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let listeners = http.listen_shards(http.LOOPBACK, 0, 1)?
+    let port = listeners.port()
+    let borrowed = listeners.borrowed()
+    let stop: Atomic<bool> = Atomic.new(false)
+    let log: Mutex<Vec<str>> = Mutex.new([])
+    let pages: Vec<Page> = []
+    let summary = scope {
+        let server = fork {
+            try http.serve_sharded_until<TestSite>(borrowed, stop, 2, { _ => TestSite { asked: [], moved_robots } }, { move site =>
+                log.with { mut l => for a in site.asked { l.push(a.clone()) } }
+            })
+        }
+        let s = run(make(port)) { move page =>
+            pages.push(move page)
+            stop_after == 0 || pages.len() < stop_after
+        }
+        stop.store(true, .Release)
+        let _ = server.join_ok()
+        s
+    }
+    listeners.close()
+    let _ = Atomic.into_inner(move stop)
+    Outcome { pages, summary, asked: Mutex.into_inner(move log), port }
+}
+
+/// A fast crawl of the test site's front page and what it leads to.
+priv fn site_config(port: u16) -> Config {
+    Config { seeds: ["http://127.0.0.1:$port/"], allow_private: true, delay_ms: 0, per_host: 4, concurrency: 4 }
+}
+
+test "a crawl reports every page once, with what each holds" {
+    provide { TestNet } {
+        let got = crawl_site({ port => site_config(port) }, 0)?
+        let home = got.page("/") ?? fail_msg_page("no home page")
+        assert home.status == 200 && home.depth == 0 && home.error == "" && home.title == "Home & garden"
+        assert home.content_type == "text/html; charset=utf-8" && home.bytes > 300 && home.final_url == home.url
+        // Every link is listed, absolute, without fragments; mail is not a link.
+        assert home.links.len() == 10 && home.links[1] == "http://127.0.0.1:${got.port}/b" && home.links[7] == "http://other.example/x"
+        assert home.media.len() == 1 && home.media[0].kind == Kind.Image && home.media[0].via == Via.Anchor
+        let b = got.page("/b") ?? fail_msg_page("no /b")
+        assert b.title == "B" && b.depth == 1 && b.media.len() == 1 && b.media[0].alt == "A picture"
+        assert b.hints.len() == 1 && b.hints[0].kind == HintKind.Words && b.hints[0].value == "CC0"
+        // Each page was asked for once, however many pages link to it.
+        assert got.hits("/") == 1 && got.hits("/a") == 1 && got.hits("/b") == 1 && got.hits("/robots.txt") == 1
+        assert got.summary.pages == got.pages.len() && got.summary.failed == 0 && got.summary.robots_fetched == 1
+    }
+}
+
+priv fn fail_msg_page(why: str) -> Page {
+    Page { url: "", final_url: "", error: why.clone() }
+}
+
+test "robots.txt is obeyed, and can be ignored on request" {
+    provide { TestNet } {
+        let polite = crawl_site({ port => site_config(port) }, 0)?
+        assert polite.hits("/private/secret") == 0 && polite.page("/private/secret") is .None
+        assert polite.summary.skips.robots == 1
+        let rude = crawl_site({ port => Config { obey_robots: false, ..site_config(port) } }, 0)?
+        assert rude.hits("/private/secret") == 1 && rude.hits("/robots.txt") == 0
+        assert (rude.page("/private/secret") ?? fail_msg_page("")).title == "Secret"
+    }
+}
+
+test "a robots.txt that has moved is followed to where it is" {
+    provide { TestNet } {
+        let got = crawl_site_with({ port => site_config(port) }, 0, true)?
+        assert got.hits("/robots.txt") == 1 && got.hits("/rules/robots.txt") == 1
+        // The rules found there are the site's: they forbid /a as well.
+        assert got.hits("/a") == 0 && got.hits("/private/secret") == 0 && got.hits("/b") == 1
+        assert got.summary.skips.robots == 2 && got.summary.robots_fetched == 1
+    }
+}
+
+test "a redirect is followed and reported once, under the address that was asked for" {
+    provide { TestNet } {
+        let got = crawl_site({ port => site_config(port) }, 0)?
+        let old = got.page("/old") ?? fail_msg_page("no /old")
+        assert old.status == 200 && old.final_url == "http://127.0.0.1:${got.port}/new" && old.title == "New" && old.error == ""
+        assert got.page("/new") is .None && got.hits("/old") == 1 && got.hits("/new") == 1
+        // A loop ends where it comes back on itself, and says so.
+        let looped = got.page("/loop") ?? fail_msg_page("no /loop")
+        assert looped.status == 302 && looped.error == "redirects to an address already fetched" && looped.final_url.ends_with("/loop")
+        assert got.hits("/loop") == 1 && got.hits("/loop2") == 1
+    }
+}
+
+test "what is not a page is reported but not read, and other hosts are left alone" {
+    provide { TestNet } {
+        let got = crawl_site({ port => site_config(port) }, 0)?
+        let gone = got.page("/missing") ?? fail_msg_page("no /missing")
+        assert gone.status == 404 && gone.links.len() == 0 && gone.title == ""
+        let notes = got.page("/notes.txt") ?? fail_msg_page("no /notes.txt")
+        assert notes.status == 200 && notes.content_type == "text/plain" && notes.links.len() == 0 && notes.bytes > 0
+        assert got.hits("/from-404") == 0 && got.hits("/not-a-link") == 0
+        // The picture is known from the page that links it, and was never downloaded.
+        assert got.hits("/img/pic.png") == 0 && got.summary.skips.not_pages >= 1 && got.summary.skips.out_of_scope == 1
+    }
+}
+
+test "a gzipped page is unpacked before it is read" {
+    provide { TestNet } {
+        let got = crawl_site({ port => site_config(port) }, 0)?
+        let gz = got.page("/gz") ?? fail_msg_page("no /gz")
+        assert gz.title == "Zipped" && gz.bytes == 60 && gz.links.len() == 1
+        assert (got.page("/from-gz") ?? fail_msg_page("")).title == "From gz"
+    }
+}
+
+test "depth and page limits are kept" {
+    provide { TestNet } {
+        let shallow = crawl_site({ port => Config { max_depth: 0, ..site_config(port) } }, 0)?
+        assert shallow.pages.len() == 1 && shallow.pages[0].links.len() == 10
+        // Home is depth 0, /a depth 1, /deep1 depth 2: /deep2 is out of reach.
+        let two = crawl_site({ port => Config { max_depth: 2, ..site_config(port) } }, 0)?
+        assert two.page("/deep1") is .Some(_) && two.page("/deep2") is .None && two.summary.skips.too_deep >= 1
+        let all = crawl_site({ port => Config { max_depth: 9, ..site_config(port) } }, 0)?
+        assert (all.page("/deep3") ?? fail_msg_page("")).depth == 4
+        let few = crawl_site({ port => Config { max_pages: 3, ..site_config(port) } }, 0)?
+        assert few.pages.len() == 3 && few.summary.skips.over_budget > 0
+    }
+}
+
+test "a page longer than the cap is cut there, and what was read is still used" {
+    provide { TestNet } {
+        let got = crawl_site({ port => Config { seeds: ["http://127.0.0.1:$port/big"], max_body: 10000, ..site_config(port) } }, 0)?
+        let big = got.page("/big") ?? fail_msg_page("no /big")
+        assert big.truncated && big.title == "Big" && big.links.len() == 1 && big.links[0].ends_with("/from-big")
+        assert got.hits("/after-cut") == 0 && got.hits("/from-big") == 1
+    }
+}
+
+test "returning false from on_page stops the crawl" {
+    provide { TestNet } {
+        let got = crawl_site({ port => Config { concurrency: 1, per_host: 1, max_depth: 9, ..site_config(port) } }, 2)?
+        assert got.pages.len() == 2 && got.summary.pages == 2
+        assert got.asked.len() < 12
+    }
+}
+
+test "a slow crawl keeps its delay between requests to one host" {
+    provide { TestNet } {
+        let started = std.sys.Clock.now()
+        let got = crawl_site({ port => Config { delay_ms: 60, max_pages: 4, ..site_config(port) } }, 0)?
+        let took_ms = (std.sys.Clock.now() - started) / 1000000
+        // robots.txt and four pages: five requests, so four waits of 60 ms at least.
+        assert got.pages.len() == 4 && took_ms >= 240
+    }
+}
+
+test "fetch downloads one file whatever it is, and follows its redirects" {
+    provide { TestNet } {
+        let listeners = http.listen_shards(http.LOOPBACK, 0, 1)?
+        let port = listeners.port()
+        let borrowed = listeners.borrowed()
+        let stop: Atomic<bool> = Atomic.new(false)
+        let base = Config { seeds: [], allow_private: true, delay_ms: 0 }
+        let (notes, moved, gone) = scope {
+            let server = fork {
+                try http.serve_sharded_until<TestSite>(borrowed, stop, 2, { _ => TestSite { asked: [] } }, { move site => drop_test_site(move site) })
+            }
+            let a = fetch("http://127.0.0.1:$port/notes.txt", base)
+            let b = fetch("http://127.0.0.1:$port/old", base)
+            let c = fetch("http://127.0.0.1:$port/missing", base)
+            stop.store(true, .Release)
+            let _ = server.join_ok()
+            (a, b, c)
+        }
+        listeners.close()
+        let _ = Atomic.into_inner(move stop)
+        assert notes.status == 200 && notes.error == "" && std.text.from_utf8_lossy(notes.body).starts_with("plain words")
+        assert moved.status == 200 && moved.final_url.ends_with("/new") && std.text.from_utf8_lossy(moved.body).contains("<title>New</title>")
+        assert gone.status == 404
+    }
+}
+
+priv fn drop_test_site(move _site: TestSite) {}
+
+test "a host that does not answer is reported, not waited on forever" {
+    provide { TestNet } {
+        // Bind a port and close it again: nothing listens there now.
+        let listeners = http.listen_shards(http.LOOPBACK, 0, 1)?
+        let port = listeners.port()
+        listeners.close()
+        let config = Config { seeds: ["http://127.0.0.1:$port/"], allow_private: true, delay_ms: 0, connect_ms: 2000, timeout_ms: 2000 }
+        let (pages, summary) = collect(config)
+        assert pages.len() == 1 && pages[0].status == 0 && pages[0].error.starts_with("robots.txt could not be fetched")
+        assert summary.pages == 1
+        let (direct, _) = collect(Config { obey_robots: false, ..config.clone() })
+        assert direct.len() == 1 && direct[0].status == 0 && !direct[0].error.is_empty()
+    }
+}
+
+test "private addresses are refused unless they are asked for, and a bad seed is reported" {
+    provide { TestNet } {
+        let (pages, _) = collect(Config { seeds: ["http://127.0.0.1:9/", "ftp://files.example/x"], delay_ms: 0, obey_robots: false })
+        assert pages.len() == 2
+        for p in pages {
+            assert p.status == 0 && !p.error.is_empty()
+        }
+    }
+}
+
+test "the thread count follows the concurrency and never passes the cores" {
+    assert thread_count(Config { seeds: [] }, 16) == 1
+    assert thread_count(Config { seeds: [], concurrency: 64 }, 16) == 2
+    assert thread_count(Config { seeds: [], concurrency: 256 }, 16) == 8
+    assert thread_count(Config { seeds: [], concurrency: 4096 }, 16) == 16
+    assert thread_count(Config { seeds: [], concurrency: 4, threads: 8 }, 16) == 4
+    assert thread_count(Config { seeds: [], concurrency: 64, threads: 3 }, 16) == 3
+    assert thread_count(Config { seeds: [], concurrency: 0 }, 0) == 1
+}
+
+test "a user agent that cannot be a header fails every seed, and nothing is asked of anyone" {
+    provide { TestNet } {
+        let (pages, summary) = collect(Config { seeds: ["http://a.example/", "http://b.example/"], user_agent: "two\r\nlines" })
+        assert pages.len() == 2 && summary.pages == 2 && summary.dials == 0
+        assert pages[0].error == "the user agent cannot be sent as a header" && pages[1].url == "http://b.example/"
+    }
+}

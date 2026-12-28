@@ -1,0 +1,67 @@
+namespace pix
+
+priv fn words(line: str) -> Vec<str> {
+    line.split(" ")
+}
+
+test "a compress command line is taken apart" {
+    let c = parse(words("compress in.png -o out.jpg --format jpeg --quality 82 --max-width 1280 --max-height 720 --chroma 444 --background 102030 --compact"))?
+    assert c.name == "compress" && c.operands == ["in.png"] && c.output == "out.jpg"
+    assert c.options.target == Target.Jpeg && c.options.quality == 82
+    assert c.options.max_width == 1280 && c.options.max_height == 720
+    assert c.options.chroma == Chroma.Full && c.options.background == 0x102030
+    assert c.compact
+}
+
+test "defaults are auto, no resize, the standard floor" {
+    let c = parse(words("batch assets --output small"))?
+    assert c.name == "batch" && c.output == "small" && c.jobs == 0 && !c.compact
+    assert c.options.target == Target.Auto && c.options.quality == 0
+    assert c.options.max_width == 0 && c.options.max_height == 0
+    assert c.options.floor.min_ms_ssim == 0.99 && c.options.floor.min_psnr_db == 0.0
+    assert c.options.effort == Effort.Balanced && c.options.colors == 256
+    assert c.options.filter == Filter.Lanczos3
+}
+
+test "floors, effort, filter and jobs are read" {
+    let c = parse(words("batch a -o b --min-ms-ssim 0.995 --min-psnr 38.5 --min-ssim 0.9 --effort small --filter mks2021 --colors 64 --jobs 4"))?
+    assert c.options.floor.min_ms_ssim == 0.995 && c.options.floor.min_psnr_db == 38.5 && c.options.floor.min_ssim == 0.9
+    assert c.options.effort == Effort.Small && c.options.colors == 64 && c.jobs == 4
+    assert !c.options.dither && !c.compact
+    assert parse(words("compress a -o b --dither"))?.options.dither
+    assert c.options.filter == Filter.Mks2021
+}
+
+test "info takes any number of files and no output, curve takes one" {
+    let c = parse(words("info a.png b.jpg"))?
+    assert c.name == "info" && c.operands == ["a.png", "b.jpg"]
+    let curve = parse(words("curve a.png --max-width 640"))?
+    assert curve.name == "curve" && curve.operands == ["a.png"] && curve.options.max_width == 640
+}
+
+priv fn refusal(line: str) -> str {
+    try { let _ = parse(words(line))?; "" } catch { Usage { message } => message }
+}
+
+test "a wrong command line says what is wrong" {
+    assert refusal("shrink a.png") == "unknown command \"shrink\""
+    assert refusal("compress a.png") == "compress needs -o"
+    assert refusal("compress -o out.png") == "compress takes one input"
+    assert refusal("compress a.png b.png -o out.png") == "compress takes one input"
+    assert refusal("compress a.png -o") == "-o needs a value"
+    assert refusal("compress a.png -o b.png --format tiff") == "unknown --format \"tiff\""
+    assert refusal("compress a.png -o b.png --quality 0") == "--quality is 1 to 100"
+    assert refusal("compress a.png -o b.png --quality 101") == "--quality is at most 100"
+    assert refusal("compress a.png -o b.png --quality high") == "--quality takes a whole number, not \"high\""
+    assert refusal("compress a.png -o b.png --colors 1") == "--colors is 2 to 256"
+    assert refusal("compress a.png -o b.png --min-ms-ssim 2") == "--min-ms-ssim is 0 to 1"
+    assert refusal("compress a.png -o b.png --background red") == "--background takes six hex digits, RRGGBB"
+    assert refusal("compress a.png -o b.png --fast") == "unknown option \"--fast\""
+    assert refusal("compress a.png -o b.png --filter sinc") == "unknown --filter \"sinc\""
+    assert refusal("info") == "info takes at least one file"
+    assert refusal("compare a.png") == "compare takes two files"
+    assert parse(words("compare a.png b.jpg"))?.operands == ["a.png", "b.jpg"]
+    assert refusal("curve") == "curve takes one file"
+    assert refusal("curve a.png b.png") == "curve takes one file"
+    assert (try parse([])).is_err()
+}

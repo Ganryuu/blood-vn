@@ -1,0 +1,277 @@
+namespace pix
+
+priv fn decoded(bytes: [u8]) -> image.Image fails { image.Error } {
+    image.decode(bytes, image.Caps.default())?
+}
+
+test "fit keeps the shape, never enlarges and never reaches zero" {
+    assert fit(4000, 3000, 1280, 720) == (960, 720)
+    assert fit(3000, 4000, 1280, 720) == (540, 720)
+    assert fit(3840, 2160, 1280, 720) == (1280, 720)
+    assert fit(3840, 2160, 1280, 0) == (1280, 720)
+    assert fit(3840, 2160, 0, 720) == (1280, 720)
+    assert fit(640, 480, 1280, 720) == (640, 480)
+    assert fit(640, 480, 0, 0) == (640, 480)
+    assert fit(1000, 10, 100, 100) == (100, 1)
+    assert fit(10000, 1, 100, 100) == (100, 1)
+    assert fit(1, 10000, 100, 100) == (1, 100)
+    assert fit(1280, 721, 1280, 720) == (1278, 720)
+}
+
+test "a picture is shrunk to fit and reported at both sizes" {
+    let input = as_png(sample_photo(400, 300))?
+    let done = compress(input, Options { max_width: 200, max_height: 200 })?
+    assert done.report.in_width == 400 && done.report.in_height == 300
+    assert done.report.out_width == 200 && done.report.out_height == 150
+    assert done.report.in_bytes == input.len()
+    assert done.report.out_bytes == done.bytes.len()
+    assert done.report.in_format == "png"
+    let back = decoded(done.bytes)?
+    assert back.w == 200 && back.h == 150
+    // The report's numbers are the ones the bytes really score against the resized input.
+    let reference = resize(sample_photo(400, 300), 200, 150, Filter.Lanczos3)?
+    let q = measure(reference, back)?
+    assert close_to(q.ms_ssim, done.report.ms_ssim, 0.0001)
+    assert close_to(q.psnr_db, done.report.psnr_db, 0.01)
+}
+
+test "every filter gives the size asked for, and they agree on a smooth picture" {
+    let photo = sample_photo(240, 180)
+    let precise = resize(photo, 120, 90, Filter.Lanczos3)?
+    for filter in [Filter.Lanczos, Filter.Mks2021, Filter.Mks2013, Filter.Bicubic, Filter.Hamming, Filter.Bilinear, Filter.Box, Filter.Nearest] {
+        let made = resize(photo, 120, 90, filter)?
+        assert made.w == 120 && made.h == 90 && made.pixels.len() == 120 * 90 * 4
+        assert measure(precise, made)?.psnr_db > 30.0
+    }
+    assert Filter.parse("lanczos3") == .Some(Filter.Lanczos3) && Filter.parse("box") == .Some(Filter.Box)
+    assert Filter.parse("sinc").is_none()
+    let boxed = compress(as_png(photo)?, Options { max_width: 120, filter: Filter.Box, target: Target.Png })?
+    assert image.decode(boxed.bytes, image.Caps.default())?.pixels == resize(photo, 120, 90, Filter.Box)?.pixels
+}
+
+test "a picture inside the limits is not resized" {
+    let done = compress(as_png(sample_photo(120, 90))?, Options { max_width: 1280, max_height: 720 })?
+    assert done.report.out_width == 120 && done.report.out_height == 90
+    assert done.report.resize_ms < 5.0
+}
+
+test "auto writes a photograph as JPEG, at or above the floor" {
+    let photo = sample_photo(320, 240)
+    let done = compress(as_png(photo)?, Options {})?
+    assert done.format == image.Format.Jpeg
+    assert done.report.out_format == "jpeg"
+    assert !done.report.lossless && !done.report.kept_input
+    assert done.report.meets_floor
+    assert done.report.ms_ssim >= 0.99
+    assert done.report.out_bytes < done.report.in_bytes
+    assert measure(photo, decoded(done.bytes)?)?.ms_ssim >= 0.99
+    // Everything it weighed is listed, smallest first, and the lossless ones are among them.
+    assert done.report.candidates.len() >= 3
+    for i in 1..done.report.candidates.len() {
+        assert done.report.candidates[i - 1].bytes <= done.report.candidates[i].bytes
+    }
+    assert done.report.candidates.any({ c => c.lossless && c.format == "png" })
+}
+
+test "a stricter floor costs bytes and is still held" {
+    let input = as_png(sample_photo(320, 240))?
+    let loose = compress(input, Options { floor: Floor { min_ms_ssim: 0.9 } })?
+    let strict = compress(input, Options { floor: Floor { min_ms_ssim: 0.998, min_psnr_db: 38.0 } })?
+    assert strict.report.meets_floor && loose.report.meets_floor
+    assert strict.report.ms_ssim >= 0.998 && strict.report.psnr_db >= 38.0
+    assert strict.report.out_bytes > loose.report.out_bytes
+}
+
+test "a floor no lossy format reaches falls back to lossless" {
+    let photo = sample_photo(160, 120)
+    let done = compress(as_png(photo)?, Options { max_width: 80, floor: Floor { min_ms_ssim: 1.0, min_psnr_db: 99.0 } })?
+    assert done.report.lossless && done.report.meets_floor
+    assert done.report.psnr_db == PSNR_IDENTICAL
+    let reference = resize(photo, 80, 60, Filter.Lanczos3)?
+    assert decoded(done.bytes)?.pixels == reference.pixels
+}
+
+test "auto writes flat art without loss, and a palette PNG is in the running" {
+    let flat = sample_flat(320, 240)
+    let done = compress(image.bmp_encode(flat)?, Options {})?
+    assert done.format == image.Format.Png || done.format == image.Format.Webp
+    assert done.report.lossless
+    assert done.report.in_format == "bmp"
+    assert decoded(done.bytes)?.pixels == flat.pixels
+    assert done.report.ratio > 50.0
+    assert done.report.candidates.any({ c => c.settings == "lossless, palette of 4 colours" })
+    // Asked for PNG, the palette is what it writes: a fraction of the plain RGB one.
+    let png = compress(image.bmp_encode(flat)?, Options { target: Target.Png })?
+    assert png.report.settings == "lossless, palette of 4 colours"
+    assert png.bytes.len() * 2 < image.png_encode(flat)?.len()
+    assert decoded(png.bytes)?.pixels == flat.pixels
+}
+
+test "auto never drops transparency" {
+    let sprite = sample_sprite(128)
+    let done = compress(image.qoi_encode(sprite)?, Options {})?
+    assert done.format != image.Format.Jpeg && done.format != image.Format.Ppm
+    assert done.report.in_alpha && done.report.out_alpha
+    assert done.report.meets_floor
+    let back = decoded(done.bytes)?
+    for i in 0..128u64 * 128 {
+        let was = sprite.pixels[i * 4 + 3]
+        let now = back.pixels[i * 4 + 3]
+        if was == 0 { assert now == 0 }
+        if was == 255 { assert now >= 240 }
+    }
+    assert !is_opaque(back)
+    // No candidate is a JPEG either: it was never in the running.
+    assert !done.report.candidates.any({ c => c.format == "jpeg" })
+}
+
+test "auto hands back an input it cannot beat" {
+    // The winner of one run is the input of the next: nothing can be smaller.
+    let first = compress(as_png(sample_flat(64, 64))?, Options {})?
+    assert !first.report.kept_input
+    let again = compress(first.bytes, Options {})?
+    assert again.report.kept_input
+    assert again.bytes == first.bytes
+    assert again.report.out_bytes == again.report.in_bytes
+    assert again.report.lossless && again.report.out_format == again.report.in_format
+    // Resizing is new work, so the input is not kept then.
+    assert !compress(first.bytes, Options { max_width: 32 })?.report.kept_input
+    // A fixed target keeps an input of its own format that it cannot beat, and no other.
+    let photo = sample_photo(160, 120)
+    let small_jpeg = image.jpeg_encode_420(photo, 60)?
+    let same = compress(small_jpeg, Options { target: Target.Jpeg, quality: 95 })?
+    assert same.report.kept_input && same.bytes == small_jpeg && same.report.out_format == "jpeg"
+    let other = compress(small_jpeg, Options { target: Target.Png })?
+    assert !other.report.kept_input && other.report.out_format == "png"
+    assert other.report.out_bytes > other.report.in_bytes
+    let lower = compress(image.jpeg_encode(photo, 95)?, Options { target: Target.Jpeg, quality: 60 })?
+    assert !lower.report.kept_input && lower.report.out_bytes < lower.report.in_bytes
+}
+
+test "every target writes something image.decode reads back at the right size" {
+    let photo = sample_photo(96, 64)
+    let input = as_png(photo)?
+    let targets: Vec<(Target, image.Format)> = [
+        (Target.Jpeg, image.Format.Jpeg), (Target.Png, image.Format.Png), (Target.Png8, image.Format.Png),
+        (Target.Webp, image.Format.Webp), (Target.Gif, image.Format.Gif), (Target.Qoi, image.Format.Qoi),
+        (Target.Bmp, image.Format.Bmp), (Target.Ppm, image.Format.Ppm),
+    ]
+    for (target, format) in targets {
+        let done = compress(input, Options { target, quality: 85 })?
+        assert done.format == format
+        assert image.inspect(done.bytes, image.Caps.default())?.format == format
+        let back = decoded(done.bytes)?
+        assert back.w == 96 && back.h == 64
+        let lossless = target == Target.Png || target == Target.Webp || target == Target.Qoi || target == Target.Bmp || target == Target.Ppm
+        assert done.report.lossless == lossless
+        if lossless { assert back.pixels == photo.pixels }
+    }
+}
+
+test "every format the image package reads is accepted as input" {
+    let flat = sample_flat(48, 32)
+    let inputs: Vec<(Vec<u8>, str)> = [
+        (image.png_encode(flat)?, "png"), (image.jpeg_encode(flat, 90)?, "jpeg"), (image.gif_encode(flat)?, "gif"),
+        (image.webp_encode(flat)?, "webp"), (image.bmp_encode(flat)?, "bmp"), (image.qoi_encode(flat)?, "qoi"),
+        (image.ppm_encode(flat)?, "ppm"),
+    ]
+    for (bytes, name) in inputs {
+        let done = compress(bytes, Options { target: Target.Png })?
+        assert done.report.in_format == name
+        assert done.report.out_width == 48 && done.report.out_height == 32
+    }
+}
+
+test "JPEG quality trades bytes for closeness, and 4:2:0 is smaller than 4:4:4" {
+    let input = as_png(sample_photo(320, 240))?
+    let low = compress(input, Options { target: Target.Jpeg, quality: 40, chroma: Chroma.Half })?
+    let high = compress(input, Options { target: Target.Jpeg, quality: 92, chroma: Chroma.Half })?
+    let full = compress(input, Options { target: Target.Jpeg, quality: 92, chroma: Chroma.Full })?
+    assert low.report.out_bytes < high.report.out_bytes
+    assert low.report.psnr_db < high.report.psnr_db
+    assert high.report.out_bytes < full.report.out_bytes
+    assert low.report.settings == "quality 40, 4:2:0"
+    assert full.report.settings == "quality 92, 4:4:4"
+}
+
+test "a JPEG of a sprite is laid on the background colour and says it lost its alpha" {
+    let sprite = sample_sprite(64)
+    let done = compress(as_png(sprite)?, Options { target: Target.Jpeg, quality: 95, background: 0x00ff00 })?
+    assert done.report.in_alpha && !done.report.out_alpha
+    let back = decoded(done.bytes)?
+    assert is_opaque(back)
+    // The corner was transparent: it is now the background green, give or take the codec.
+    assert back.pixels[0] < 40 && back.pixels[1] > 215 && back.pixels[2] < 40
+}
+
+test "a palette PNG holds the number of colours asked for" {
+    let done = compress(as_png(sample_photo(128, 96))?, Options { target: Target.Png8, colors: 32 })?
+    assert done.report.settings == "palette of 32 colours"
+    assert !done.report.lossless
+    let .Some(indexed) = exact_palette(decoded(done.bytes)?, 256) else { fail std.NotFound {} }
+    assert indexed.colors() <= 32
+    let dithered = compress(as_png(sample_photo(128, 96))?, Options { target: Target.Png8, colors: 32, dither: true })?
+    assert dithered.report.settings == "palette of 32 colours, dithered"
+    assert dithered.bytes != done.bytes
+    // A picture that fits the palette as it is loses nothing and says so.
+    let flat = compress(as_png(sample_flat(64, 64))?, Options { target: Target.Png8, colors: 16 })?
+    assert flat.report.lossless && flat.report.settings == "lossless, palette of 4 colours"
+}
+
+test "halved colour is refused when it costs too much, and allowed when told to" {
+    // One-pixel stripes of pure red and blue: the worst case for 4:2:0.
+    let pixels: Vec<u8> = []
+    for _ in 0..64u32 {
+        for x in 0..64u32 {
+            pixels.push(if x % 2 == 0 { 255 } else { 0 })
+            pixels.push(0)
+            pixels.push(if x % 2 == 0 { 0 } else { 255 })
+            pixels.push(255)
+        }
+    }
+    let stripes = as_png(image.Image { w: 64, h: 64, pixels })?
+    let careful = compress(stripes, Options { target: Target.Jpeg, quality: 90 })?
+    assert careful.report.settings == "quality 90, 4:4:4"
+    let careless = compress(stripes, Options { target: Target.Jpeg, quality: 90, floor: Floor { max_chroma_loss_db: 0.0 } })?
+    assert careless.report.settings == "quality 90, 4:2:0"
+    assert careful.report.psnr_db > careless.report.psnr_db + 2.0
+}
+
+test "bad input and bad options are refused with a reason" {
+    let garbage: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let refused = try compress(garbage, Options {})
+    assert refused.is_err()
+    if (try compress(garbage, Options {})) is .Err(e) { assert e.message().starts_with("cannot decode") }
+    let input = as_png(sample_flat(8, 8))?
+    assert (try compress(input, Options { quality: 101 })).is_err()
+    assert (try compress(input, Options { colors: 1 })).is_err()
+    assert (try compress(input, Options { colors: 257 })).is_err()
+    assert (try compress(input, Options { floor: Floor { min_ms_ssim: 1.5 } })).is_err()
+    // A picture over the caller's pixel limit is refused before it is decoded.
+    let tight = try compress(input, Options { caps: image.Caps { max_pixels: 16 } })
+    assert tight.is_err()
+}
+
+test "the JPEG curve rises in bytes and closeness with quality" {
+    let curve = jpeg_curve(as_png(sample_photo(200, 150))?, Options { max_width: 100 })?
+    assert curve.len() == 2 * CURVE_QUALITIES.len()
+    assert curve[0].settings == "quality 50, 4:2:0" && curve[15].settings == "quality 95, 4:4:4"
+    for i in 1..8u64 {
+        assert curve[i].bytes > curve[i - 1].bytes
+        assert curve[i].ms_ssim >= curve[i - 1].ms_ssim
+        // Colour at full resolution always costs more bytes at the same quality.
+        assert curve[i + 8].bytes > curve[i].bytes
+    }
+    assert curve[7].meets_floor
+    assert (try jpeg_curve([1, 2, 3], Options {})).is_err()
+}
+
+test "target names parse, and formats know their extension" {
+    assert Target.parse("auto") == .Some(Target.Auto)
+    assert Target.parse("jpg") == .Some(Target.Jpeg)
+    assert Target.parse("png8") == .Some(Target.Png8)
+    assert Target.parse("tiff").is_none()
+    assert extension(image.Format.Jpeg) == "jpg"
+    assert extension(image.Format.Webp) == "webp"
+    assert format_name(image.Format.Jpeg) == "jpeg"
+}

@@ -1,0 +1,273 @@
+/// `blood-vn-pix`: the `pix` library from a terminal. Prints what it did as JSON, for the
+/// agent that called it to read.
+namespace pix
+
+priv const USAGE: str = "usage: blood-vn-pix <command> [options]
+  compress IN -o OUT        resize and re-encode one picture
+  batch IN_DIR -o OUT_DIR   every picture in a folder and the folders in it, in parallel
+  info FILE...              what a picture holds
+  curve FILE                JPEG at a spread of qualities, each measured: size against
+                            closeness, for choosing a quality or a floor by hand
+  compare A B               how close picture B is to picture A, on the measures used here
+options for compress and batch (curve takes --max-width, --max-height and --filter):
+  --format F        auto (default), jpeg, png, png8, webp, gif, qoi, bmp, ppm
+  --max-width N     shrink to fit, keeping the shape; a picture is never enlarged
+  --max-height N
+  --quality N       JPEG quality 1-100; left out, the lowest from 75 to 95 that holds the
+                    floor is found
+  --chroma C        JPEG colour: auto (default), 444, 420
+  --colors N        palette size for png8, gif and the palette auto tries: 2-256 (default 256)
+  --dither          dither palette pictures: grain instead of bands, and a larger file
+  --min-ms-ssim X   the floor a lossy result must reach against its input: multi-scale
+                    SSIM, 0-1 (default 0.99)
+  --min-psnr DB     also require this PSNR (default: not required)
+  --min-ssim X      also require this single-scale SSIM, 0-1 (default: not required)
+  --effort E        fast, balanced (default), small
+  --filter F        lanczos3 (default), lanczos, mks2021, mks2013, bicubic, hamming,
+                    bilinear, box, nearest
+  --background HEX  RRGGBB laid under transparency for jpeg and ppm (default ffffff)
+  --jobs N          batch only: pictures at once (default: one per core)
+  --compact         print the report on one line
+With --format auto the output's extension becomes that of the format chosen; the report's
+\"output\" is the path written. Reads PNG, JPEG, GIF, WebP, BMP, QOI and PPM.
+Exit status: 0 done, 1 a picture failed, 2 the command line was wrong.
+"
+
+/// Flags that take a value as their next argument.
+priv const VALUE_FLAGS: [str; 15] = ["-o", "--output", "--format", "--max-width", "--max-height", "--quality", "--chroma", "--colors", "--min-ms-ssim", "--min-psnr", "--min-ssim", "--effort", "--filter", "--background", "--jobs"]
+priv const BARE_FLAGS: [str; 2] = ["--compact", "--dither"]
+
+/// A command line that cannot be run, in words for whoever typed it.
+pub struct Usage {
+    pub message: str
+}
+
+/// A command line taken apart: what to do, to what, and how.
+pub struct Command {
+    pub name: str
+    pub operands: Vec<str>
+    pub output: str = ""
+    pub options: Options = Options {}
+    pub jobs: u64 = 0
+    pub compact: bool = false
+}
+
+priv fn known(flags: [str], arg: str) -> bool {
+    for f in flags {
+        if f == arg { return true }
+    }
+    false
+}
+
+priv fn number(flag: str, text: str, max: u64) -> u64 fails { Usage } {
+    let n = std.num.parse_u64(text) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail Usage { message: "$flag takes a whole number, not \"$text\"" }
+    }
+    if n > max { fail Usage { message: "$flag is at most $max" } }
+    n
+}
+
+priv fn decimal(flag: str, text: str) -> f64 fails { Usage } {
+    std.num.parse_f64(text) catch {
+        std.Malformed { .. } => fail Usage { message: "$flag takes a number, not \"$text\"" }
+    }
+}
+
+priv fn hex_color(text: str) -> u32 fails { Usage } {
+    let b: [u8] = text
+    let from: u64 = if b.len() == 7 && b[0] == '#' { 1 } else { 0 }
+    if b.len() - from != 6 { fail Usage { message: "--background takes six hex digits, RRGGBB" } }
+    let value: u32 = 0
+    for i in from..b.len() {
+        let c = b[i]
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { fail Usage { message: "--background takes six hex digits, RRGGBB" } }
+        value = value * 16 + digit.to_u32()
+    }
+    value
+}
+
+priv fn set_option(mut c: Command, flag: str, value: str) fails { Usage } {
+    if flag == "-o" || flag == "--output" {
+        c.output = value.clone()
+    } else if flag == "--format" {
+        let .Some(target) = Target.parse(value) else { fail Usage { message: "unknown --format \"$value\"" } }
+        c.options.target = target
+    } else if flag == "--max-width" {
+        c.options.max_width = number(flag, value, 1000000)?.to_u32()
+    } else if flag == "--max-height" {
+        c.options.max_height = number(flag, value, 1000000)?.to_u32()
+    } else if flag == "--quality" {
+        let q = number(flag, value, 100)?
+        if q == 0 { fail Usage { message: "--quality is 1 to 100" } }
+        c.options.quality = q.to_u32()
+    } else if flag == "--chroma" {
+        c.options.chroma = if value == "auto" { Chroma.Auto } else if value == "444" || value == "4:4:4" { Chroma.Full } else if value == "420" || value == "4:2:0" { Chroma.Half } else { fail Usage { message: "--chroma is auto, 444 or 420" } }
+    } else if flag == "--colors" {
+        let n = number(flag, value, 256)?
+        if n < 2 { fail Usage { message: "--colors is 2 to 256" } }
+        c.options.colors = n.to_u32()
+    } else if flag == "--min-psnr" {
+        let db = decimal(flag, value)?
+        if db < 0.0 || db > PSNR_IDENTICAL { fail Usage { message: "--min-psnr is 0 to 100" } }
+        c.options.floor.min_psnr_db = db
+    } else if flag == "--min-ms-ssim" {
+        let x = decimal(flag, value)?
+        if x < 0.0 || x > 1.0 { fail Usage { message: "--min-ms-ssim is 0 to 1" } }
+        c.options.floor.min_ms_ssim = x
+    } else if flag == "--min-ssim" {
+        let x = decimal(flag, value)?
+        if x < 0.0 || x > 1.0 { fail Usage { message: "--min-ssim is 0 to 1" } }
+        c.options.floor.min_ssim = x
+    } else if flag == "--effort" {
+        c.options.effort = if value == "fast" { Effort.Fast } else if value == "balanced" { Effort.Balanced } else if value == "small" { Effort.Small } else { fail Usage { message: "--effort is fast, balanced or small" } }
+    } else if flag == "--filter" {
+        let .Some(filter) = Filter.parse(value) else { fail Usage { message: "unknown --filter \"$value\"" } }
+        c.options.filter = filter
+    } else if flag == "--background" {
+        c.options.background = hex_color(value)?
+    } else if flag == "--jobs" {
+        c.jobs = number(flag, value, 4096)?
+    }
+}
+
+/// Takes a command line apart. `args` starts at the command name, as `std.os.args()` does.
+pub fn parse(args: Vec<str>) -> Command fails { Usage } {
+    if args.is_empty() { fail Usage { message: "no command given" } }
+    let c = Command { name: args[0].clone(), operands: [] }
+    if c.name != "compress" && c.name != "batch" && c.name != "info" && c.name != "curve" && c.name != "compare" {
+        fail Usage { message: "unknown command \"${c.name}\"" }
+    }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if known(VALUE_FLAGS, arg) {
+            if i + 1 >= args.len() { fail Usage { message: "$arg needs a value" } }
+            set_option(mut c, arg, args[i + 1])?
+            i += 2
+            continue
+        }
+        if known(BARE_FLAGS, arg) {
+            if arg == "--dither" { c.options.dither = true } else { c.compact = true }
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            fail Usage { message: "unknown option \"$arg\"" }
+        } else {
+            c.operands.push(arg.clone())
+        }
+        i += 1
+    }
+    if c.name == "curve" {
+        if c.operands.len() != 1 { fail Usage { message: "curve takes one file" } }
+        return c
+    }
+    if c.name == "compare" {
+        if c.operands.len() != 2 { fail Usage { message: "compare takes two files" } }
+        return c
+    }
+    if c.name == "info" {
+        if c.operands.is_empty() { fail Usage { message: "info takes at least one file" } }
+        return c
+    }
+    if c.operands.len() != 1 { fail Usage { message: "${c.name} takes one input" } }
+    if c.output.is_empty() { fail Usage { message: "${c.name} needs -o" } }
+    c
+}
+
+priv fn print<T: std.Json>(value: T, compact: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = if compact { std.json.encode(value) } else { std.json.encode_pretty(value) }
+    std.sys.Stdio.write_out(text)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+/// Runs a parsed command and gives the exit status.
+priv fn run(c: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    if c.name == "compress" {
+        let report = compress_file(c.operands[0], c.output, c.options) catch {
+            Failure { input, why } => {
+                std.sys.Stdio.eprintln("blood-vn-pix: $input: $why")
+                return 1
+            }
+        }
+        print(report, c.compact)?
+        return 0
+    }
+    if c.name == "curve" {
+        let path = c.operands[0]
+        let bytes = std.sys.Fs.read(path) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("blood-vn-pix: $path: cannot read: $kind")
+                return 1
+            }
+        }
+        let curve = jpeg_curve(bytes, c.options) catch {
+            e => {
+                std.sys.Stdio.eprintln("blood-vn-pix: $path: ${e.message()}")
+                return 1
+            }
+        }
+        print(curve, c.compact)?
+        return 0
+    }
+    if c.name == "compare" {
+        let found = compare_files(c.operands[0], c.operands[1]) catch {
+            Failure { input, why } => {
+                std.sys.Stdio.eprintln("blood-vn-pix: $input: $why")
+                return 1
+            }
+        }
+        print(found, c.compact)?
+        return 0
+    }
+    if c.name == "batch" {
+        let done = batch(c.operands[0], c.output, c.options, c.jobs) catch {
+            Failure { input, why } => {
+                std.sys.Stdio.eprintln("blood-vn-pix: $input: $why")
+                return 1
+            }
+        }
+        let status: u8 = if done.failed.is_empty() { 0 } else { 1 }
+        print(done, c.compact)?
+        return status
+    }
+    let found: Vec<Info> = []
+    let status: u8 = 0
+    for path in c.operands {
+        let info = info_file(path) catch {
+            Failure { input, why } => {
+                std.sys.Stdio.eprintln("blood-vn-pix: $input: $why")
+                status = 1
+                continue
+            }
+        }
+        found.push(info)
+    }
+    if c.operands.len() == 1 {
+        if found.len() == 1 { print(found[0], c.compact)? }
+    } else {
+        print(found, c.compact)?
+    }
+    status
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() || args.any({ a => a == "--help" || a == "-h" }) {
+        let wanted = !args.is_empty()
+        if wanted {
+            std.sys.Stdio.write_out(USAGE) catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let command = parse(args) catch {
+        Usage { message } => {
+            std.sys.Stdio.eprintln("blood-vn-pix: $message\n$USAGE")
+            return 2
+        }
+    }
+    provide { std.tasks.PoolTasks } {
+        run(command) catch {
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

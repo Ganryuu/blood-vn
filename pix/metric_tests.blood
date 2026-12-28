@@ -1,0 +1,136 @@
+namespace pix
+
+priv fn solid(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+    for _ in 0..w.to_u64() * h.to_u64() {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    }
+    image.Image { w, h, pixels }
+}
+
+/// `source` with every colour channel moved by a repeating pattern of at most `amount`.
+priv fn disturbed(source: view image.Image, amount: i32) -> image.Image {
+    let pixels = source.pixels.clone()
+    let seed: u64 = 99
+    let at: u64 = 0
+    while at + 4 <= pixels.len() {
+        for c in 0..3u64 {
+            let shift = next_random(mut seed) % (2 * amount + 1) - amount
+            pixels[at + c] = channel(pixels[at + c].to_i32() + shift)
+        }
+        at += 4
+    }
+    image.Image { w: source.w, h: source.h, pixels }
+}
+
+test "a picture measured against itself is identical on every measure" {
+    let a = sample_photo(64, 48)
+    let q = measure(a, a)?
+    assert q.psnr_db == PSNR_IDENTICAL
+    assert q.ssim == 1.0
+    assert q.ms_ssim == 1.0
+    assert q.max_delta == 0
+    assert ssim(a, a)? == 1.0
+    assert ms_ssim(a, a)? == 1.0
+}
+
+test "PSNR is the textbook figure for a known error" {
+    // Every channel off by 10: mean squared error 100, so 10 * log10(65025 / 100).
+    let (db, worst) = psnr(solid(16, 16, 100, 100, 100, 255), solid(16, 16, 110, 110, 110, 255))?
+    assert close_to(db, 28.1308, 0.001)
+    assert worst == 10
+    // One channel of three off by 10: a third of the error, 4.77 dB more.
+    let (one, _) = psnr(solid(16, 16, 100, 100, 100, 255), solid(16, 16, 110, 100, 100, 255))?
+    assert close_to(one, 32.902, 0.001)
+}
+
+test "more damage scores lower on every measure" {
+    let a = sample_photo(160, 120)
+    let light = measure(a, disturbed(a, 2))?
+    let heavy = measure(a, disturbed(a, 24))?
+    assert light.psnr_db > heavy.psnr_db
+    assert light.ssim > heavy.ssim
+    assert light.ms_ssim > heavy.ms_ssim
+    assert heavy.ms_ssim > 0.0 && light.ms_ssim < 1.0
+    assert heavy.max_delta > light.max_delta
+    assert light.max_delta <= 2
+}
+
+test "fine grain costs multi-scale SSIM far less than it costs plain SSIM" {
+    // Why the default floor is multi-scale: a codec that smooths grain away has not changed
+    // what the picture looks like, and the coarse scales, where grain averages out, say so.
+    let a = solid(256, 256, 120, 120, 120, 255)
+    let q = measure(disturbed(a, 6), a)?
+    assert q.ms_ssim > q.ssim + 0.05
+    assert q.ms_ssim > 0.97
+    assert q.psnr_db < 40.0
+}
+
+test "colour hidden under full transparency does not count, alpha does" {
+    let a = solid(32, 32, 10, 20, 30, 0)
+    let b = solid(32, 32, 200, 100, 50, 0)
+    let hidden = measure(a, b)?
+    assert hidden.psnr_db == PSNR_IDENTICAL
+    assert hidden.max_delta == 0
+    let seen = measure(solid(32, 32, 10, 20, 30, 255), solid(32, 32, 10, 20, 30, 200))?
+    assert seen.psnr_db < 40.0
+    assert seen.max_delta == 55
+}
+
+test "pictures of different sizes cannot be measured" {
+    let a = solid(8, 8, 0, 0, 0, 255)
+    let b = solid(8, 9, 0, 0, 0, 255)
+    assert (try psnr(a, b)) == .Err(image.Error.Unsupported)
+    assert (try ssim(a, b)).is_err()
+    assert (try ms_ssim(a, b)).is_err()
+    let short = image.Image { w: 8, h: 8, pixels: [0, 0, 0, 255] }
+    assert (try measure(a, short)).is_err()
+}
+
+test "pictures too small for a window are still measured" {
+    let a = sample_photo(5, 3)
+    let same = measure(a, a)?
+    assert same.ssim == 1.0
+    let q = measure(a, disturbed(a, 20))?
+    assert q.ssim < 1.0 && q.ms_ssim < 1.0
+    let dot = measure(solid(1, 1, 5, 5, 5, 255), solid(1, 1, 9, 9, 9, 255))?
+    assert dot.max_delta == 4
+}
+
+/// PSNR and the largest difference of two opaque pictures, one channel at a time: what the
+/// vector loop in `squared_error_opaque` has to agree with.
+priv fn ref_psnr_opaque(e: view image.Image, a: view image.Image) -> (f64, u8) {
+    let sum: u64 = 0
+    let worst: u8 = 0
+    let count = e.pixels.len() / 4
+    for i in 0..count {
+        for c in 0..3u64 {
+            let x = e.pixels[i * 4 + c]
+            let y = a.pixels[i * 4 + c]
+            let d = if x > y { x - y } else { y - x }
+            sum += d.to_u64() * d.to_u64()
+            if d > worst { worst = d }
+        }
+    }
+    if sum == 0 { return (PSNR_IDENTICAL, 0) }
+    (std.num.min(PSNR_IDENTICAL, 10.0 * std.f64.log10(65025.0 * (count * 3).to_f64() / sum.to_f64())), worst)
+}
+
+test "the vector PSNR loop matches one channel at a time, tails and extremes included" {
+    // Sizes that leave 0 to 3 pixels after the last full 16-byte step, and one large enough
+    // to empty the vector sums part way (over 8192 steps).
+    for (w, h) in [(1u32, 1u32), (3u32, 1u32), (4u32, 1u32), (5u32, 3u32), (7u32, 5u32), (16u32, 16u32), (33u32, 9u32), (300u32, 200u32)] {
+        let a = sample_photo(w, h)
+        let b = disturbed(a, 60)
+        let (got, got_worst) = psnr(a, b)?
+        let (want, want_worst) = ref_psnr_opaque(a, b)
+        assert close_to(got, want, 0.000001)
+        assert got_worst == want_worst
+    }
+    // The largest possible error: black against white.
+    let (db, worst) = psnr(solid(40, 40, 0, 0, 0, 255), solid(40, 40, 255, 255, 255, 255))?
+    assert close_to(db, 0.0, 0.000001) && worst == 255
+}

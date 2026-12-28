@@ -1,0 +1,941 @@
+/// Dictionaries on disk: importing one from a Yomitan archive, and looking words up in it.
+///
+/// An installed dictionary is a folder of immutable sorted tables in the format of Blood's `kv`
+/// package, with a `dict.json` beside them. Each key is one piece of text, a term or a reading,
+/// and its value holds every entry spelled that way plus the terms that are read that way. A
+/// lookup is therefore one point read behind a Bloom filter, and a miss costs a hash and a few
+/// bits. The tables are read through a memory map and never written again, so any number of
+/// programs can look words up at once.
+///
+/// Import streams: one bank of the archive is inflated and read at a time, its rows go into a
+/// scratch `kv` database that sorts them on disk, and the sorted rows are then grouped by text and
+/// written out a table at a time.
+namespace words
+
+/// Why something could not be done, in words for a person.
+@derive(Eq, Show)
+pub struct Problem {
+    pub message: str
+}
+
+priv fn problem(message: str) -> Problem {
+    Problem { message: message.clone() }
+}
+
+/// One table file of an installed dictionary.
+@derive(std.Json, Eq, Show)
+pub struct Shard {
+    pub file: str
+    /// The first key in the file. A key belongs to the last shard whose first key is not after it.
+    pub first: str
+    pub keys: u64
+    pub bytes: u64
+}
+
+/// An installed dictionary, as its `dict.json` records it.
+@derive(std.Json, Eq, Show)
+pub struct DictInfo {
+    /// Its folder under `dicts/`, and the name `remove_dict` takes.
+    pub name: str
+    pub title: str
+    pub revision: str = ""
+    pub author: str = ""
+    pub url: str = ""
+    pub description: str = ""
+    pub attribution: str = ""
+    pub source_language: str = ""
+    pub target_language: str = ""
+    pub sequenced: bool = false
+    /// Term rows imported.
+    pub entries: u64 = 0
+    /// Distinct terms and readings that can be looked up.
+    pub keys: u64 = 0
+    /// Term rows left out: no term, or text the store cannot key.
+    pub skipped: u64 = 0
+    /// Rows of the tag banks, kept in `tags.json`.
+    pub tags: u64 = 0
+    /// Rows of kanji banks, which are not imported.
+    pub ignored_kanji: u64 = 0
+    /// Rows of term and kanji metadata banks (frequency, pitch, IPA), which are not imported.
+    pub ignored_meta: u64 = 0
+    /// Other files in the archive, such as images, which are not imported.
+    pub ignored_files: u64 = 0
+    /// Bytes of the table files.
+    pub bytes: u64 = 0
+    pub compressed: bool = false
+    /// Seconds since 1970, as the importer was told.
+    pub imported_at: u64 = 0
+    /// The layout of the tables. This code reads layout 1.
+    pub layout: u64 = 1
+    @std.Json(omit_empty: true)
+    pub shards: Vec<Shard>
+}
+
+/// How to import.
+@derive(Copy)
+pub struct ImportOptions {
+    /// Replace an installed dictionary of the same name instead of refusing.
+    pub replace: bool = false
+    /// Compress table blocks with Zstandard: about a third of the size, slower lookups.
+    pub compress: bool = false
+    /// Start a new table file once one reaches this size. Bounds the memory import needs.
+    pub shard_bytes: u64 = 8_388_608
+    /// The size of a table block. A lookup reads and checks one block, so smaller is faster
+    /// and the index is larger. 0 picks 1024, or 4096 with `compress`, where larger blocks
+    /// pack better.
+    pub block_bytes: u64 = 0
+    /// Bits of Bloom filter for each key: what a miss costs against what the filter weighs.
+    pub filter_bits: u32 = 12
+    /// The time to record, in seconds since 1970.
+    pub now: u64 = 0
+}
+
+priv const LAYOUT: u64 = 1
+/// Memory the scratch database sorts in before it writes a run to disk. A larger buffer was
+/// measured to make import no faster.
+priv const SORT_MEMORY: u64 = 8_388_608
+/// Sorted rows are read back from the scratch database this many bytes at a time.
+priv const CHUNK_BYTES: u64 = 4_194_304
+/// A term or reading longer than this is not a word. Such rows are left out.
+priv const MAX_TEXT: u64 = 1024
+priv const ROW_ENTRY: u8 = 1
+priv const ROW_REF: u8 = 2
+
+priv fn dicts_dir(dir: str) -> str {
+    std.path.join(dir, "dicts")
+}
+
+/// A folder name for a dictionary title: ASCII letters in lower case, digits and non-ASCII
+/// characters kept, anything else a hyphen.
+pub fn dict_name(title: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let src: [u8] = title
+    for c in src {
+        if c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32)
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80 || c == '_' {
+            out.push_byte(c)
+        } else if !out.is_empty() && out.byte(out.len() - 1) != '-' {
+            out.push_byte('-')
+        }
+    }
+    while !out.is_empty() && out.byte(out.len() - 1) == '-' { out.truncate(out.len() - 1) }
+    if out.is_empty() { return "dictionary" }
+    out.to_str() ?? "dictionary"
+}
+
+/// The installed dictionaries under the data folder `dir`, by name. None when the folder is new.
+pub fn installed(dir: str) -> Vec<DictInfo> needs { std.sys.Fs } fails { Problem } {
+    let root = dicts_dir(dir)
+    let out: Vec<DictInfo> = []
+    if !(std.sys.Fs.exists(root) ?? false) { return out }
+    let names = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => fail problem("cannot list $root") }
+    for n in names {
+        if !(n.kind is .Dir) { continue }
+        let file = std.path.join(std.path.join(root, n.name), "dict.json")
+        // A folder with no dict.json is an import that never finished: not a dictionary.
+        if !(std.sys.Fs.exists(file) ?? false) { continue }
+        let text = std.sys.Fs.read_text(file) catch {
+            std.sys.IoError { .. } => fail problem("cannot read $file")
+            std.Malformed { .. } => fail problem("$file is not UTF-8 text")
+        }
+        let info: DictInfo = std.json.decode(text) catch { e => fail problem("$file is damaged: ${e.format()}") }
+        if info.layout != LAYOUT {
+            fail problem("dictionary ${info.name} uses store layout ${info.layout}, and this program reads layout $LAYOUT: import it again")
+        }
+        out.push(info)
+    }
+    out.sort_by({ a, b => std.bytes.cmp(a.name, b.name) })
+    out
+}
+
+/// Removes an installed dictionary by name or by title. False when there is none.
+pub fn remove_dict(dir: str, name: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    for info in installed(dir)? {
+        if info.name == name || info.title == name {
+            let folder = std.path.join(dicts_dir(dir), info.name)
+            std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => fail problem("cannot remove $folder") }
+            return true
+        }
+    }
+    false
+}
+
+/// What a tag of the dictionary `name` means, from its tag banks. Empty when it has none.
+pub fn dict_tags(dir: str, name: str) -> Vec<Tag> needs { std.sys.Fs } fails { Problem } {
+    let file = std.path.join(std.path.join(dicts_dir(dir), name), "tags.json")
+    if !(std.sys.Fs.exists(file) ?? false) { return [] }
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => fail problem("cannot read $file")
+        std.Malformed { .. } => fail problem("$file is not UTF-8 text")
+    }
+    std.json.decode(text) catch { e => fail problem("$file is damaged: ${e.format()}") }
+}
+
+// ---- import ----
+
+/// Limits for reading a dictionary archive: far above any real dictionary, and still bounded.
+priv fn archive_limits() -> zip.Options {
+    zip.Options {
+        max_entries: 65_536,
+        max_archive_bytes: 2_147_483_648,
+        max_entry_bytes: 536_870_912,
+        max_inflated_bytes: 68_719_476_736,
+        max_inflate_bytes: 536_870_912,
+    }
+}
+
+/// The number in `term_bank_12.json` when `path` is `prefix`, digits, `.json`.
+priv fn bank_number(path: str, prefix: str) -> Option<u64> {
+    if !path.starts_with(prefix) || !path.ends_with(".json") { return .None }
+    let digits = path[prefix.len()..(path.len() - 5)]
+    if digits.is_empty() { return .None }
+    let n = std.num.parse_u64(digits) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(n)
+}
+
+/// The archive's files of one kind, in the order of their numbers.
+priv fn banks(archive: zip.Archive, prefix: str) -> Vec<u64> {
+    let found: Vec<(u64, u64)> = []
+    let entries = archive.entries()
+    for i in 0..entries.len() {
+        if bank_number(entries[i].path, prefix) is .Some(n) { found.push((n, i)) }
+    }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    [f.1 for f in found]
+}
+
+priv fn has_nul(text: [u8]) -> bool {
+    std.bytes.find_byte(text, 0, text.len(), 0) < text.len()
+}
+
+priv fn open_archive(zip_bytes: [u8]) -> zip.Archive fails { Problem } {
+    zip.Archive.from_bytes_with(zip_bytes, archive_limits()) catch { e => fail problem("not a zip archive this program can read: $e") }
+}
+
+/// Imports the Yomitan dictionary archive at `zip_path` into the data folder `dir`.
+///
+/// Term banks and tag banks are imported. Kanji banks, metadata banks and other files are
+/// counted and left out. On failure nothing is installed and the scratch files are removed.
+pub fn import_zip(dir: str, zip_path: str, opts: ImportOptions) -> DictInfo needs { std.sys.Fs } fails { Problem } {
+    // The file's bytes are let go as soon as the archive has its own copy of each entry.
+    let archive = {
+        let raw = std.sys.Fs.read(zip_path) catch { std.sys.IoError { .. } => fail problem("cannot read $zip_path") }
+        open_archive(raw)?
+    }
+    install(dir, move archive, opts)?
+}
+
+priv fn install(dir: str, move archive: zip.Archive, opts: ImportOptions) -> DictInfo needs { std.sys.Fs } fails { Problem } {
+    let limits = archive_limits()
+    let index_bytes = archive.bytes("index.json", limits) catch { e => fail problem("the archive has no readable index.json, so it is not a Yomitan dictionary: $e") }
+    let index: Index = std.json.decode_bytes(index_bytes) catch { e => fail problem("index.json is not what Yomitan writes: ${e.format()}") }
+    if data_format(index) != 3 {
+        fail problem("${index.title} is in dictionary format ${data_format(index)}; only format 3 is read")
+    }
+    let name = dict_name(index.title)
+    let target = std.path.join(dicts_dir(dir), name)
+    if (std.sys.Fs.exists(target) ?? false) && !opts.replace {
+        fail problem("a dictionary named $name is installed already: remove it first, or import with replace")
+    }
+
+    let work = std.path.join(std.path.join(dir, "tmp"), name)
+    let sort_dir = std.path.join(work, "sort")
+    let out_dir = std.path.join(work, "out")
+    clear_away(work)
+    std.sys.Fs.make_dir_all(sort_dir) catch { std.sys.IoError { .. } => fail problem("cannot create $sort_dir") }
+    std.sys.Fs.make_dir_all(out_dir) catch { std.sys.IoError { .. } => fail problem("cannot create $out_dir") }
+
+    let config = kv.Config { memtable_bytes: SORT_MEMORY, blob_threshold: 0, durability: .Async, auto_compact: false }
+    let db = kv.KvDb.open_with(sort_dir, config) catch { e => fail problem("cannot open the scratch database in $sort_dir: $e") }
+    let info = DictInfo {
+        name: name.clone(), title: index.title.clone(), revision: index.revision.clone(), author: index.author.clone(),
+        url: index.url.clone(), description: index.description.clone(), attribution: index.attribution.clone(),
+        source_language: index.source_language.clone(), target_language: index.target_language.clone(),
+        sequenced: index.sequenced, compressed: opts.compress, imported_at: opts.now, layout: LAYOUT, shards: [],
+    }
+    let built = try build(mut db, move archive, out_dir, opts, mut info)
+    kv.KvDb.close_quiet(move db)
+    if built is .Err(p) {
+        clear_away(work)
+        fail p
+    }
+
+    let file = std.path.join(out_dir, "dict.json")
+    let json = std.json.encode(info)
+    let pretty = std.json.format_pretty(json) ?? json
+    std.sys.Fs.write_durable(file, pretty, .Stable) catch { std.sys.IoError { .. } => fail problem("cannot write $file") }
+    std.sys.Fs.make_dir_all(dicts_dir(dir)) catch { std.sys.IoError { .. } => fail problem("cannot create ${dicts_dir(dir)}") }
+    if std.sys.Fs.exists(target) ?? false {
+        std.sys.Fs.remove_tree(target) catch { std.sys.IoError { .. } => fail problem("cannot replace $target") }
+    }
+    std.sys.Fs.rename(out_dir, target) catch { std.sys.IoError { .. } => fail problem("cannot move the dictionary into $target") }
+    clear_away(work)
+    info
+}
+
+/// Removes scratch files. They are only ever in the way, so failing to remove them stops nothing:
+/// the next import of the same dictionary clears them again before it starts.
+priv fn clear_away(folder: str) needs { std.sys.Fs } {
+    let _ = (try std.sys.Fs.remove_tree(folder)).ok()
+}
+
+/// Inflates the archive's file `path` into `bank`, replacing what it held, and drops the file
+/// from the archive: each one is read once, and its packed bytes are not needed again.
+priv fn unpack(mut archive: zip.Archive, path: str, mut scratch: zip.DecodeScratch, mut bank: Vec<u8>) fails { Problem } {
+    bank.clear()
+    let _ = archive.bytes_into(path, archive_limits(), mut scratch, mut bank) catch { e => fail problem("cannot unpack $path: $e") }
+    let _ = archive.remove(path)
+}
+
+/// The paths of the archive's files of one kind, in the order of their numbers.
+priv fn bank_paths(archive: zip.Archive, prefix: str) -> Vec<str> {
+    let entries = archive.entries()
+    [entries[i].path.clone() for i in banks(archive, prefix)]
+}
+
+/// Loads every bank into the scratch database, then writes the tables.
+priv fn build(mut db: kv.KvDb, move archive: zip.Archive, out_dir: str, opts: ImportOptions, mut info: DictInfo) needs { std.sys.Fs } fails { Problem } {
+    let scratch = zip.DecodeScratch.new()
+    let bank: Vec<u8> = []
+    let term_banks = bank_paths(archive, "term_bank_")
+    if term_banks.len() == 0 { fail problem("${info.title} has no term banks: there is nothing to look up in it") }
+
+    let batch = kv.WriteBatch.new()
+    let key = std.bytes.Bytes.new()
+    let value = std.bytes.Bytes.new()
+    let row = Row {}
+    let ordinal: u32 = 0
+    for path in term_banks {
+        unpack(mut archive, path, mut scratch, mut bank)?
+        let rows = Bank.open(bank) catch { e => fail problem("$path is not a term bank: ${e.format()}") }
+        loop {
+            let more = rows.next(mut row) catch { e => fail problem("$path is not a term bank: ${e.format()}") }
+            if !more { break }
+            let term = row.term.view_of()
+            let reading = row.reading.view_of()
+            if term.len() == 0 || term.len() > MAX_TEXT || reading.len() > MAX_TEXT || has_nul(term) || has_nul(reading) || ordinal == std.u32.MAX {
+                info.skipped += 1
+                continue
+            }
+            // The key sorts rows by term, and rows of one term in the order the dictionary has them.
+            key.clear()
+            key.push_bytes(term)
+            key.push_byte(0)
+            key.push_byte(ROW_ENTRY)
+            key.push_u32_be(ordinal)
+            value.clear()
+            row.pack(mut value)
+            batch.put(key.view_of(), value.view_of())
+            if reading.len() > 0 && !(std.bytes.cmp(reading, term) is .Equal) {
+                // Under the reading: the term, with the class and score of this row, so a
+                // lookup by reading can tell which terms are worth fetching.
+                key.clear()
+                key.push_bytes(reading)
+                key.push_byte(0)
+                key.push_byte(ROW_REF)
+                key.push_bytes(term)
+                key.push_byte(0)
+                key.push_u32_be(ordinal)
+                value.clear()
+                value.push_byte(classes(row.rules.view_of()))
+                put_signed(mut value, row.score)
+                batch.put(key.view_of(), value.view_of())
+            }
+            ordinal += 1
+            info.entries += 1
+        }
+        db.write_batch_with(batch, .Async) catch { e => fail problem("the scratch database failed: $e") }
+        batch.clear()
+    }
+
+    let tags: Vec<Tag> = []
+    for path in bank_paths(archive, "tag_bank_") {
+        unpack(mut archive, path, mut scratch, mut bank)?
+        read_tags(bank, mut tags) catch { e => fail problem("$path is not a tag bank: ${e.format()}") }
+    }
+    info.tags = tags.len()
+    for path in bank_paths(archive, "kanji_bank_") {
+        unpack(mut archive, path, mut scratch, mut bank)?
+        info.ignored_kanji += count_rows(bank) ?? 0
+    }
+    for prefix in ["term_meta_bank_", "kanji_meta_bank_"] {
+        for path in bank_paths(archive, prefix) {
+            unpack(mut archive, path, mut scratch, mut bank)?
+            info.ignored_meta += count_rows(bank) ?? 0
+        }
+    }
+    // What is left is the index and whatever this program has no use for.
+    for e in archive.entries() {
+        if e.path != "index.json" && !e.path.ends_with("/") { info.ignored_files += 1 }
+    }
+    if tags.len() > 0 {
+        let file = std.path.join(out_dir, "tags.json")
+        std.sys.Fs.write_durable(file, std.json.encode(tags), .Stable) catch { std.sys.IoError { .. } => fail problem("cannot write $file") }
+    }
+
+    write_tables(db, out_dir, opts, mut info)?
+}
+
+/// One term that is read the way the open group is spelled.
+@derive(Copy)
+priv struct TermRef {
+    /// Where the term is in `Tables.ref_terms`.
+    from: u64
+    to: u64
+    /// The best score among its entries with this reading, and their classes together.
+    best: i64
+    class: u8
+}
+
+/// A table being filled, and the group of rows that share the text being read.
+priv struct Tables {
+    out_dir: str
+    options: kv.SstOptions
+    shard_bytes: u64
+    builder: kv.SstBuilder
+    /// The first key and the key count of the table being filled.
+    first: std.bytes.Bytes = std.bytes.Bytes.new()
+    keys: u64 = 0
+    /// The text the open group is for, with its packed entries and the terms read that way.
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
+    entries: std.bytes.Bytes = std.bytes.Bytes.new()
+    entry_count: u64 = 0
+    /// The terms read this way, end to end in `ref_terms`, in term order.
+    refs: Vec<TermRef> = []
+    ref_terms: std.bytes.Bytes = std.bytes.Bytes.new()
+    open: bool = false
+    value: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn new_builder(options: kv.SstOptions) -> kv.SstBuilder fails { Problem } {
+    kv.SstBuilder.new(options) catch { e => fail problem("cannot start a table: $e") }
+}
+
+/// Writes the table being filled to its file and starts the next one.
+priv fn Tables.finish_shard(mut t: Tables, mut info: DictInfo) needs { std.sys.Fs } fails { Problem } {
+    if t.keys == 0 { return }
+    let full = std.mem.replace(mut t.builder, new_builder(t.options)?)
+    let bytes = full.finish_vec()
+    let file = "${info.shards.len()}.sst"
+    let path = std.path.join(t.out_dir, file)
+    std.sys.Fs.write_durable(path, bytes, .Stable) catch { std.sys.IoError { .. } => fail problem("cannot write $path") }
+    let first = t.first.to_str() catch { std.Malformed { .. } => fail problem("a key is not UTF-8 text") }
+    info.shards.push(Shard { file, first, keys: t.keys, bytes: bytes.len() })
+    info.bytes += bytes.len()
+    info.keys += t.keys
+    t.keys = 0
+}
+
+/// Stores the open group under its text: the entry count and the entries, each as its length
+/// and its packed bytes, then the count of terms read this way and, for each, the term, the best
+/// score of its entries with this reading, and their classes.
+priv fn Tables.close_group(mut t: Tables, mut info: DictInfo) needs { std.sys.Fs } fails { Problem } {
+    if !t.open { return }
+    t.value.clear()
+    put_varint(mut t.value, t.entry_count)
+    t.value.push_bytes(t.entries.view_of())
+    // The most common term first, so a lookup that wants the best few can stop early.
+    t.refs.sort_by({ a, b => b.best.cmp(a.best) })
+    put_varint(mut t.value, t.refs.len())
+    for r in t.refs {
+        put_text(mut t.value, t.ref_terms.view_range(r.from, r.to))
+        put_signed(mut t.value, r.best)
+        t.value.push_byte(r.class)
+    }
+    if t.keys == 0 {
+        t.first.clear()
+        t.first.push_bytes(t.text.view_of())
+    }
+    t.builder.add(t.text.view_of(), 1, .Put, t.value.view_of()) catch { e => fail problem("cannot add to a table: $e") }
+    t.keys += 1
+    t.open = false
+    // A group is never split, so every key lives in exactly one table.
+    if t.builder.estimated_file_bytes() >= t.shard_bytes { t.finish_shard(mut info)? }
+}
+
+/// Takes one sorted row of the scratch database.
+priv fn Tables.take(mut t: Tables, key: [u8], value: [u8], mut info: DictInfo) needs { std.sys.Fs } fails { Problem } {
+    let cut = std.bytes.find_byte(key, 0, key.len(), 0)
+    if cut + 1 >= key.len() { fail problem("the scratch database returned a row this program did not write") }
+    let text = key[0..cut]
+    if !t.open || !(std.bytes.cmp(text, t.text.view_of()) is .Equal) {
+        t.close_group(mut info)?
+        t.text.clear()
+        t.text.push_bytes(text)
+        t.entries.clear()
+        t.entry_count = 0
+        t.refs.clear()
+        t.ref_terms.clear()
+        t.open = true
+    }
+    if key[cut + 1] == ROW_ENTRY {
+        put_member(mut t.entries, value)
+        t.entry_count += 1
+    } else {
+        // reading, 0, ROW_REF, term, 0, four bytes of row number: rows of one term are together.
+        if key.len() < cut + 7 || value.len() < 2 { fail problem("the scratch database returned a row this program did not write") }
+        let term = key[(cut + 2)..(key.len() - 5)]
+        let class = value[0]
+        let at: u64 = 1
+        let score = get_signed(value, mut at) catch { Corrupt { .. } => fail problem("the scratch database returned a row this program did not write") }
+        let last = t.refs.len()
+        if last > 0 && std.bytes.cmp(t.ref_terms.view_range(t.refs[last - 1].from, t.refs[last - 1].to), term) is .Equal {
+            t.refs[last - 1].best = std.num.max(t.refs[last - 1].best, score)
+            t.refs[last - 1].class = t.refs[last - 1].class | class
+        } else {
+            let from = t.ref_terms.len()
+            t.ref_terms.push_bytes(term)
+            t.refs.push(TermRef { from, to: t.ref_terms.len(), best: score, class })
+        }
+    }
+}
+
+/// Reads the scratch database in key order, a bounded chunk at a time, and writes the tables.
+priv fn write_tables(db: kv.KvDb, out_dir: str, opts: ImportOptions, mut info: DictInfo) needs { std.sys.Fs } fails { Problem } {
+    let block_bytes: u64 = if opts.block_bytes != 0 { opts.block_bytes } else if opts.compress { 4096 } else { 1024 }
+    let options = kv.SstOptions {
+        block_size: std.num.clamp(block_bytes, 256, 65_536), bits_per_key: std.num.clamp(opts.filter_bits, 4, 24),
+        compression: if opts.compress { .Zstd } else { .None },
+    }
+    let t = Tables { out_dir: out_dir.clone(), options, shard_bytes: std.num.max(opts.shard_bytes, 4096), builder: new_builder(options)? }
+    // Each row in the chunk: key length, value length, key, value.
+    let chunk = std.bytes.Bytes.with_capacity(CHUNK_BYTES + 65_536)
+    let resume = std.bytes.Bytes.new()
+    let started = false
+    loop {
+        chunk.clear()
+        let from: Option<[u8]> = if started { .Some(resume.view_of()) } else { .None }
+        let stats = db.scan_each_while(from, .None, { k, v =>
+            chunk.push_u32_le(k.len().to_u32())
+            chunk.push_u32_le(v.len().to_u32())
+            chunk.push_bytes(k)
+            chunk.push_bytes(v)
+            chunk.len() < CHUNK_BYTES
+        }) catch { e => fail problem("the scratch database failed: $e") }
+        if stats.rows == 0 { break }
+        let src = chunk.view_of()
+        let at: u64 = 0
+        let last_from: u64 = 0
+        let last_len: u64 = 0
+        while at < src.len() {
+            let key_len = std.bytes.load_u32_le(src, at).to_u64()
+            let value_len = std.bytes.load_u32_le(src, at + 4).to_u64()
+            let key_at = at + 8
+            let value_at = key_at + key_len
+            t.take(src[key_at..value_at], src[value_at..(value_at + value_len)], mut info)?
+            last_from = key_at
+            last_len = key_len
+            at = value_at + value_len
+        }
+        if chunk.len() < CHUNK_BYTES { break }
+        // The next chunk starts at the smallest key after the last one read.
+        resume.clear()
+        resume.push_bytes(src[last_from..(last_from + last_len)])
+        resume.push_byte(0)
+        started = true
+    }
+    t.close_group(mut info)?
+    t.finish_shard(mut info)?
+}
+
+// ---- lookup ----
+
+/// A match found under the cursor.
+@derive(std.Json, Eq, Show)
+pub struct Hit {
+    /// The stretch of the sentence that matched, as written.
+    pub text: str
+    /// Where it starts in the sentence, in bytes.
+    pub start: u64
+    /// How long it is, in bytes and in characters.
+    pub len: u64
+    pub chars: u64
+    /// The dictionary form it stands for. Equal to `text` when nothing was inflected.
+    pub base: str
+    /// The inflections that lead from `base` to `text`, first applied first. Empty when `text`
+    /// is the dictionary form.
+    pub chain: Vec<str>
+    /// Whether the limit of the scan kept some matching entries out of `entries`.
+    pub more: bool = false
+    /// The entries for `base`, in the order `Dict.lookup` gives them.
+    pub entries: Vec<Entry>
+}
+
+/// A table file that has been opened, and whose dictionary and shard it is.
+@derive(Copy)
+priv struct Slot {
+    dict: u64
+    shard: u64
+}
+
+/// The installed dictionaries, open for lookups. Close it exactly once with `close`.
+pub linear struct Dict {
+    priv dir: str
+    priv infos: Vec<DictInfo>
+    /// Table files opened so far, and which one each is. A file is opened on first use.
+    priv readers: Vec<kv.SstReader>
+    priv slots: Vec<Slot>
+    priv scratch: std.bytes.Bytes
+    priv value: std.bytes.Bytes
+    priv rules: Deinflector
+}
+
+/// The longest stretch of text `scan` tries, in characters. Yomitan's default is the same.
+pub const SCAN_CHARS: u64 = 16
+/// The most entries `scan` puts in one hit. Yomitan shows as many.
+pub const SCAN_ENTRIES: u64 = 32
+
+/// Opens the dictionaries installed under the data folder `dir`. A folder with none, or one
+/// that does not exist yet, opens too: every lookup in it finds nothing.
+pub fn Dict.open(dir: str) -> Dict needs { std.sys.Fs } fails { Problem } {
+    let infos = installed(dir)?
+    Dict {
+        dir: dir.clone(), infos, readers: Vec.new_linear<kv.SstReader>(), slots: [],
+        scratch: std.bytes.Bytes.new(), value: std.bytes.Bytes.new(), rules: Deinflector.new(),
+    }
+}
+
+/// Closes every table file.
+pub fn Dict.close(move d: Dict) needs { std.sys.Fs } {
+    let Dict { readers, .. } = move d
+    // The files were only ever read, so a close that fails has lost nothing.
+    for r in move readers { let _ = (try r.close()).ok() }
+}
+
+/// The dictionaries that are open, by name.
+pub fn Dict.dicts(d: Dict) -> Vec<DictInfo> {
+    d.infos.clone()
+}
+
+/// Whether there is no dictionary to look anything up in.
+pub fn Dict.is_empty(d: Dict) -> bool {
+    d.infos.len() == 0
+}
+
+/// Which shard of a dictionary holds `key`: the last one that starts at or before it.
+priv fn shard_of(shards: Vec<Shard>, key: [u8]) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..shards.len() {
+        if std.bytes.cmp(shards[i].first, key) is .Greater { break }
+        found = .Some(i)
+    }
+    found
+}
+
+/// The reader for one table file, opening it the first time.
+priv fn Dict.reader(mut d: Dict, dict: u64, shard: u64) -> u64 needs { std.sys.Fs } fails { Problem } {
+    for i in 0..d.slots.len() {
+        if d.slots[i].dict == dict && d.slots[i].shard == shard { return i }
+    }
+    let info = d.infos[dict]
+    let path = std.path.join(std.path.join(dicts_dir(d.dir), info.name), info.shards[shard].file)
+    let r = kv.SstReader.open_mapped(path, .Fast) catch { e => fail problem("cannot open $path: $e") }
+    d.readers.push_linear(move r)
+    d.slots.push(Slot { dict, shard })
+    d.slots.len() - 1
+}
+
+/// Reads the group stored under `key` in one dictionary into `d.value`. False when it has none.
+priv fn Dict.fetch(mut d: Dict, dict: u64, key: [u8]) -> bool needs { std.sys.Fs } fails { Problem } {
+    let .Some(shard) = shard_of(d.infos[dict].shards, key) else { return false }
+    let slot = d.reader(dict, shard)?
+    let hit = d.readers[slot].get_into(key, kv.MAX_SEQ, mut d.scratch, mut d.value) catch {
+        e => fail problem("dictionary ${d.infos[dict].name} cannot be read: $e")
+    }
+    hit is .Put { .. }
+}
+
+priv fn damaged(name: str) -> Problem {
+    Problem { message: "dictionary $name is damaged: import it again" }
+}
+
+/// Which entries to gather for a piece of text.
+@derive(Copy)
+priv struct Ask {
+    /// Classes an entry must have one of, as bits. 0 for any entry.
+    class: u8 = 0
+    /// Classes gathered for this text before: an entry that has one of them is left out.
+    skip: u8 = 0
+    /// Keep the best this many. 0 keeps every one.
+    limit: u64 = 0
+}
+
+/// An entry with what its place in a result depends on.
+priv struct Ranked {
+    /// Its term is the text that was looked up, not only its reading.
+    direct: bool
+    /// Which dictionary it is from, in the order they are installed.
+    dict: u64
+    entry: Entry
+}
+
+/// Whether an entry with these three comes before `b`. Entries spelled as the text was written
+/// come before those that are only read that way, as in Yomitan: は is the particle before it
+/// is 刃. Then the dictionaries in order, since each has its own scale of scores; then the score.
+priv fn ahead(direct: bool, dict: u64, score: i64, b: Ranked) -> bool {
+    if direct != b.direct { return direct }
+    if dict != b.dict { return dict < b.dict }
+    score > b.entry.score
+}
+
+/// Puts the best entry first. Entries that rank the same keep the order of their rows.
+priv fn rank(mut found: Vec<Ranked>) {
+    found.sort_by({ a, b =>
+        if ahead(a.direct, a.dict, a.entry.score, b) { return std.Ordering.Less }
+        if ahead(b.direct, b.dict, b.entry.score, a) { return std.Ordering.Greater }
+        std.Ordering.Equal
+    })
+}
+
+priv fn entries_of(move found: Vec<Ranked>) -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.with_capacity(found.len())
+    for r in move found { out.push(r.entry) }
+    out
+}
+
+/// One group being read: whose it is and what is wanted from it.
+priv struct Group {
+    /// The term the group is stored under, and the title and number of its dictionary.
+    term: str
+    title: str
+    dict: u64
+    /// Whether `term` is the text that was looked up.
+    direct: bool
+    ask: Ask
+}
+
+/// Takes the entries of the group in `src` that are wanted, and that are read `reading` when it
+/// is not empty. Returns how many matched; `out` gets them all, or keeps its best `ask.limit`.
+priv fn take_entries(src: [u8], mut at: u64, g: Group, reading: [u8], mut out: Vec<Ranked>) -> u64 fails { Corrupt } {
+    let ask = g.ask
+    let matched: u64 = 0
+    let n = get_varint(src, mut at)?
+    for _ in 0..n {
+        let s = skim_member(src, mut at)?
+        if ask.class != 0 && (s.class & ask.class) == 0 { continue }
+        if (s.class & ask.skip) != 0 { continue }
+        if reading.len() > 0 && !(std.bytes.cmp(src[s.reading_from..s.reading_to], reading) is .Equal) { continue }
+        matched += 1
+        // Only an entry that will be kept is worth building.
+        if ask.limit > 0 && out.len() >= ask.limit && !ahead(g.direct, g.dict, s.score, out[out.len() - 1]) { continue }
+        let from = s.from
+        let .Some(entry) = unpack_entry(src, mut from, g.term, g.title, Want {})? else { continue }
+        let r = Ranked { direct: g.direct, dict: g.dict, entry }
+        if ask.limit == 0 {
+            out.push(r)
+        } else {
+            std.Vec.insert_top_k(mut out, move r, ask.limit, { a, b => ahead(a.direct, a.dict, a.entry.score, b) })
+        }
+    }
+    matched
+}
+
+/// What gathering found.
+@derive(Copy)
+priv struct Found {
+    /// Entries that matched and were read.
+    matched: u64 = 0
+    /// Whether the limit left terms unread that may hold more matches.
+    cut: bool = false
+}
+
+/// Gathers from every dictionary the entries whose term or reading is `text` and that `ask`
+/// wants. With a limit `out` stays best first; without one it is in the order found.
+priv fn Dict.collect(mut d: Dict, text: str, ask: Ask, mut out: Vec<Ranked>) -> Found needs { std.sys.Fs } fails { Problem } {
+    let found = Found {}
+    for dict in 0..d.infos.len() {
+        if !d.fetch(dict, text)? { continue }
+        let title = d.infos[dict].title.clone()
+        let name = d.infos[dict].name.clone()
+        // Entries spelled `text`, then the terms that are read `text`, most common first.
+        let terms: Vec<(str, i64)> = []
+        {
+            let src = d.value.view_of()
+            let at: u64 = 0
+            let own = Group { term: text.clone(), title: title.clone(), dict, direct: true, ask }
+            found.matched += take_entries(src, mut at, own, "", mut out) catch { Corrupt { .. } => fail damaged(name) }
+            let refs = get_varint(src, mut at) catch { Corrupt { .. } => fail damaged(name) }
+            for _ in 0..refs {
+                let term = get_string(src, mut at) catch { Corrupt { .. } => fail damaged(name) }
+                let best = get_signed(src, mut at) catch { Corrupt { .. } => fail damaged(name) }
+                if at >= src.len() { fail damaged(name) }
+                let class = src[at]
+                at += 1
+                // A term none of whose entries has a wanted class is not worth fetching.
+                if ask.class == 0 || (class & ask.class) != 0 { terms.push((term, best)) }
+            }
+        }
+        for t in terms {
+            // The list is full and nothing from here on can come before its last entry.
+            if ask.limit > 0 && out.len() >= ask.limit && !ahead(false, dict, t.1, out[out.len() - 1]) {
+                found.cut = true
+                break
+            }
+            if !d.fetch(dict, t.0)? { continue }
+            let at: u64 = 0
+            let theirs = Group { term: t.0.clone(), title: title.clone(), dict, direct: false, ask }
+            found.matched += take_entries(d.value.view_of(), mut at, theirs, text, mut out) catch { Corrupt { .. } => fail damaged(name) }
+        }
+    }
+    found
+}
+
+/// Every entry whose term or reading is exactly `text`. Entries spelled `text` come before
+/// those only read that way; then dictionaries in the order of their names; then the best
+/// score first.
+pub fn Dict.lookup(mut d: Dict, text: str) -> Vec<Entry> needs { std.sys.Fs } fails { Problem } {
+    let out: Vec<Ranked> = []
+    let _ = d.collect(text, Ask {}, mut out)?
+    rank(mut out)
+    entries_of(move out)
+}
+
+/// The first `limit` entries `lookup` would return. Cheaper than `lookup` for a reading many
+/// words share, since only the entries that are kept are built.
+pub fn Dict.lookup_top(mut d: Dict, text: str, limit: u64) -> Vec<Entry> needs { std.sys.Fs } fails { Problem } {
+    let out: Vec<Ranked> = []
+    if limit == 0 { return [] }
+    let _ = d.collect(text, Ask { limit }, mut out)?
+    entries_of(move out)
+}
+
+/// Whether a word cannot run across this character: spaces, and the punctuation of a sentence.
+priv fn is_break(c: u32) -> bool {
+    if c <= ' ' { return true }
+    match c {
+        '.' | ',' | '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '"' => true
+        0x3000 | 0x3001 | 0x3002 | 0x300C | 0x300D | 0x300E | 0x300F | 0x3010 | 0x3011 => true
+        0xFF01 | 0xFF08 | 0xFF09 | 0xFF0C | 0xFF1F | 0x2026 | 0x2025 => true
+        _ => false
+    }
+}
+
+/// Where each of the first `SCAN_CHARS` characters from `start` ends, stopping at a break.
+priv fn word_ends(text: str, start: u64) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let at = start
+    while at < text.len() && ends.len() < SCAN_CHARS {
+        let d = std.text.decode_char(text, at)
+        let c: u32 = d.c
+        if is_break(c) { break }
+        at += d.len
+        ends.push(at)
+    }
+    ends
+}
+
+/// A text that had entries earlier in a scan, and which of them were taken.
+priv struct Asked {
+    text: str
+    /// Every entry was taken.
+    all: bool
+    /// Entries with one of these classes were taken.
+    had: u8
+}
+
+/// What Yomitan does under the cursor: the dictionary entries for the text that starts at byte
+/// `at`, trying the longest stretch first and undoing inflection.
+///
+/// Returns one hit for each stretch and dictionary form that has entries, longest stretch
+/// first, and for one stretch the form with the fewest inflections first. An inflected form
+/// counts only when an entry's rule identifiers allow it. An entry is listed once, under the
+/// longest stretch that finds it: 食べ inside 食べた does not bring 食べる up a second time.
+///
+/// The hits carry `SCAN_ENTRIES` entries between them, as Yomitan shows: the scan stops once
+/// it has that many, so shorter stretches after that point are not reported. `at` inside a
+/// character means that character. Empty when `at` is at the end, on a space or on punctuation.
+pub fn Dict.scan(mut d: Dict, text: str, at: u64) -> Vec<Hit> needs { std.sys.Fs } fails { Problem } {
+    d.scan_with(text, at, SCAN_ENTRIES)?
+}
+
+/// A hit while its entries are still being gathered.
+priv struct Draft {
+    text: str
+    len: u64
+    chars: u64
+    base: str
+    chain: Vec<str>
+    more: bool
+    found: Vec<Ranked>
+}
+
+/// `scan`, with the hits carrying `limit` entries between them, or every entry of every
+/// stretch when `limit` is 0. A hit that could not take all its entries says so in `more`.
+pub fn Dict.scan_with(mut d: Dict, text: str, at: u64, limit: u64) -> Vec<Hit> needs { std.sys.Fs } fails { Problem } {
+    let drafts: Vec<Draft> = []
+    if at >= text.len() || d.infos.len() == 0 { return [] }
+    let start = text.floor_char_boundary(at)
+    let ends = word_ends(text, start)
+    let asked: Vec<Asked> = []
+    let taken: u64 = 0
+    let i = ends.len()
+    while i > 0 && (limit == 0 || taken < limit) {
+        i -= 1
+        let len = ends[i] - start
+        let surface: str = text[start..ends[i]].clone()
+        for f in d.rules.forms(surface) {
+            if limit > 0 && taken >= limit { break }
+            if !f.findable() { continue }
+            // Only a text that had entries is remembered, so this list stays a few items long.
+            let before = asked.find_index({ a => a.text == f.text })
+            let skip: u8 = 0
+            if before is .Some(k) {
+                if asked[k].all || (f.class != 0 && (f.class & asked[k].had) == f.class) { continue }
+                skip = asked[k].had
+            }
+            let found: Vec<Ranked> = []
+            let room = if limit == 0 { 0 } else { limit - taken }
+            let got = d.collect(f.text, Ask { class: f.class, skip, limit: room }, mut found)?
+            if got.matched == 0 { continue }
+            taken += found.len()
+            let more = got.cut || got.matched > found.len()
+            match before {
+                .Some(k) => {
+                    asked[k].all = asked[k].all || f.class == 0
+                    asked[k].had = asked[k].had | f.class
+                }
+                .None => asked.push(Asked { text: f.text.clone(), all: f.class == 0, had: f.class })
+            }
+            let chain = f.steps()
+            // きれば is the same step away from ichidan 着る and godan 切る: one hit, not two.
+            let same = drafts.find_index({ h => h.len == len && h.base == f.text && h.chain == chain })
+            if same is .Some(h) {
+                for r in move found { drafts[h].found.push(r) }
+                drafts[h].more = drafts[h].more || more
+                continue
+            }
+            drafts.push(Draft { text: surface.clone(), len, chars: i + 1, base: f.text.clone(), chain, more, found })
+        }
+    }
+    let hits: Vec<Hit> = Vec.with_capacity(drafts.len())
+    for h in move drafts {
+        let Draft { text: stretch, len, chars, base, chain, more, found } = move h
+        rank(mut found)
+        hits.push(Hit { text: stretch, start, len, chars, base, chain, more, entries: entries_of(move found) })
+    }
+    hits
+}
+
+/// The words of a whole sentence: the best hit at the start, then the best hit after it, and so
+/// on. Characters that begin no word are stepped over.
+pub fn Dict.words(mut d: Dict, text: str) -> Vec<Hit> needs { std.sys.Fs } fails { Problem } {
+    let out: Vec<Hit> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let hits = d.scan(text, at)?
+        if hits.len() == 0 {
+            at += std.text.decode_char(text, at).len
+            continue
+        }
+        at += hits[0].len
+        for h in move hits {
+            out.push(h)
+            break
+        }
+    }
+    out
+}

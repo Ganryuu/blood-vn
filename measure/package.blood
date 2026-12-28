@@ -1,0 +1,10 @@
+/// `measure`: the programs that produce the numbers in the tool packages' READMEs.
+Package {
+    name: "measure"
+    version: "0.1.0"
+    entry: "measure.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Process]
+    deps: [
+        Dep { name: "zip", source: .Blood }
+    ]
+}

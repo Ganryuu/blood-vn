@@ -1,0 +1,71 @@
+/// `blood bench words` runs these: the parts of a lookup that need no disk.
+namespace words
+
+/// Every stretch a scan tries at the start of a plain sentence, taken apart.
+pub fn bench_forms_sentence(mut b: std.perf.Bencher) -> u64 {
+    let d = Deinflector.new()
+    let text = "夜の工場は静かだった"
+    let ends = word_ends(text, 0)
+    let acc: u64 = 0
+    while b.step() {
+        for end in ends {
+            let piece: str = text[0..end].clone()
+            acc = acc.wrapping_add(d.forms(piece).len())
+        }
+    }
+    acc
+}
+
+/// One heavily inflected verb taken apart: four steps back to 食べる.
+pub fn bench_forms_inflected(mut b: std.perf.Bencher) -> u64 {
+    let d = Deinflector.new()
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(d.forms("食べさせられなかった").len())
+    }
+    acc
+}
+
+/// Building the rule table, which every program does once at start, and using it once.
+pub fn bench_rule_table(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(Deinflector.new().forms("猫").len())
+    }
+    acc
+}
+
+priv const BENCH_ROW: str = r#"[["高い", "たかい", "1 adj-i", "adj-i", 1999800, [{"content": [{"content": [{"content": "high", "tag": "li"}, {"content": "tall", "tag": "li"}], "data": {"content": "glossary"}, "lang": "en", "style": {"listStyleType": "circle"}, "tag": "ul"}, {"content": {"content": ["antonym: ", {"content": "低い", "href": "?query=低い&wildcards=off", "lang": "ja", "tag": "a"}, {"content": " 1. low (rank, degree, value, content, quality, etc.)", "data": {"content": "refGlosses"}, "style": {"fontSize": "65%", "verticalAlign": "middle"}, "tag": "span"}], "tag": "li"}, "data": {"content": "antonyms"}, "lang": "en", "style": {"listStyleType": "'🔄 '"}, "tag": "ul"}], "type": "structured-content"}], 1283190, "⭐ ichi news4k"]]"#
+
+/// Reading one term bank row with structured content, as JMdict for Yomitan writes them, and
+/// packing it for the store.
+pub fn bench_read_row(mut b: std.perf.Bencher) -> u64 {
+    let row = Row {}
+    let packed = std.bytes.Bytes.new()
+    let acc: u64 = 0
+    while b.step() {
+        let bank = Bank.open(BENCH_ROW) catch { std.json.Bad { .. } => return 0 }
+        let _ = bank.next(mut row) catch { std.json.Bad { .. } => return 0 }
+        packed.clear()
+        row.pack(mut packed)
+        acc = acc.wrapping_add(packed.len())
+    }
+    acc
+}
+
+/// Building an `Entry` from its packed bytes: what a lookup does for each entry it returns.
+pub fn bench_unpack_entry(mut b: std.perf.Bencher) -> u64 {
+    let packed = std.bytes.Bytes.new()
+    pack_entry(mut packed, Entry {
+        term: "高い", reading: "たかい", tags: "1 adj-i", rules: "adj-i", score: 1999800,
+        glossary: ["high; tall\nantonym: 低い 1. low (rank, degree, value, content, quality, etc.)"],
+        sequence: 1283190, term_tags: "⭐ ichi news4k",
+    })
+    let acc: u64 = 0
+    while b.step() {
+        let at: u64 = 0
+        let e = unpack_entry(packed.view_of(), mut at, "高い", "JMdict [2026-12-27]", Want {}) catch { Corrupt { .. } => return 0 }
+        if e is .Some(entry) { acc = acc.wrapping_add(entry.glossary.len()) }
+    }
+    acc
+}

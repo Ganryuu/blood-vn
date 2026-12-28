@@ -1,0 +1,123 @@
+/// Where the tools may read and write: one folder, and nothing outside it.
+///
+/// An agent names files in its tool calls, and a page it read on the internet may have told it
+/// which. So every path an agent sends is turned into a real path first (symbolic links
+/// followed, `.` and `..` folded) and refused unless that real path is inside the folder the
+/// server was started with. The libraries are then handed the real path, never the one that
+/// was sent.
+namespace tools
+
+/// Why a tool call cannot be carried out, in words for the agent that made it.
+@derive(Eq, Show)
+pub struct Fault {
+    pub message: str
+}
+
+/// The folder every path argument is kept inside.
+@derive(Eq, Show)
+pub struct Root {
+    /// Its real path: absolute, with every symbolic link followed.
+    pub dir: str
+}
+
+/// Whether the real path `real` is the folder `root` or something inside it. Both are absolute
+/// and already resolved: this compares text and nothing else.
+pub fn within(root: str, real: str) -> bool {
+    if !root.starts_with("/") || !real.starts_with("/") { return false }
+    if root == "/" || real == root { return true }
+    real.len() > root.len() && real.starts_with(root) && real.byte(root.len()) == '/'
+}
+
+/// The path an argument stands for before any link is followed: `path` itself when it is
+/// absolute, else `path` inside `root`, with `.` and `..` folded. Refuses a path that is empty,
+/// holds a NUL or a line break, or already leaves the folder as written.
+pub fn as_written(root: str, path: str) -> str fails { Fault } {
+    if path.trim().is_empty() { fail Fault { message: "a path is empty: give a file inside the tool folder $root" } }
+    let bytes: [u8] = path
+    for b in bytes {
+        if b == 0 || b == '\n' || b == '\r' { fail Fault { message: "a path holds a NUL or a line break" } }
+    }
+    let joined = if path.starts_with("/") { std.path.normalize(path) } else { std.path.normalize(std.path.join(root, path)) }
+    if !within(root, joined) {
+        fail Fault { message: "$path is outside the tool folder $root: paths are relative to that folder and may not leave it" }
+    }
+    joined
+}
+
+priv fn io_words(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "there is no such file or folder",
+        .Denied | .NotPermitted => "permission denied",
+        .IsDir => "it is a folder",
+        .NotDir => "part of it is a file, not a folder",
+        other => other.message(),
+    }
+}
+
+/// Opens `dir` as the tool folder. It must exist and be a folder.
+pub fn Root.open(dir: str) -> Root needs { std.sys.Fs } fails { Fault } {
+    let real = std.sys.Fs.resolve(dir) catch {
+        std.sys.IoError { kind, .. } => fail Fault { message: "the tool folder $dir cannot be used: ${io_words(kind)}" }
+    }
+    let st = std.sys.Fs.stat(real) catch {
+        std.sys.IoError { kind, .. } => fail Fault { message: "the tool folder $dir cannot be used: ${io_words(kind)}" }
+    }
+    if !(st.kind is .Dir) { fail Fault { message: "the tool folder $dir is not a folder" } }
+    Root { dir: real }
+}
+
+/// The real path `path` stands for, which is inside the folder or the call is refused.
+///
+/// `path` is relative to the folder, or absolute and inside it. Symbolic links are followed
+/// before the check, the last part's too, so a link that leads out is refused however it is
+/// spelled. The file itself need not exist yet; the folders on the way may be missing as well.
+pub fn Root.locate(r: Root, path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let written = as_written(r.dir, path)?
+    let real = std.sys.Fs.resolve(written) catch {
+        std.sys.IoError { kind, .. } => fail Fault { message: "$path cannot be used: ${io_words(kind)}" }
+    }
+    if !within(r.dir, real) {
+        fail Fault { message: "$path leads outside the tool folder ${r.dir} through a symbolic link" }
+    }
+    real
+}
+
+/// The real path of a file to read: [[Root.locate]], and the file must be there and hold no
+/// more than `max_bytes`, since the libraries read a file whole.
+pub fn Root.to_read(r: Root, path: str, max_bytes: u64) -> str needs { std.sys.Fs } fails { Fault } {
+    let real = r.locate(path)?
+    let st = std.sys.Fs.stat(real) catch {
+        std.sys.IoError { kind, .. } => fail Fault { message: "$path cannot be read: ${io_words(kind)}" }
+    }
+    if st.kind is .Dir { fail Fault { message: "$path is a folder, not a file" } }
+    if !(st.kind is .File) { fail Fault { message: "$path is not an ordinary file" } }
+    if st.len > max_bytes { fail Fault { message: "$path is ${st.len} bytes; this tool reads at most $max_bytes" } }
+    real
+}
+
+/// The real path of a file to write: [[Root.locate]], the folders on the way to it made, and
+/// nothing but an ordinary file or an empty place standing there.
+pub fn Root.to_write(r: Root, path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let real = r.locate(path)?
+    if real == r.dir { fail Fault { message: "$path is the tool folder itself: name a file inside it" } }
+    match try std.sys.Fs.stat(real) {
+        .Ok(st) => {
+            if st.kind is .Dir { fail Fault { message: "$path is a folder: name a file inside it" } }
+            if !(st.kind is .File) { fail Fault { message: "$path is not an ordinary file and will not be written over" } }
+        }
+        .Err(_) => {
+            let dir = std.path.parent(real) ?? r.dir.clone()
+            std.sys.Fs.make_dir_all(dir) catch {
+                std.sys.IoError { kind, .. } => fail Fault { message: "the folder for $path cannot be made: ${io_words(kind)}" }
+            }
+        }
+    }
+    real
+}
+
+/// A real path as the agent should see it: relative to the folder when it is inside.
+pub fn Root.shown(r: Root, real: str) -> str {
+    if real == r.dir { return "." }
+    if within(r.dir, real) && r.dir != "/" { return real[(r.dir.len() + 1)..].clone() }
+    real.clone()
+}

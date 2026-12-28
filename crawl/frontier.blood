@@ -1,0 +1,376 @@
+/// The frontier: which pages a crawl has yet to fetch, and which it may fetch now.
+///
+/// It keeps one queue per site, so that being polite to a slow site never holds up the others,
+/// and it is where every rule about what to fetch lives: scope, depth, the page budget, each
+/// address only once, `robots.txt`, how many requests one site gets at a time and how far apart.
+/// It never looks at a clock or a socket: the caller says what time it is, which makes every
+/// rule here testable without waiting.
+namespace crawl
+
+/// A fetch to make.
+pub struct Job {
+    /// Normalised.
+    pub url: str
+    /// The address this fetch answers for, when redirects led from it to `url`. Empty otherwise.
+    pub asked: str = ""
+    /// Links followed from a seed to get here.
+    pub depth: u64 = 0
+    /// Redirects followed to get here.
+    pub hops: u64 = 0
+    /// This fetch is for a site's `robots.txt`, not for a page.
+    pub robots: bool = false
+    /// Why the page will not be fetched, on a job that `Frontier.take` refused.
+    pub note: str = ""
+}
+
+/// The address a job's result is reported under.
+pub fn Job.asked_url(j: Job) -> str {
+    if j.asked.is_empty() { j.url.clone() } else { j.asked.clone() }
+}
+
+/// What became of an address offered to the frontier.
+@derive(Copy, Eq, Show)
+pub enum Admit {
+    Queued
+    /// Already queued or fetched.
+    Seen
+    /// On a host the crawl is not allowed to visit.
+    OutOfScope
+    /// More links away from a seed than the crawl goes.
+    TooDeep
+    /// The crawl has all the pages it was asked for.
+    Full
+    /// By its extension a picture, an archive or some other file that is not a page.
+    NotPage
+    /// More redirects in a row than the crawl follows.
+    TooManyRedirects
+    /// Not a URL that can be fetched.
+    Bad
+}
+
+/// What `Frontier.take` found to do.
+@derive(Copy, Eq, Show)
+pub enum Next {
+    /// Jobs were handed out, or refused by `robots.txt`, or both.
+    Jobs
+    /// Nothing may start before this time, in the caller's milliseconds.
+    Wait { until_ms: u64 }
+    /// Nothing may start until a fetch now in flight is reported.
+    Idle
+    /// Nothing is queued and nothing is in flight: the crawl is over.
+    Done
+}
+
+/// The rules a frontier keeps. `Config` fills this in for a crawl.
+@derive(Copy)
+pub struct Limits {
+    pub max_pages: u64
+    pub max_depth: u64
+    /// Fetches in flight to one site at once, when there is no delay.
+    pub per_host: u64
+    /// Milliseconds between the starts of two fetches from one site. Above zero, a site also
+    /// gets only one fetch at a time.
+    pub delay_ms: u64
+    pub max_redirects: u64
+    pub obey_robots: bool
+    pub any_host: bool
+}
+
+/// How often each rule turned an address away.
+@derive(Copy, Eq, Show)
+pub struct Skips {
+    pub robots: u64 = 0
+    pub out_of_scope: u64 = 0
+    pub too_deep: u64 = 0
+    pub over_budget: u64 = 0
+    pub not_pages: u64 = 0
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Key {
+    a: u64
+    b: u64
+}
+
+/// A 128-bit name for a URL: all the frontier keeps of the addresses it has seen.
+priv fn key_of(url: str) -> Key {
+    Key { a: std.hash.wyhash(url, 0x9e3779b97f4a7c15), b: std.hash.wyhash(url, 0x2545f4914f6cdd1d) }
+}
+
+@derive(Copy, Eq)
+priv enum RobotsState {
+    Unknown
+    Fetching
+    Ready
+}
+
+/// How one host name is paced. Every site on it shares this, `http` and `https` alike, so a
+/// host is never asked twice as fast because it answers on two ports.
+@derive(Copy)
+priv struct Pace {
+    in_flight: u64 = 0
+    next_at_ms: u64 = 0
+    delay_ms: u64
+}
+
+/// A page waiting in a site's queue: only what differs from its neighbours. The origin is the
+/// site's, so a short path costs no memory beyond these 32 bytes.
+priv struct Waiting {
+    /// The path and query.
+    target: str
+    depth: u64
+}
+
+priv struct Site {
+    origin: str
+    /// Which of `Frontier.paces` this site's host keeps.
+    pace: u64
+    queue: std.VecDeque<Waiting>
+    /// Where redirects led: fetched before anything in `queue`.
+    first: std.VecDeque<Job>
+    state: RobotsState
+    robots: Robots
+    /// Where the site's `robots.txt` was last redirected to. Empty while it has not been.
+    robots_url: str = ""
+    robots_hops: u64 = 0
+}
+
+pub struct Frontier {
+    priv limits: Limits
+    /// Hosts in scope. One that starts with a dot takes in every host under it.
+    priv scope: Vec<str>
+    priv sites: Vec<Site>
+    priv index: Map<str, u64>
+    priv paces: Vec<Pace>
+    priv pace_index: Map<str, u64>
+    priv seen: Set<Key>
+    /// Pages admitted so far: fetched, in flight or queued.
+    priv admitted: u64 = 0
+    priv queued: u64 = 0
+    /// Fetches handed out and not yet reported.
+    priv in_flight: u64 = 0
+    priv cursor: u64 = 0
+    pub skips: Skips = Skips {}
+}
+
+/// An empty frontier. `allow` lists hosts in scope besides those of the seeds.
+pub fn Frontier.new(limits: Limits, allow: Vec<str>) -> Frontier {
+    let scope: Vec<str> = []
+    for h in allow { scope.push(std.text.ascii_lower_str(h)) }
+    Frontier { limits, scope, sites: [], index: Map.new(), paces: [], pace_index: Map.new(), seen: Set.new() }
+}
+
+/// Whether `host` is one the crawl may visit.
+pub fn Frontier.in_scope(f: Frontier, host: str) -> bool {
+    if f.limits.any_host { return true }
+    for h in f.scope {
+        if h == host { return true }
+        if h.starts_with(".") && (host.ends_with(h) || host == h[1..h.len()]) { return true }
+    }
+    false
+}
+
+/// Takes the host of `url` into scope.
+priv fn add_host(mut f: Frontier, url: str) {
+    let host: view str = host_of(url)
+    if !f.in_scope(host) { f.scope.push(host.to_owned()) }
+}
+
+/// The index of the pace kept for the host of `url`, made on first use.
+priv fn pace_at(mut f: Frontier, url: str) -> u64 {
+    let host: view str = host_of(url)
+    if f.pace_index.index_of_str_opt(host) is .Some(at) { return f.pace_index.values_view()[at] }
+    let i = f.paces.len()
+    f.paces.push(Pace { delay_ms: f.limits.delay_ms })
+    f.pace_index.insert(host.to_owned(), i)
+    i
+}
+
+/// The index of the site that serves `url`, made on first use.
+priv fn site_at(mut f: Frontier, url: str) -> u64 {
+    let origin: view str = origin_of(url)
+    if f.index.index_of_str_opt(origin) is .Some(at) { return f.index.values_view()[at] }
+    let i = f.sites.len()
+    let state: RobotsState = if f.limits.obey_robots { .Unknown } else { .Ready }
+    let pace = pace_at(mut f, url)
+    f.sites.push(Site { origin: origin.to_owned(), pace, queue: std.VecDeque.new(), first: std.VecDeque.new(), state, robots: Robots.allow_all() })
+    f.index.insert(origin.to_owned(), i)
+    i
+}
+
+priv fn admit(mut f: Frontier, url: str, depth: u64, any_file: bool) -> Admit {
+    if depth > f.limits.max_depth {
+        f.skips.too_deep += 1
+        return .TooDeep
+    }
+    if f.admitted >= f.limits.max_pages {
+        f.skips.over_budget += 1
+        return .Full
+    }
+    if !f.in_scope(host_of(url)) {
+        f.skips.out_of_scope += 1
+        return .OutOfScope
+    }
+    if !any_file && !looks_like_page(url) {
+        f.skips.not_pages += 1
+        return .NotPage
+    }
+    if !f.seen.insert(key_of(url)) { return .Seen }
+    f.admitted += 1
+    f.queued += 1
+    let at = site_at(mut f, url)
+    f.sites[at].queue.push_back(Waiting { target: target_of(url).to_owned(), depth })
+    .Queued
+}
+
+/// Adds an address the crawl starts from. Its host joins the scope, and it is fetched whatever
+/// its extension says it is.
+pub fn Frontier.add_seed(mut f: Frontier, text: str) -> Admit {
+    let url = normalize(text) catch { BadUrl { .. } => return .Bad }
+    if !f.limits.any_host { add_host(mut f, url) }
+    admit(mut f, url, 0, true)
+}
+
+/// Offers a link found on a page `depth - 1` links from a seed. `url` must be normalised.
+pub fn Frontier.offer(mut f: Frontier, url: str, depth: u64) -> Admit {
+    admit(mut f, url, depth, false)
+}
+
+/// Offers the address that the fetch of `job` was redirected to. It is fetched next from its
+/// site, in the place of `job`, and reported under the address `job` was asked for. When a seed
+/// redirects, the host it leads to joins the scope: asking for `example.com` and being sent to
+/// `www.example.com` is still a crawl of that site.
+pub fn Frontier.redirect(mut f: Frontier, job: Job, target: str) -> Admit {
+    if job.hops >= f.limits.max_redirects { return .TooManyRedirects }
+    if job.depth == 0 && !f.limits.any_host { add_host(mut f, target) }
+    if !f.in_scope(host_of(target)) {
+        f.skips.out_of_scope += 1
+        return .OutOfScope
+    }
+    if !f.seen.insert(key_of(target)) { return .Seen }
+    f.queued += 1
+    let at = site_at(mut f, target)
+    f.sites[at].first.push_back(Job { url: target.clone(), asked: job.asked_url(), depth: job.depth, hops: job.hops + 1 })
+    .Queued
+}
+
+/// Hands out up to `max` fetches that may start at `now_ms`, adding them to `jobs`. Pages that
+/// a site's `robots.txt` forbids are added to `blocked` instead, and will never be fetched.
+///
+/// Every job in `jobs` must later be reported: a page with `Frontier.finish`, a `robots.txt`
+/// job with `Frontier.robots_ready` or `Frontier.robots_moved`.
+pub fn Frontier.take(mut f: Frontier, now_ms: u64, max: u64, mut jobs: Vec<Job>, mut blocked: Vec<Job>) -> Next {
+    let before = jobs.len() + blocked.len()
+    let soonest = std.u64.MAX
+    let n = f.sites.len()
+    for step in 0..n {
+        if jobs.len() >= max { break }
+        let i = (f.cursor + step) % n
+        if (f.sites[i].queue.is_empty() && f.sites[i].first.is_empty()) || f.sites[i].state == RobotsState.Fetching { continue }
+        let p = f.sites[i].pace
+        if now_ms < f.paces[p].next_at_ms {
+            soonest = std.num.min(soonest, f.paces[p].next_at_ms)
+            continue
+        }
+        let delay = f.paces[p].delay_ms
+        let limit: u64 = if delay > 0 { 1 } else { f.limits.per_host }
+        if f.sites[i].state == RobotsState.Unknown {
+            // A site's rules are read before anything else is asked of it.
+            if f.paces[p].in_flight < limit {
+                let home = "${f.sites[i].origin}/robots.txt"
+                if f.sites[i].robots_url.is_empty() {
+                    jobs.push(Job { url: home, robots: true })
+                } else {
+                    jobs.push(Job { url: f.sites[i].robots_url.clone(), asked: home, hops: f.sites[i].robots_hops, robots: true })
+                }
+                f.sites[i].state = .Fetching
+                f.paces[p].in_flight += 1
+                f.paces[p].next_at_ms = now_ms + delay
+                f.in_flight += 1
+            }
+            continue
+        }
+        while jobs.len() < max && f.paces[p].in_flight < limit {
+            let job: Job = match f.sites[i].first.pop_front() {
+                .Some(redirected) => redirected
+                .None => {
+                    let .Some(next) = f.sites[i].queue.pop_front() else { break }
+                    Job { url: "${f.sites[i].origin}${next.target}", depth: next.depth }
+                }
+            }
+            f.queued -= 1
+            if !f.sites[i].robots.allows(target_of(job.url)) {
+                // The page it stood for will not be fetched, so another may take its place.
+                if job.hops == 0 { f.admitted -= 1 }
+                f.skips.robots += 1
+                job.note = if f.sites[i].robots.note.is_empty() { "disallowed by robots.txt" } else { f.sites[i].robots.note.clone() }
+                blocked.push(job)
+                continue
+            }
+            f.paces[p].in_flight += 1
+            f.in_flight += 1
+            jobs.push(job)
+            if delay > 0 {
+                f.paces[p].next_at_ms = now_ms + delay
+                break
+            }
+        }
+    }
+    if n > 0 { f.cursor = (f.cursor + 1) % n }
+    if jobs.len() + blocked.len() > before { return .Jobs }
+    if f.queued == 0 && f.in_flight == 0 { return .Done }
+    if soonest != std.u64.MAX { return .Wait(soonest) }
+    .Idle
+}
+
+/// Lets go of one fetch counted against the host that `pace` is for.
+priv fn landed(mut f: Frontier, pace: u64) {
+    if f.paces[pace].in_flight > 0 {
+        f.paces[pace].in_flight -= 1
+        f.in_flight -= 1
+    }
+}
+
+/// Reports that the fetch of a page at `url` is over, however it went.
+pub fn Frontier.finish(mut f: Frontier, url: str) {
+    let .Some(at) = f.index.index_of_str_opt(origin_of(url)) else { return }
+    let i = f.index.values_view()[at]
+    landed(mut f, f.sites[i].pace)
+}
+
+/// Reports the rules of the site at `origin`, which a `robots.txt` job was fetched for. A
+/// `Crawl-delay` longer than the crawl's own delay slows the crawl down for that host.
+pub fn Frontier.robots_ready(mut f: Frontier, origin: str, move robots: Robots) {
+    let .Some(at) = f.index.index_of_str_opt(origin) else { return }
+    let i = f.index.values_view()[at]
+    if f.sites[i].state != RobotsState.Fetching { return }
+    let p = f.sites[i].pace
+    f.paces[p].delay_ms = std.num.max(f.paces[p].delay_ms, robots.delay_ms)
+    f.sites[i].robots = robots
+    f.sites[i].state = .Ready
+    landed(mut f, p)
+}
+
+/// Reports that the `robots.txt` of the site at `origin` answered with a redirect to `target`.
+/// The rules are asked for again there, when the host's turn comes.
+pub fn Frontier.robots_moved(mut f: Frontier, origin: str, target: str) {
+    let .Some(at) = f.index.index_of_str_opt(origin) else { return }
+    let i = f.index.values_view()[at]
+    if f.sites[i].state != RobotsState.Fetching { return }
+    f.sites[i].robots_url = target.clone()
+    f.sites[i].robots_hops += 1
+    f.sites[i].state = .Unknown
+    landed(mut f, f.sites[i].pace)
+}
+
+/// Notes the rules read from `url` when it is the `robots.txt` of a site whose rules are not
+/// known yet. A site that sends `http` to `https` is asked for its rules once, not twice.
+pub fn Frontier.robots_learned(mut f: Frontier, url: str, robots: Robots) {
+    if !(target_of(url) == "/robots.txt") || !f.limits.obey_robots { return }
+    let i = site_at(mut f, url)
+    if f.sites[i].state != RobotsState.Unknown { return }
+    let p = f.sites[i].pace
+    f.paces[p].delay_ms = std.num.max(f.paces[p].delay_ms, robots.delay_ms)
+    f.sites[i].robots = robots.clone()
+    f.sites[i].state = .Ready
+}

@@ -1,0 +1,497 @@
+/// Finds what a page links to and carries, straight from its bytes.
+///
+/// This is not an HTML parser: it builds no tree and copies nothing. It walks the page once,
+/// jumping from `<` to `<`, reads the attributes of the dozen tags a crawler cares about, and
+/// reports each find as a `Span`: where in the page the text is. Comments and the insides of
+/// `<script>`, `<style>` and `<textarea>` are stepped over, as a browser would not follow a link
+/// written there. Reusing one `Scan` for every page means a crawl scans without allocating.
+namespace crawl
+
+/// What a find is.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Link
+    Image
+    Audio
+    Video
+}
+
+/// The name a `Kind` goes by in output.
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Link => "link"
+        .Image => "image"
+        .Audio => "audio"
+        .Video => "video"
+    }
+}
+
+/// Where in the markup a find was written.
+@derive(Copy, Eq, Show)
+pub enum Via {
+    /// `<a href>` or `<area href>`.
+    Anchor
+    /// `<link rel="license" href>`.
+    LinkTag
+    /// `<img src>`.
+    Img
+    /// One candidate of a `srcset`.
+    Srcset
+    /// `<img data-src>`, where pages that load pictures late keep the real address.
+    DataSrc
+    /// `<audio src>`.
+    Audio
+    /// `<video src>`.
+    Video
+    /// `<video poster>`.
+    Poster
+    /// `<source src>`.
+    Source
+}
+
+/// The name a `Via` goes by in output.
+pub fn Via.name(v: Via) -> str {
+    match v {
+        .Anchor => "a"
+        .LinkTag => "link"
+        .Img => "img"
+        .Srcset => "srcset"
+        .DataSrc => "data-src"
+        .Audio => "audio"
+        .Video => "video"
+        .Poster => "poster"
+        .Source => "source"
+    }
+}
+
+/// One address found in a page. The spans point into the page that was scanned.
+@derive(Copy)
+pub struct Item {
+    pub kind: Kind
+    pub via: Via
+    /// The address as written: maybe relative, maybe with `&amp;` in it.
+    pub url: std.bytes.Span
+    /// The `alt` text of a picture. Empty for everything else.
+    pub alt: std.bytes.Span
+    /// The tag said `rel="license"`.
+    pub licence: bool
+}
+
+/// Everything one pass over a page found.
+pub struct Scan {
+    /// The text of the first `<title>`, untrimmed. Empty when there is none.
+    pub title: std.bytes.Span
+    /// The first `<base href>`. Empty when there is none.
+    pub base: std.bytes.Span
+    pub items: Vec<Item>
+    /// Words in the visible text that speak of a licence: "CC0", "public domain", "CC BY-SA 4.0".
+    pub markers: Vec<std.bytes.Span>
+    /// Where such words are anywhere in the page, in order, before it is known which are visible.
+    priv candidates: Vec<std.bytes.Span>
+}
+
+priv const NONE: std.bytes.Span = std.bytes.Span { off: 0, len: 0 }
+
+/// A scan with nothing in it, to be filled by `scan_into`.
+pub fn Scan.new() -> Scan {
+    Scan { title: NONE, base: NONE, items: [], markers: [], candidates: [] }
+}
+
+/// The bytes of `page` that `s` points at.
+pub fn span_bytes(page: [u8], s: std.bytes.Span) -> [u8] {
+    let from = s.off.to_u64()
+    page[from..from + s.len.to_u64()]
+}
+
+@inline
+priv fn span(from: u64, to: u64) -> std.bytes.Span {
+    std.bytes.Span { off: from.to_u32(), len: (to - from).to_u32() }
+}
+
+/// The attributes a scanned tag may carry. Empty spans are attributes not written.
+@derive(Copy)
+priv struct Attrs {
+    href: std.bytes.Span
+    src: std.bytes.Span
+    alt: std.bytes.Span
+    rel: std.bytes.Span
+    srcset: std.bytes.Span
+    media_type: std.bytes.Span
+    poster: std.bytes.Span
+    lazy: std.bytes.Span
+}
+
+priv const NO_ATTRS: Attrs = Attrs { href: NONE, src: NONE, alt: NONE, rel: NONE, srcset: NONE, media_type: NONE, poster: NONE, lazy: NONE }
+
+/// The tags whose attributes or contents matter.
+@derive(Copy, Eq)
+priv enum TagName {
+    Other
+    A
+    Area
+    Img
+    Audio
+    Video
+    Source
+    Picture
+    Base
+    Link
+    Title
+    Script
+    Style
+    Textarea
+}
+
+@inline
+priv fn name_is(page: [u8], from: u64, to: u64, name: str) -> bool {
+    std.bytes.eq_ignore_ascii_case(page, from, to, name)
+}
+
+priv fn tag_name(page: [u8], from: u64, to: u64) -> TagName {
+    match to - from {
+        1 => if lower(page[from]) == 'a' { .A } else { .Other }
+        3 => if name_is(page, from, to, "img") { .Img } else { .Other }
+        4 => {
+            if name_is(page, from, to, "link") { return .Link }
+            if name_is(page, from, to, "area") { return .Area }
+            if name_is(page, from, to, "base") { return .Base }
+            .Other
+        }
+        5 => {
+            if name_is(page, from, to, "title") { return .Title }
+            if name_is(page, from, to, "style") { return .Style }
+            if name_is(page, from, to, "audio") { return .Audio }
+            if name_is(page, from, to, "video") { return .Video }
+            .Other
+        }
+        6 => {
+            if name_is(page, from, to, "script") { return .Script }
+            if name_is(page, from, to, "source") { return .Source }
+            .Other
+        }
+        7 => if name_is(page, from, to, "picture") { .Picture } else { .Other }
+        8 => if name_is(page, from, to, "textarea") { .Textarea } else { .Other }
+        _ => .Other
+    }
+}
+
+/// Where the name that starts at `from` ends: at white space, `/`, `>` or the end of the page.
+@inline
+priv fn name_end(page: [u8], from: u64, n: u64) -> u64 {
+    let at = from
+    while at < n {
+        let c = page[at]
+        if is_space(c) || c == '/' || c == '>' { break }
+        at += 1
+    }
+    at
+}
+
+/// Steps over the rest of a tag whose attributes do not matter, and returns where the text after
+/// its `>` begins. A `>` inside a quoted value does not end the tag.
+priv fn skip_tag(page: [u8], from: u64, n: u64) -> u64 {
+    let at = from
+    while at < n {
+        let i = page.find_byte3(at, n, '>', '"', '\'')
+        if i >= n { return n }
+        let c = page[i]
+        if c == '>' { return i + 1 }
+        // A quote opens a value only straight after `=`; anywhere else it is just a character.
+        let before = i
+        while before > from && is_space(page[before - 1]) { before -= 1 }
+        if before > from && page[before - 1] == '=' {
+            let close = page.find_byte(i + 1, n, c)
+            if close >= n { return n }
+            at = close + 1
+        } else {
+            at = i + 1
+        }
+    }
+    n
+}
+
+/// Reads the attributes of a tag from `from`, just after its name, into `a`, and returns where
+/// the text after its `>` begins.
+priv fn read_attrs(page: [u8], from: u64, n: u64, mut a: Attrs) -> u64 {
+    let at = from
+    while at < n {
+        let c = page[at]
+        if c == '>' { return at + 1 }
+        if is_space(c) || c == '/' {
+            at += 1
+            continue
+        }
+        let name_from = at
+        at += 1
+        while at < n {
+            let d = page[at]
+            if is_space(d) || d == '/' || d == '>' || d == '=' { break }
+            at += 1
+        }
+        let name_to = at
+        while at < n && is_space(page[at]) { at += 1 }
+        let value = NONE
+        if at < n && page[at] == '=' {
+            at += 1
+            while at < n && is_space(page[at]) { at += 1 }
+            if at >= n { return n }
+            let q = page[at]
+            if q == '"' || q == '\'' {
+                let close = page.find_byte(at + 1, n, q)
+                value = span(at + 1, close)
+                at = if close < n { close + 1 } else { n }
+            } else {
+                let value_from = at
+                while at < n && !is_space(page[at]) && page[at] != '>' { at += 1 }
+                value = span(value_from, at)
+            }
+        }
+        if value.len == 0 { continue }
+        match name_to - name_from {
+            3 => {
+                if name_is(page, name_from, name_to, "src") { a.src = value }
+                else if name_is(page, name_from, name_to, "alt") { a.alt = value }
+                else if name_is(page, name_from, name_to, "rel") { a.rel = value }
+            }
+            4 => {
+                if name_is(page, name_from, name_to, "href") { a.href = value }
+                else if name_is(page, name_from, name_to, "type") { a.media_type = value }
+            }
+            6 => {
+                if name_is(page, name_from, name_to, "srcset") { a.srcset = value }
+                else if name_is(page, name_from, name_to, "poster") { a.poster = value }
+            }
+            8 => if name_is(page, name_from, name_to, "data-src") { a.lazy = value }
+            _ => {}
+        }
+    }
+    n
+}
+
+/// Where `</name` next appears from `from` on, in any case, or `n` when it never does.
+priv fn find_close(page: [u8], from: u64, n: u64, name: str) -> u64 {
+    let at = from
+    while at < n {
+        let i = page.find(at, n, b"</")
+        if i >= n { return n }
+        let end = i + 2 + name.len()
+        if end <= n && name_is(page, i + 2, end, name) { return i }
+        at = i + 2
+    }
+    n
+}
+
+/// Whether a `rel` value names `license` among its words.
+priv fn says_license(page: [u8], rel: std.bytes.Span) -> bool {
+    if rel.len < 7 { return false }
+    let from = rel.off.to_u64()
+    let last = from + rel.len.to_u64() - 7
+    for i in from..=last {
+        if name_is(page, i, i + 7, "license") { return true }
+    }
+    false
+}
+
+/// Adds one item for each address in a `srcset` value.
+priv fn push_srcset(page: [u8], set: std.bytes.Span, kind: Kind, alt: std.bytes.Span, mut items: Vec<Item>) {
+    let at = set.off.to_u64()
+    let end = at + set.len.to_u64()
+    loop {
+        while at < end && (is_space(page[at]) || page[at] == ',') { at += 1 }
+        if at >= end { break }
+        let from = at
+        while at < end && !is_space(page[at]) { at += 1 }
+        // Commas at the end of the address close the candidate; without them a size follows.
+        let to = at
+        while to > from && page[to - 1] == ',' { to -= 1 }
+        if to > from { items.push(Item { kind, via: .Srcset, url: span(from, to), alt, licence: false }) }
+        if to == at {
+            while at < end && page[at] != ',' { at += 1 }
+        }
+    }
+}
+
+/// What a `<source>` holds, from its `type` when it has no parent that says.
+priv fn kind_of_type(page: [u8], media_type: std.bytes.Span) -> Kind {
+    let from = media_type.off.to_u64()
+    if media_type.len >= 6 {
+        if name_is(page, from, from + 6, "audio/") { return .Audio }
+        if name_is(page, from, from + 6, "image/") { return .Image }
+    }
+    .Video
+}
+
+@inline
+priv fn is_word(c: u8) -> bool {
+    is_alpha(c) || is_digit(c)
+}
+
+/// Whether the two bytes at `at` are one of the Creative Commons condition codes.
+priv fn is_cc_code(page: [u8], at: u64, n: u64) -> bool {
+    if at + 2 > n { return false }
+    name_is(page, at, at + 2, "sa") || name_is(page, at, at + 2, "nc") || name_is(page, at, at + 2, "nd")
+}
+
+/// How far a "CC BY" marker that ends at `at` goes on: over `-SA`, `-NC`, `-ND` and a version.
+priv fn cc_tail(page: [u8], at: u64, n: u64) -> u64 {
+    let end = at
+    while end < n && (page[end] == '-' || page[end] == ' ') && is_cc_code(page, end + 1, n) { end += 3 }
+    if end + 1 < n && (page[end] == ' ' || page[end] == '-') && is_digit(page[end + 1]) {
+        end += 1
+        while end < n && (is_digit(page[end]) || (page[end] == '.' && end + 1 < n && is_digit(page[end + 1]))) { end += 1 }
+    }
+    end
+}
+
+/// How far a "Creative Commons" marker that ends at `at` goes on: over the words of the
+/// licence's name, as long as they are plain words, at most 48 bytes.
+priv fn name_tail(page: [u8], at: u64, n: u64) -> u64 {
+    let limit = std.num.min(n, at + 48)
+    let end = at
+    while end < limit {
+        let c = page[end]
+        if !(is_word(c) || c == ' ' || c == '-' || c == '.') { break }
+        end += 1
+    }
+    while end > at && !is_word(page[end - 1]) { end -= 1 }
+    end
+}
+
+/// The licence words searched for. The ones in Latin letters must stand alone as words.
+priv const MARKERS: [str; 13] = [
+    "CC0", "CC BY", "CC-BY", "Creative Commons", "creative commons",
+    "public domain", "Public Domain", "Public domain", "PUBLIC DOMAIN",
+    "パブリックドメイン", "著作権フリー", "フリー素材", "商用利用"
+]
+
+/// Records where each licence word is in `page[0..n]`, visible or not, in page order.
+priv fn find_candidates(page: [u8], n: u64, mut out: Vec<std.bytes.Span>) {
+    for m in 0..MARKERS.len() {
+        let needle: [u8] = MARKERS[m]
+        let at: u64 = 0
+        while at < n {
+            let i = page.find(at, n, needle)
+            if i >= n { break }
+            let end = i + needle.len()
+            at = end
+            if m < 9 {
+                if i > 0 && is_word(page[i - 1]) { continue }
+                if end < n && is_word(page[end]) && m != 1 && m != 2 { continue }
+            }
+            let stop = if m == 1 || m == 2 { cc_tail(page, end, n) } else if m == 3 || m == 4 { name_tail(page, end, n) } else { end }
+            out.push(span(i, stop))
+        }
+    }
+    if out.len() > 1 { out.sort_by { a, b => a.off.cmp(b.off) } }
+}
+
+/// Scans `page` into `out`, which is emptied first and keeps its storage.
+///
+/// Only the first 4 GiB of a page are looked at.
+pub fn scan_into(page: [u8], mut out: Scan) {
+    out.title = NONE
+    out.base = NONE
+    out.items.clear()
+    out.markers.clear()
+    out.candidates.clear()
+    let n = std.num.min(page.len(), 0xffff_ffff)
+    find_candidates(page, n, mut out.candidates)
+    let pending = out.candidates.len()
+    let next: u64 = 0
+    let has_title = false
+    // What the `<source>` tags being read belong to; `Link` outside any media element.
+    let parent = Kind.Link
+    let at: u64 = 0
+    while at < n {
+        let lt = page.find_byte(at, n, '<')
+        if next < pending {
+            // The text from `at` to `lt` is shown to a reader: licence words in it count.
+            while next < pending && out.candidates[next].off.to_u64() < at { next += 1 }
+            while next < pending && out.candidates[next].off.to_u64() < lt {
+                out.markers.push(out.candidates[next])
+                next += 1
+            }
+        }
+        if lt + 1 >= n { break }
+        let c = page[lt + 1]
+        if is_alpha(c) {
+            let name_to = name_end(page, lt + 1, n)
+            let tag = tag_name(page, lt + 1, name_to)
+            if tag == TagName.Other {
+                at = skip_tag(page, name_to, n)
+                continue
+            }
+            let a = NO_ATTRS
+            at = read_attrs(page, name_to, n, mut a)
+            match tag {
+                .A | .Area => {
+                    if a.href.len > 0 {
+                        out.items.push(Item { kind: .Link, via: .Anchor, url: a.href, alt: NONE, licence: says_license(page, a.rel) })
+                    }
+                }
+                .Link => {
+                    if a.href.len > 0 && says_license(page, a.rel) {
+                        out.items.push(Item { kind: .Link, via: .LinkTag, url: a.href, alt: NONE, licence: true })
+                    }
+                }
+                .Img => {
+                    if a.src.len > 0 { out.items.push(Item { kind: .Image, via: .Img, url: a.src, alt: a.alt, licence: false }) }
+                    if a.lazy.len > 0 { out.items.push(Item { kind: .Image, via: .DataSrc, url: a.lazy, alt: a.alt, licence: false }) }
+                    if a.srcset.len > 0 { push_srcset(page, a.srcset, .Image, a.alt, mut out.items) }
+                }
+                .Audio => {
+                    parent = .Audio
+                    if a.src.len > 0 { out.items.push(Item { kind: .Audio, via: .Audio, url: a.src, alt: NONE, licence: false }) }
+                }
+                .Video => {
+                    parent = .Video
+                    if a.src.len > 0 { out.items.push(Item { kind: .Video, via: .Video, url: a.src, alt: NONE, licence: false }) }
+                    if a.poster.len > 0 { out.items.push(Item { kind: .Image, via: .Poster, url: a.poster, alt: NONE, licence: false }) }
+                }
+                .Picture => parent = .Image
+                .Source => {
+                    let kind = if parent == Kind.Link { kind_of_type(page, a.media_type) } else { parent }
+                    if a.src.len > 0 { out.items.push(Item { kind, via: .Source, url: a.src, alt: NONE, licence: false }) }
+                    if a.srcset.len > 0 { push_srcset(page, a.srcset, kind, NONE, mut out.items) }
+                }
+                .Base => if out.base.len == 0 { out.base = a.href }
+                .Title => {
+                    let close = find_close(page, at, n, "title")
+                    if !has_title {
+                        out.title = span(at, close)
+                        has_title = true
+                    }
+                    at = close
+                }
+                .Script => at = find_close(page, at, n, "script")
+                .Style => at = find_close(page, at, n, "style")
+                .Textarea => at = find_close(page, at, n, "textarea")
+                .Other => {}
+            }
+        } else if c == '/' {
+            let name_to = name_end(page, lt + 2, n)
+            let len = name_to - (lt + 2)
+            if (len == 5 && (name_is(page, lt + 2, name_to, "audio") || name_is(page, lt + 2, name_to, "video"))) || (len == 7 && name_is(page, lt + 2, name_to, "picture")) {
+                parent = .Link
+            }
+            let gt = page.find_byte(name_to, n, '>')
+            at = if gt < n { gt + 1 } else { n }
+        } else if c == '!' && lt + 3 < n && page[lt + 2] == '-' && page[lt + 3] == '-' {
+            // `<!-->` and `<!--->` are whole comments; any other runs to the next `-->`.
+            let close = if lt + 4 < n && page[lt + 4] == '>' {
+                lt + 2
+            } else if lt + 5 < n && page[lt + 4] == '-' && page[lt + 5] == '>' {
+                lt + 3
+            } else {
+                page.find(lt + 4, n, b"-->")
+            }
+            at = if close < n { close + 3 } else { n }
+        } else if c == '!' || c == '?' {
+            let gt = page.find_byte(lt + 2, n, '>')
+            at = if gt < n { gt + 1 } else { n }
+        } else {
+            // A `<` that opens nothing is text.
+            at = lt + 1
+        }
+    }
+}

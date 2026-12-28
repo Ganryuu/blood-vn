@@ -1,0 +1,389 @@
+// Kernel: peaks runs the BS.1770 true-peak FIR four frames at a time with SIMD; loudness_par splits a sound across threads.
+// Reference: sound/meter_tests.blood#library_levels
+// Test: sound/meter_tests.blood#the meter agrees with Blood's audio package on music, speech and other rates
+/// How loud a sound is: integrated loudness, loudness range and true peak, to ITU-R BS.1770-4.
+///
+/// The filter coefficients are those of Blood's `audio` package (`k_weight_stage1`,
+/// `k_weight_stage2`, `TP_FIR_P1..3`), and the tests hold this meter to `audio.measure_lufs`.
+/// It is written again here for two reasons. A [[Loudness]] keeps the energy of every 100 ms,
+/// so the gain that reaches a target, and the loudness afterwards, are worked out from one
+/// pass over the samples with no second measurement. And a sound can be cut into pieces that
+/// are measured on separate threads and joined, which `audio.measure_lufs` cannot do because
+/// it returns only the final figure. The pieces are the same on one thread as on many.
+namespace sound
+
+/// The absolute gate of BS.1770: blocks quieter than this are not counted.
+pub const GATE_LUFS: f64 = -70.0
+
+/// Loudness and peaks of a sound. Levels are in decibels; nothing is [[FLOOR_DB]].
+@derive(Copy, Show)
+pub struct Levels {
+    /// Integrated loudness in LUFS. [[FLOOR_DB]] when the sound never rises above the gate.
+    pub lufs: f64
+    /// The highest peak between samples, in dBTP (four times oversampled).
+    pub true_peak_db: f64
+    /// The highest sample, in dBFS.
+    pub sample_peak_db: f64
+    /// Loudness range in LU: how far the loud parts are from the quiet ones.
+    pub range_lu: f64
+    /// The loudest 400 ms, in LUFS.
+    pub momentary_max: f64
+}
+
+/// Whether the sound is too quiet to have a loudness: nothing in it passes the gate.
+pub fn Levels.is_silent(l: Levels) -> bool {
+    l.lufs <= GATE_LUFS
+}
+
+/// What integrated loudness depends on: the K-weighted energy of each 100 ms of a sound, with
+/// its peaks. Turning the sound up or down scales every energy alike, so [[Loudness.at]] gives
+/// the levels after a gain without touching the samples.
+pub struct Loudness {
+    /// Mean K-weighted energy of each whole 100 ms, summed over the channels.
+    priv hops: Vec<f64>
+    /// The energy and length of what is left after the last whole 100 ms.
+    priv rest_sum: f64
+    priv rest_frames: u64
+    /// Highest oversampled and plain sample values, linear.
+    priv true_peak: f32
+    priv sample_peak: f32
+}
+
+/// Loudness of the blocks that pass both gates, for energies scaled by `k`. With the blocks
+/// that pass only the absolute gate counted, the second value is their mean energy.
+priv fn gated(blocks: [f64], k: f64, relative_db: f64) -> f64 {
+    let floor = std.f64.pow(10.0, (GATE_LUFS + 0.691) / 10.0) / k
+    let sum: f64 = 0.0
+    let count: u64 = 0
+    for z in blocks {
+        if z > floor {
+            sum += z
+            count += 1
+        }
+    }
+    if count == 0 { return FLOOR_DB }
+    let relative = sum / count.to_f64() * std.f64.pow(10.0, relative_db / 10.0)
+    let kept: f64 = 0.0
+    let kept_count: u64 = 0
+    for z in blocks {
+        if z > floor && z > relative {
+            kept += z
+            kept_count += 1
+        }
+    }
+    if kept_count == 0 { return FLOOR_DB }
+    -0.691 + 10.0 * std.f64.log10(kept / kept_count.to_f64() * k)
+}
+
+/// Means over `width` hops, moving one hop at a time. A sound shorter than `width` hops is one
+/// block of everything it has.
+priv fn Loudness.blocks(l: Loudness, width: u64) -> Vec<f64> {
+    let h: [f64] = l.hops
+    let out: Vec<f64> = []
+    if h.len() >= width {
+        out.reserve(h.len() - width + 1)
+        let sum: f64 = 0.0
+        for i in 0..width { sum += h[i] }
+        out.push(sum / width.to_f64())
+        for i in width..h.len() {
+            sum += h[i] - h[i - width]
+            out.push(sum / width.to_f64())
+        }
+    } else if h.len() > 0 {
+        let sum: f64 = 0.0
+        for z in h { sum += z }
+        out.push(sum / h.len().to_f64())
+    } else if l.rest_frames > 0 {
+        out.push(l.rest_sum / l.rest_frames.to_f64())
+    }
+    out
+}
+
+/// Integrated loudness in LUFS if the sound were turned up by `gain_db`.
+pub fn Loudness.lufs_at(l: Loudness, gain_db: f64) -> f64 {
+    gated(l.blocks(4), std.f64.pow(10.0, gain_db / 10.0), -10.0)
+}
+
+/// Loudness range by EBU Tech 3342: the spread from the 10th to the 95th percentile of the
+/// three-second loudness, gated at -70 LUFS and at 20 LU under the mean. A gain does not change it.
+priv fn Loudness.range_lu(l: Loudness) -> f64 {
+    let blocks = l.blocks(30)
+    let floor = std.f64.pow(10.0, (GATE_LUFS + 0.691) / 10.0)
+    let sum: f64 = 0.0
+    let count: u64 = 0
+    for z in blocks {
+        if z > floor {
+            sum += z
+            count += 1
+        }
+    }
+    if count == 0 { return 0.0 }
+    let relative = sum / count.to_f64() * 0.01
+    let kept: Vec<f64> = []
+    for z in blocks {
+        if z > floor && z > relative { kept.push(10.0 * std.f64.log10(z)) }
+    }
+    if kept.len() < 2 { return 0.0 }
+    kept.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let hi = std.num.min(kept.len() * 95 / 100, kept.len() - 1)
+    kept[hi] - kept[kept.len() * 10 / 100]
+}
+
+/// A level after a gain; silence stays silence.
+priv fn raised(db: f64, gain_db: f64) -> f64 {
+    if db <= FLOOR_DB { FLOOR_DB } else { db + gain_db }
+}
+
+/// The levels the sound would have after a gain of `gain_db`.
+pub fn Loudness.at(l: Loudness, gain_db: f64) -> Levels {
+    let blocks = l.blocks(4)
+    let k = std.f64.pow(10.0, gain_db / 10.0)
+    let loudest: f64 = 0.0
+    for z in blocks {
+        if z > loudest { loudest = z }
+    }
+    Levels {
+        lufs: gated(blocks, k, -10.0)
+        true_peak_db: raised(gain_to_db(l.true_peak.to_f64()), gain_db)
+        sample_peak_db: raised(gain_to_db(l.sample_peak.to_f64()), gain_db)
+        range_lu: l.range_lu()
+        momentary_max: if loudest * k > 1.0e-14 { -0.691 + 10.0 * std.f64.log10(loudest * k) } else { FLOOR_DB }
+    }
+}
+
+/// The levels of the sound as it is.
+pub fn Loudness.levels(l: Loudness) -> Levels {
+    l.at(0.0)
+}
+
+/// The gain in decibels that brings integrated loudness to `target_lufs`, or `.None` for a
+/// sound with no loudness. Loudness does not move exactly with gain, because quiet blocks
+/// cross the absolute gate as the gain changes, so the answer is refined until it is within
+/// a thousandth of a decibel.
+pub fn Loudness.gain_for(l: Loudness, target_lufs: f64) -> Option<f64> {
+    let now = l.lufs_at(0.0)
+    if now <= GATE_LUFS { return .None }
+    let gain = target_lufs - now
+    for _ in 0..12 {
+        let got = l.lufs_at(gain)
+        if got <= GATE_LUFS || (target_lufs - got).abs() < 0.001 { break }
+        gain += target_lufs - got
+    }
+    .Some(gain)
+}
+
+/// One stretch of a sound, measured.
+priv struct Piece {
+    priv hops: Vec<f64>
+    priv rest_sum: f64
+    priv rest_frames: u64
+    priv true_peak: f32
+    priv sample_peak: f32
+}
+
+/// Frames in 100 ms.
+priv fn hop_frames(rate: u32) -> u64 {
+    std.num.max(1, rate.to_u64() / 10)
+}
+
+/// K-weights frames `[from, to)` of interleaved stereo `s` and appends the mean energy of each
+/// whole hop to `hops`, returning the energy sum and length of the remainder. The filters are
+/// run over `[warm, from)` first, so a piece that starts mid-sound begins in the state it would
+/// have had. A one-channel sound counts one channel.
+priv fn k_energy(s: [f32], rate: u32, mono: bool, warm: u64, from: u64, to: u64, mut hops: Vec<f64>) -> (f64, u64) {
+    let l1 = audio.k_weight_stage1(rate)
+    let l2 = audio.k_weight_stage2(rate)
+    let r1 = l1
+    let r2 = l2
+    for i in warm..from {
+        l2.step(l1.step(s[i * 2].to_f64()))
+        if !mono { r2.step(r1.step(s[i * 2 + 1].to_f64())) }
+    }
+    let hop = hop_frames(rate)
+    let at = from
+    while at + hop <= to {
+        let seg: [f32] = s[at * 2..(at + hop) * 2]
+        let sum: f64 = 0.0
+        if mono {
+            for i in 0..hop {
+                let k = l2.step(l1.step(seg[i * 2].to_f64()))
+                sum += k * k
+            }
+        } else {
+            for i in 0..hop {
+                let kl = l2.step(l1.step(seg[i * 2].to_f64()))
+                let kr = r2.step(r1.step(seg[i * 2 + 1].to_f64()))
+                sum += kl * kl + kr * kr
+            }
+        }
+        hops.push(sum / hop.to_f64())
+        at += hop
+    }
+    let rest: f64 = 0.0
+    for i in at..to {
+        let kl = l2.step(l1.step(s[i * 2].to_f64()))
+        rest += kl * kl
+        if !mono {
+            let kr = r2.step(r1.step(s[i * 2 + 1].to_f64()))
+            rest += kr * kr
+        }
+    }
+    (rest, to - at)
+}
+
+/// The three interpolating phases of the BS.1770 true-peak filter, as floats. The fourth
+/// phase is the sample itself.
+priv fn tp_taps(phase: [f64; 12]) -> [f32; 12] {
+    let out: [f32; 12] = [0.0; 12]
+    for i in 0..12 { out[i] = phase[i].to_f32() }
+    out
+}
+
+/// The largest of the three interpolated values at sample `i` of `s`, whose channel is every
+/// second sample. Samples before the start count as silence.
+priv fn tp_one(s: [f32], i: u64, c1: [f32; 12], c2: [f32; 12], c3: [f32; 12]) -> f32 {
+    let p1: f32 = 0.0
+    let p2: f32 = 0.0
+    let p3: f32 = 0.0
+    for j in 0..12 {
+        if i >= j * 2 {
+            let x = s[i - j * 2]
+            p1 += x * c1[j]
+            p2 += x * c2[j]
+            p3 += x * c3[j]
+        }
+    }
+    std.f32.max(p1.abs(), std.f32.max(p2.abs(), p3.abs()))
+}
+
+/// The highest oversampled value and the highest sample in frames `[from, to)` of `s`, linear.
+/// The filter reads up to eleven frames before `from`, which is what makes pieces join exactly.
+priv fn peaks(s: [f32], from: u64, to: u64) -> (f32, f32) {
+    let c1 = tp_taps(audio.TP_FIR_P1)
+    let c2 = tp_taps(audio.TP_FIR_P2)
+    let c3 = tp_taps(audio.TP_FIR_P3)
+    let between: f32 = 0.0
+    let plain: f32 = 0.0
+    let n = from
+    // Until eleven frames of history exist, and for what is left after the wide loop.
+    while n < to && n < 11 {
+        between = std.f32.max(between, std.f32.max(tp_one(s, n * 2, c1, c2, c3), tp_one(s, n * 2 + 1, c1, c2, c3)))
+        plain = std.f32.max(plain, std.f32.max(s[n * 2].abs(), s[n * 2 + 1].abs()))
+        n += 1
+    }
+    // Eight interleaved samples are four frames of both channels, and a tap `j` frames back is
+    // the same load `2 * j` samples earlier.
+    let vb = std.simd.f32x8.splat(0.0)
+    let vp = std.simd.f32x8.splat(0.0)
+    while n + 4 <= to {
+        // The eleven frames before these four, and the four: every load below is inside it.
+        let w: [f32] = s[n * 2 - 22..n * 2 + 8]
+        // Each phase is summed in two halves, so a multiply-add does not wait for the last.
+        let p1 = std.simd.f32x8.splat(0.0)
+        let p2 = std.simd.f32x8.splat(0.0)
+        let p3 = std.simd.f32x8.splat(0.0)
+        let q1 = std.simd.f32x8.splat(0.0)
+        let q2 = std.simd.f32x8.splat(0.0)
+        let q3 = std.simd.f32x8.splat(0.0)
+        for j in 0..6 {
+            let x = std.simd.f32x8.load_slice(w, 22 - j * 4)
+            let y = std.simd.f32x8.load_slice(w, 20 - j * 4)
+            p1 = std.simd.f32x8.fma(x, std.simd.f32x8.splat(c1[j * 2]), p1)
+            p2 = std.simd.f32x8.fma(x, std.simd.f32x8.splat(c2[j * 2]), p2)
+            p3 = std.simd.f32x8.fma(x, std.simd.f32x8.splat(c3[j * 2]), p3)
+            q1 = std.simd.f32x8.fma(y, std.simd.f32x8.splat(c1[j * 2 + 1]), q1)
+            q2 = std.simd.f32x8.fma(y, std.simd.f32x8.splat(c2[j * 2 + 1]), q2)
+            q3 = std.simd.f32x8.fma(y, std.simd.f32x8.splat(c3[j * 2 + 1]), q3)
+        }
+        p1 = std.simd.f32x8.add(p1, q1)
+        p2 = std.simd.f32x8.add(p2, q2)
+        p3 = std.simd.f32x8.add(p3, q3)
+        let top = std.simd.f32x8.max(std.simd.f32x8.abs(p1), std.simd.f32x8.max(std.simd.f32x8.abs(p2), std.simd.f32x8.abs(p3)))
+        vb = std.simd.f32x8.max(vb, top)
+        vp = std.simd.f32x8.max(vp, std.simd.f32x8.abs(std.simd.f32x8.load_slice(w, 22)))
+        n += 4
+    }
+    while n < to {
+        between = std.f32.max(between, std.f32.max(tp_one(s, n * 2, c1, c2, c3), tp_one(s, n * 2 + 1, c1, c2, c3)))
+        plain = std.f32.max(plain, std.f32.max(s[n * 2].abs(), s[n * 2 + 1].abs()))
+        n += 1
+    }
+    plain = std.f32.max(plain, std.simd.f32x8.reduce_max(vp))
+    between = std.f32.max(between, std.simd.f32x8.reduce_max(vb))
+    (std.f32.max(between, plain), plain)
+}
+
+/// Hops in each piece that is measured on its own: five seconds. The size is fixed, so the
+/// figures are the same to the last bit however many threads share the work.
+priv const PIECE_HOPS: u64 = 50
+
+/// Measures frames `[from, to)`. `from` is a whole number of hops into the sound.
+priv fn piece(s: [f32], rate: u32, mono: bool, from: u64, to: u64) -> Piece {
+    let hop = hop_frames(rate)
+    let hops: Vec<f64> = Vec.with_capacity((to - from) / hop + 1)
+    // Half a second of run-in leaves the filters where they would have been: the slowest of
+    // them forgets its past by a factor of e every four milliseconds.
+    let warm = if from > rate.to_u64() / 2 { from - rate.to_u64() / 2 } else { 0 }
+    let (rest_sum, rest_frames) = k_energy(s, rate, mono, warm, from, to, mut hops)
+    let (true_peak, sample_peak) = peaks(s, from, to)
+    Piece { hops, rest_sum, rest_frames, true_peak, sample_peak }
+}
+
+priv fn usable_rate(c: Clip) -> u32 {
+    if c.rate() == 0 { 48000 } else { c.rate() }
+}
+
+/// How many pieces `frames` frames are measured in.
+priv fn piece_count(frames: u64, rate: u32) -> u64 {
+    std.num.max(1, (frames / hop_frames(rate) + PIECE_HOPS - 1) / PIECE_HOPS)
+}
+
+/// Piece `k` of `count`, measured. The last piece takes what is left over.
+priv fn piece_at(s: [f32], rate: u32, mono: bool, k: u64, count: u64) -> Piece {
+    let span = PIECE_HOPS * hop_frames(rate)
+    piece(s, rate, mono, k * span, if k + 1 == count { s.len() / 2 } else { (k + 1) * span })
+}
+
+/// Joins pieces in order into one measurement.
+priv fn joined_pieces(pieces: Vec<Piece>) -> Loudness {
+    let out = Loudness { hops: [], rest_sum: 0.0, rest_frames: 0, true_peak: 0.0, sample_peak: 0.0 }
+    for p in pieces {
+        for z in p.hops { out.hops.push(z) }
+        out.rest_sum = p.rest_sum
+        out.rest_frames = p.rest_frames
+        out.true_peak = std.f32.max(out.true_peak, p.true_peak)
+        out.sample_peak = std.f32.max(out.sample_peak, p.sample_peak)
+    }
+    out
+}
+
+/// Measures interleaved stereo samples on the calling thread.
+priv fn loudness_alone(s: [f32], rate: u32, mono: bool) -> Loudness {
+    let count = piece_count(s.len() / 2, rate)
+    joined_pieces([piece_at(s, rate, mono, k, count) for k in 0..count])
+}
+
+/// Measures interleaved stereo samples on every thread the scheduler has.
+priv fn loudness_of(s: [f32], rate: u32, mono: bool) -> Loudness needs { std.tasks.Tasks } {
+    let count = piece_count(s.len() / 2, rate)
+    let ks: Vec<u64> = [k for k in 0..count]
+    joined_pieces(std.tasks.par_map(ks, { (k: u64) -> Piece => piece_at(s, rate, mono, k, count) }))
+}
+
+/// Measures a sound on the calling thread.
+pub fn loudness(c: Clip) -> Loudness {
+    loudness_alone(c.audio.samples, usable_rate(c), c.channels == 1u8)
+}
+
+/// Measures a sound on every thread the scheduler has. The sound is cut every five seconds,
+/// the pieces are measured side by side with a run-in for the filters, and their energies are
+/// joined in order. [[loudness]] cuts and joins the same way, so both give the same figures
+/// to the last bit.
+pub fn loudness_par(c: Clip) -> Loudness needs { std.tasks.Tasks } {
+    loudness_of(c.audio.samples, usable_rate(c), c.channels == 1u8)
+}
+
+/// The levels of a sound, measured on the calling thread.
+pub fn measure(c: Clip) -> Levels {
+    loudness(c).levels()
+}

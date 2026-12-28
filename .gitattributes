@@ -1,1 +1,6 @@
 * text=auto eol=lf
+
+# GitHub does not know the Blood language, so its language bar counts only what else is here:
+# the two shell files a machine is set up with. Leave them out of that count.
+*.sh linguist-detectable=false
+*.jpg binary

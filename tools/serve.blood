@@ -1,0 +1,473 @@
+/// The tools themselves: each takes the JSON an agent sent, calls one of the four libraries,
+/// and gives back a `Reply`. This is where the server touches files, the network and the clock.
+///
+/// A tool that cannot do what it was asked fails with a `Fault`, and `answer` turns that into
+/// an MCP tool error with the same words. Nothing here ends the program.
+namespace tools
+
+/// What the server was started with.
+pub struct Desk {
+    /// The folder file arguments are kept inside.
+    pub root: Root
+    /// The folder the dictionaries and the saved words live in.
+    pub data: str
+    /// Whether the crawler may connect to private and loopback addresses. Set where the
+    /// server is started, for a site on this machine; no tool call can change it.
+    pub allow_private: bool = false
+}
+
+/// The arguments of a call as the tool's own type, or what is wrong with them.
+priv fn read<T: std.Json>(arguments: str) -> T fails { Fault } {
+    std.json.decode<T>(arguments) catch {
+        bad => fail Fault { message: "the arguments are not what this tool takes: ${bad.format()}" }
+    }
+}
+
+priv fn io_fault(what: str, kind: std.sys.IoKind) -> Fault {
+    Fault { message: "$what: ${kind.message()}" }
+}
+
+// ---- web ----
+
+/// `crawl_site`: crawls from one address and reports each page.
+pub fn crawl_site(desk: Desk, arguments: str) -> Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { Fault }
+{
+    let args: CrawlArgs = read(arguments)?
+    let plan = args.plan()?
+    let started = std.sys.Clock.now()
+    let budget = plan.max_seconds * 1_000_000_000
+    let pages: Vec<PageItem> = []
+    let stopped: str = ""
+    let summary = crawl.run(plan.config(desk.allow_private)) { move page =>
+        pages.push(page_item(page, plan.max_media))
+        if std.sys.Clock.now() - started < budget {
+            true
+        } else {
+            stopped = "max_seconds (${plan.max_seconds}) was reached"
+            false
+        }
+    }
+    let done = crawl_done(move pages, summary, move stopped)
+    if done.fetched == 0 {
+        let why: str = if done.pages.len() > 0 && !done.pages[0].error.is_empty() { done.pages[0].error.clone() } else { "no page answered" }
+        fail Fault { message: "nothing could be fetched from ${plan.url}: $why" }
+    }
+    Reply.of(done.sentence(), done)
+}
+
+/// `download_file`: fetches one address into a file inside the tool folder.
+pub fn download_file(desk: Desk, arguments: str) -> Reply
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { Fault }
+{
+    let args: DownloadArgs = read(arguments)?
+    let url = checked_url(args.url)?
+    let limit = args.limit()
+    // The path is judged before anything is asked of the network.
+    let _ = desk.root.locate(args.path)?
+    let page = crawl.fetch(url, download_config(limit, desk.allow_private))
+    if !page.error.is_empty() { fail Fault { message: "$url could not be downloaded: ${page.error}" } }
+    if page.status < 200 || page.status >= 300 { fail Fault { message: "$url answered HTTP ${page.status}; nothing was written" } }
+    if page.truncated { fail Fault { message: "$url is larger than max_bytes ($limit); nothing was written" } }
+    let target = desk.root.to_write(args.path)?
+    std.sys.Fs.write_atomic(target, page.body) catch {
+        std.sys.IoError { kind, .. } => fail io_fault("${args.path} could not be written", kind)
+    }
+    let out = Downloaded {
+        url
+        final_url: if page.final_url == page.url { "" } else { page.final_url.clone() }
+        path: desk.root.shown(target)
+        bytes: page.body.len()
+        content_type: page.content_type.clone()
+        status: page.status.to_u64()
+        fetch_ms: page.fetch_ms
+    }
+    Reply.of("Downloaded ${out.bytes} bytes of ${out.content_type} to ${out.path}.", out)
+}
+
+// ---- pictures ----
+
+/// `image_info`: what a picture file holds.
+pub fn image_info(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs } fails { Fault } {
+    let args: FileArgs = read(arguments)?
+    let source = desk.root.to_read(args.path, PICTURE_MAX)?
+    let found = pix.info_file(source) catch {
+        pix.Failure { why, .. } => fail Fault { message: "${args.path}: $why" }
+    }
+    let info = pix.Info { path: desk.root.shown(source), ..found }
+    let look: str = if info.has_transparency { "has transparency" } else { "opaque" }
+    Reply.of("${info.path}: ${info.format} ${info.width}x${info.height}, ${info.bytes} bytes, $look.", info)
+}
+
+/// `compress_image`: resizes and re-encodes one picture.
+pub fn compress_image(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs } fails { Fault } {
+    let args: CompressArgs = read(arguments)?
+    let options = args.options()?
+    let source = desk.root.to_read(args.input, PICTURE_MAX)?
+    let _ = desk.root.locate(args.output)?
+    let bytes = std.sys.Fs.read(source) catch {
+        std.sys.IoError { kind, .. } => fail io_fault("${args.input} could not be read", kind)
+    }
+    let done = pix.compress(bytes, options) catch {
+        e => fail Fault { message: "${args.input}: ${e.message()}" }
+    }
+    // With `auto` the format is only known now, and with it the name of the file.
+    let named: str = if options.target == pix.Target.Auto {
+        pix.with_extension(args.output, pix.extension(done.format))
+    } else {
+        args.output.clone()
+    }
+    let target = desk.root.to_write(named)?
+    std.sys.Fs.write_atomic(target, done.bytes) catch {
+        std.sys.IoError { kind, .. } => fail io_fault("$named could not be written", kind)
+    }
+    let out = compressed(done.report, desk.root.shown(source), desk.root.shown(target))
+    Reply.of(out.sentence(), out)
+}
+
+// ---- sound ----
+
+/// A file's description with its path as the agent names it.
+priv fn renamed(root: Root, move i: sound.Info) -> sound.Info {
+    sound.Info { path: root.shown(i.path), ..i }
+}
+
+/// The report with every path as the agent names it.
+priv fn relabel(root: Root, move r: sound.Report) -> sound.Report {
+    let sound.Report { job, input, voice, output, done, ms, phases } = move r
+    sound.Report {
+        job
+        input: renamed(root, move input)
+        voice: match move voice {
+            .Some(v) => .Some(renamed(root, move v))
+            .None => .None
+        }
+        output: match move output {
+            .Some(o) => .Some(renamed(root, move o))
+            .None => .None
+        }
+        done
+        ms
+        phases
+    }
+}
+
+/// A level in words: `-16.02 LUFS`, or `silent`.
+priv fn loudness_words(l: sound.Levels) -> str {
+    if l.is_silent() { return "silent" }
+    "${std.text.fmt_f64_fixed(l.lufs, 2)} LUFS, true peak ${std.text.fmt_f64_fixed(l.true_peak_db, 2)} dBTP"
+}
+
+/// A sound file in a clause: `line.flac (flac, 48000 Hz, 1 channel, 2.000 s, -16.02 LUFS, ..)`.
+priv fn file_words(i: sound.Info) -> str {
+    let channels: str = if i.channels == 1u8 { "1 channel" } else { "${i.channels} channels" }
+    "${i.path} (${i.container.extension()}, ${i.rate} Hz, $channels, ${std.text.fmt_f64_fixed(i.seconds, 3)} s, ${loudness_words(i.levels)})"
+}
+
+/// A sound job's report as an answer.
+priv fn sound_reply(root: Root, move report: sound.Report) -> Reply {
+    let r = relabel(root, move report)
+    let over: str = match r.voice {
+        .Some(v) => ", with ${file_words(v)} over it"
+        .None => ""
+    }
+    let text: str = match r.output {
+        .Some(o) => "Wrote ${file_words(o)} from ${file_words(r.input)}$over."
+        .None => "${file_words(r.input)}."
+    }
+    Reply { text, data: r.to_json(false) }
+}
+
+/// A sound library failure in the agent's terms: paths as it named them.
+priv fn sound_fault(root: Root, e: sound.Error) -> Fault {
+    Fault { message: e.message.replace("${root.dir}/", "") }
+}
+
+/// The real path of a sound file to write, whose name must end as a sound file's does.
+priv fn sound_target(desk: Desk, path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    if sound.Container.of_path(path) is .None { fail Fault { message: "$path: the output must end in .wav or .flac" } }
+    desk.root.to_write(path)?
+}
+
+/// `audio_info`: format, length, loudness and peaks of one file.
+pub fn audio_info(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs, std.tasks.Tasks } fails { Fault } {
+    let args: FileArgs = read(arguments)?
+    let source = desk.root.to_read(args.path, SOUND_MAX)?
+    let report = sound.inspect(source) catch { e => fail sound_fault(desk.root, e) }
+    sound_reply(desk.root, move report)
+}
+
+/// `prepare_voice`: the voice preset, from one file to another.
+pub fn prepare_voice(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs, std.tasks.Tasks } fails { Fault } {
+    let args: VoiceArgs = read(arguments)?
+    let source = desk.root.to_read(args.input, SOUND_MAX)?
+    let target = sound_target(desk, args.output)?
+    let steps = sound.Voice {}.steps()
+    let report = sound.convert("voice", source, target, steps, .None) catch { e => fail sound_fault(desk.root, e) }
+    sound_reply(desk.root, move report)
+}
+
+/// `prepare_soundtrack`: the music preset, from one file to another.
+pub fn prepare_soundtrack(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs, std.tasks.Tasks } fails { Fault } {
+    let args: SoundtrackArgs = read(arguments)?
+    let preset = args.preset()?
+    let source = desk.root.to_read(args.input, SOUND_MAX)?
+    let target = sound_target(desk, args.output)?
+    let report = sound.convert("soundtrack", source, target, preset.steps(), .None) catch { e => fail sound_fault(desk.root, e) }
+    sound_reply(desk.root, move report)
+}
+
+/// `mix_voice_over_music`: one file from a bed and a voice.
+pub fn mix_voice_over_music(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs, std.tasks.Tasks } fails { Fault } {
+    let args: MixArgs = read(arguments)?
+    let job = args.job()?
+    let bed = desk.root.to_read(args.music, SOUND_MAX)?
+    let voice = desk.root.to_read(args.voice, SOUND_MAX)?
+    let target = sound_target(desk, args.output)?
+    let report = sound.mix_files(bed, voice, target, job) catch { e => fail sound_fault(desk.root, e) }
+    sound_reply(desk.root, move report)
+}
+
+// ---- words ----
+
+/// The installed dictionaries, open; a fault that says how to install one when there is none.
+priv fn open_dict(desk: Desk) -> words.Dict needs { std.sys.Fs } fails { Fault, words.Problem } {
+    let d = words.Dict.open(desk.data)?
+    if d.is_empty() {
+        d.close()
+        fail Fault {
+            message: "no dictionary is installed in ${desk.data}. Get one in Yomitan's format (JMdict_english.zip from https://github.com/yomidevs/jmdict-yomitan/releases) and run: blood-vn-words import JMdict_english.zip --data ${desk.data}"
+        }
+    }
+    d
+}
+
+/// An entry in a clause: `約束 (やくそく): promise; agreement`.
+priv fn entry_words(e: WordEntry) -> str {
+    let out: str = e.term.clone()
+    if !e.reading.is_empty() { out.push(" (${e.reading})") }
+    if e.meanings.len() > 0 {
+        let first = e.meanings[0]
+        let end = std.bytes.find_byte(first, 0, first.len(), '\n')
+        out.push(": ${first[0..end]}")
+    }
+    out
+}
+
+/// A hit in a sentence: `守られた is 守る (passive, past). First entry: 守る (まもる): to protect.`
+priv fn hit_words(h: WordHit) -> str {
+    let out: str = if h.inflections.len() == 0 {
+        "${h.text} is a word as written."
+    } else {
+        let steps = std.text.join(h.inflections, ", ")
+        "${h.text} is ${h.base} ($steps)."
+    }
+    if h.entries.len() > 0 { out.push(" First entry: ${entry_words(h.entries[0])}.") }
+    out
+}
+
+/// `lookup_word`: the entries spelled or read exactly as the term.
+pub fn lookup_word(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs } fails { Fault, words.Problem } {
+    let args: LookupArgs = read(arguments)?
+    let term = words.plain(args.term).trim()
+    if term.is_empty() { fail Fault { message: "term is empty: give a word in kanji or kana" } }
+    let d = open_dict(desk)?
+    defer d.close()
+    let found = d.lookup_top(term, args.count())?
+    let entries = [word_entry(e) for e in found]
+    let text: str = if entries.len() == 0 {
+        "No dictionary entry is spelled or read `$term`. If it is an inflected form, use scan_text."
+    } else {
+        let count: str = if entries.len() == 1 { "1 entry" } else { "${entries.len()} entries" }
+        "$count for $term. First: ${entry_words(entries[0])}."
+    }
+    Reply.of(move text, Looked { term, entries })
+}
+
+/// `scan_text`: the word that starts at a character of the text, inflection undone.
+pub fn scan_text(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs } fails { Fault, words.Problem } {
+    let args: ScanArgs = read(arguments)?
+    if args.text.len() > TEXT_MAX { fail Fault { message: "text is ${args.text.len()} bytes; scan at most $TEXT_MAX at a time" } }
+    let text = words.plain(args.text)
+    let byte = words.char_offset(text, args.at ?? 0)
+    let at = words.char_count(text[0..byte])
+    let d = open_dict(desk)?
+    defer d.close()
+    let found = d.scan_with(text, byte, args.count())?
+    let hits = [word_hit(h) for h in found]
+    let said: str = if hits.len() == 0 {
+        "No word starts at character $at: it is the end of the text, a space or punctuation, or not in the dictionary."
+    } else {
+        hit_words(hits[0])
+    }
+    Reply.of(move said, Scanned { text, at, hits })
+}
+
+/// Seconds since 1970.
+priv fn now() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
+}
+
+/// Opens the saved words, waiting up to two seconds for another program to let go of them.
+priv fn open_saved(dir: str) -> words.Saved needs { std.sys.Fs, std.sys.Clock } fails { words.Problem } {
+    for _ in 0..80 {
+        match words.Saved.try_open(dir)? {
+            .Some(s) => return s
+            .None => std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+        }
+    }
+    words.Saved.open(dir)?
+}
+
+/// The reading and the short meaning of the best entry for `word`, when a dictionary has one.
+priv fn from_dictionary(dir: str, word: str) -> (str, str) needs { std.sys.Fs } fails { words.Problem } {
+    let d = words.Dict.open(dir)?
+    defer d.close()
+    let best = d.lookup_top(word, 1)?
+    if best.len() == 0 { return ("", "") }
+    (best[0].reading.clone(), best[0].gist())
+}
+
+/// `save_word`: keeps a word, filling its reading and meaning from the dictionary.
+pub fn save_word(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs, std.sys.Clock } fails { Fault, words.Problem } {
+    let args: SaveArgs = read(arguments)?
+    let word = words.plain(args.word).trim()
+    if word.is_empty() { fail Fault { message: "word is empty: give the word to save" } }
+    let reading: str = (args.reading ?? "").trim()
+    let meaning: str = (args.meaning ?? "").trim()
+    if reading.is_empty() || meaning.is_empty() {
+        let (r, m) = from_dictionary(desk.data, word)?
+        if reading.is_empty() { reading = r }
+        if meaning.is_empty() { meaning = m }
+    }
+    let s = open_saved(desk.data)?
+    defer s.close()?
+    let row = s.save(words.SavedWord {
+        word, reading, meaning, sentence: (args.sentence ?? "").trim(), story: (args.story ?? "").trim(), saved_at: now(),
+    })?
+    Reply.of("Saved ${row.word} (${row.reading}): ${row.meaning}", row)
+}
+
+/// Every saved word, newest first. Reading the list does not create the table.
+priv fn all_saved(desk: Desk) -> Vec<words.SavedWord> needs { std.sys.Fs, std.sys.Clock } fails { words.Problem } {
+    if !(std.sys.Fs.exists(std.path.join(desk.data, "saved")) ?? false) { return [] }
+    let s = open_saved(desk.data)?
+    defer s.close()?
+    s.list()?
+}
+
+/// `saved_words`: the reader's list, newest first.
+pub fn saved_words(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs, std.sys.Clock } fails { Fault, words.Problem } {
+    let args: SavedArgs = read(arguments)?
+    let list = all_saved(desk)?
+    let total = list.len()
+    list.truncate(args.count())
+    Reply.of("$total words are saved; ${list.len()} are listed, newest first.", SavedList { total, words: list })
+}
+
+/// `hardest_words`: the words that give the most trouble, and the practise list.
+pub fn hardest_words(desk: Desk, arguments: str) -> Reply needs { std.sys.Fs, std.sys.Clock } fails { Fault, words.Problem } {
+    let args: HardestArgs = read(arguments)?
+    let out = hardest_of(words.hardest(all_saved(desk)?, args.count()))
+    let text: str = if out.words.len() == 0 { "No words are saved yet." } else { "Words to practise: ${out.practise}" }
+    Reply.of(move text, out)
+}
+
+// ---- answering ----
+
+/// The answer as an MCP tool result: the facts as structured content, and as text the sentence
+/// followed by the same facts as JSON.
+///
+/// Agents differ in what they show their model. Claude Code 2.1 shows the structured content
+/// and drops the text; a client that knows only text shows the text. The protocol asks for the
+/// JSON in a text block for that reason, so both get everything.
+pub fn Reply.result(move r: Reply) -> mcp.Tool.Result {
+    let Reply { text, data } = move r
+    match try mcp.JsonObject.parse(data) {
+        .Ok(facts) => mcp.Tool.Result { content: [.Text(text), .Text(data)], structured: .Some(facts) }
+        .Err(_) => mcp.Tool.Result.text(move text)
+    }
+}
+
+priv fn unknown(name: str) -> Fault {
+    Fault { message: "there is no tool called `$name`" }
+}
+
+/// Answers a call to one of the web tools.
+pub fn answer_web(desk: Desk, name: str, arguments: str) -> mcp.Tool.Result
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let reply = try {
+        match name {
+            "crawl_site" => crawl_site(desk, arguments)?
+            "download_file" => download_file(desk, arguments)?
+            _ => fail unknown(name)
+        }
+    } catch {
+        Fault { message } => return mcp.Tool.Result.error(message)
+    }
+    reply.result()
+}
+
+/// Answers a call to one of the picture tools.
+pub fn answer_pictures(desk: Desk, name: str, arguments: str) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let reply = try {
+        match name {
+            "image_info" => image_info(desk, arguments)?
+            "compress_image" => compress_image(desk, arguments)?
+            _ => fail unknown(name)
+        }
+    } catch {
+        Fault { message } => return mcp.Tool.Result.error(message)
+    }
+    reply.result()
+}
+
+/// Answers a call to one of the sound tools.
+pub fn answer_sound(desk: Desk, name: str, arguments: str) -> mcp.Tool.Result needs { std.sys.Fs, std.tasks.Tasks } {
+    let reply = try {
+        match name {
+            "audio_info" => audio_info(desk, arguments)?
+            "prepare_voice" => prepare_voice(desk, arguments)?
+            "prepare_soundtrack" => prepare_soundtrack(desk, arguments)?
+            "mix_voice_over_music" => mix_voice_over_music(desk, arguments)?
+            _ => fail unknown(name)
+        }
+    } catch {
+        Fault { message } => return mcp.Tool.Result.error(message)
+    }
+    reply.result()
+}
+
+/// Answers a call to one of the word tools.
+pub fn answer_words(desk: Desk, name: str, arguments: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock } {
+    let reply = try {
+        match name {
+            "lookup_word" => lookup_word(desk, arguments)?
+            "scan_text" => scan_text(desk, arguments)?
+            "save_word" => save_word(desk, arguments)?
+            "saved_words" => saved_words(desk, arguments)?
+            "hardest_words" => hardest_words(desk, arguments)?
+            _ => fail unknown(name)
+        }
+    } catch {
+        Fault { message } => return mcp.Tool.Result.error(message)
+        words.Problem { message } => return mcp.Tool.Result.error(message)
+    }
+    reply.result()
+}
+
+/// Answers one tool call. Whatever goes wrong comes back as a tool error with its reason.
+pub fn answer(desk: Desk, name: str, arguments: str) -> mcp.Tool.Result
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let .Some(tool) = spec(name) else { return mcp.Tool.Result.error(unknown(name).message.clone()) }
+    match tool.family {
+        .Web => answer_web(desk, name, arguments)
+        .Pictures => answer_pictures(desk, name, arguments)
+        .Sound => answer_sound(desk, name, arguments)
+        .Words => answer_words(desk, name, arguments)
+    }
+}

@@ -1,0 +1,91 @@
+/// How to tell an agent about this server: the command or the lines of configuration that
+/// register it, for the agents this project knows. Text only; nothing here changes anything.
+namespace tools
+
+/// The name the server is registered under. Agents put it in front of each tool's name.
+pub const SERVER_NAME: str = "blood-vn"
+
+/// The agents `--config` can print for.
+pub const AGENTS: [str; 3] = ["claude", "codex", "opencode"]
+
+/// The program and the arguments that start the server.
+@derive(Eq, Show)
+pub struct Launch {
+    /// The absolute path of `blood-vn-tools`.
+    pub program: str
+    /// What follows it: `--root DIR` and, when one was given, `--data DIR`.
+    pub args: Vec<str>
+}
+
+/// The words of `l` as a JSON array of strings, the program first when `with_program`.
+priv fn json_words(l: Launch, with_program: bool) -> str {
+    let all: Vec<str> = []
+    if with_program { all.push(l.program.clone()) }
+    for a in l.args { all.push(a.clone()) }
+    std.json.encode(all)
+}
+
+/// One word quoted for a POSIX shell, when it needs to be.
+pub fn shell_word(word: str) -> str {
+    let plain = !word.is_empty()
+    let bytes: [u8] = word
+    for b in bytes {
+        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '/' || b == '.' || b == '-' || b == '_' || b == '=' || b == ':' || b == ',' || b == '+' || b == '@'
+        if !safe { plain = false }
+    }
+    if plain { return word.clone() }
+    let out: str = "'"
+    out.push(word.replace("'", "'\\''"))
+    out.push("'")
+    out
+}
+
+/// The whole command line of `l`, quoted for a shell.
+priv fn shell_line(l: Launch) -> str {
+    let out: str = shell_word(l.program)
+    for a in l.args {
+        out.push(" ")
+        out.push(shell_word(a))
+    }
+    out
+}
+
+/// What registers the server with Claude Code: the command, and the same as `.mcp.json`.
+pub fn for_claude(l: Launch) -> str {
+    "# Claude Code. Register it for the project you are in:
+claude mcp add $SERVER_NAME -- ${shell_line(l)}
+# or put this in .mcp.json at the project's root:
+{\"mcpServers\":{${std.json.encode(SERVER_NAME)}:{\"command\":${std.json.encode(l.program)},\"args\":${json_words(l, false)}}}}
+"
+}
+
+/// What registers the server with Codex: the command, and the same as `~/.codex/config.toml`.
+pub fn for_codex(l: Launch) -> str {
+    "# Codex. Register it:
+codex mcp add $SERVER_NAME -- ${shell_line(l)}
+# or put this in ~/.codex/config.toml:
+[mcp_servers.$SERVER_NAME]
+command = ${std.json.encode(l.program)}
+args = ${json_words(l, false)}
+"
+}
+
+/// What registers the server with OpenCode: an entry for `opencode.json`.
+pub fn for_opencode(l: Launch) -> str {
+    "# OpenCode. Put this in opencode.json at the project's root (or ~/.config/opencode/opencode.json):
+{\"$$schema\":\"https://opencode.ai/config.json\",\"mcp\":{${std.json.encode(SERVER_NAME)}:{\"type\":\"local\",\"command\":${json_words(l, true)},\"enabled\":true}}}
+"
+}
+
+/// What `--config AGENT` prints, or `.None` for an agent this does not know. An empty name
+/// gives all of them.
+pub fn config_text(agent: str, l: Launch) -> Option<str> {
+    match agent {
+        "claude" => .Some(for_claude(l))
+        "codex" => .Some(for_codex(l))
+        "opencode" => .Some(for_opencode(l))
+        "" => .Some("${for_claude(l)}\n${for_codex(l)}\n${for_opencode(l)}")
+        _ => .None
+    }
+}

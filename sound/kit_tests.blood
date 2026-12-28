@@ -1,0 +1,91 @@
+/// Signals the tests are built from: tones, noise and silence, made in code.
+namespace sound
+
+/// `seconds` of a sine at `hz` with peak `amp`, one channel.
+priv fn tone(rate: u32, seconds: f64, hz: f64, amp: f64) -> Vec<f32> {
+    let n = (seconds * rate.to_f64() + 0.5).to_u64()
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push((amp * std.f64.sin(std.f64.TAU * hz * i.to_f64() / rate.to_f64())).to_f32())
+    }
+    out
+}
+
+/// `n` samples of white noise in `[-amp, amp)` from `seed`.
+priv fn noise(n: u64, amp: f32, seed: u64) -> Vec<f32> {
+    let rng = seed
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(audio.rng_bipolar(mut rng) * amp) }
+    out
+}
+
+/// `n` samples of silence.
+priv fn hush(n: u64) -> Vec<f32> {
+    Vec.filled(n, 0.0f32)
+}
+
+/// `a` then `b`.
+priv fn joined(a: [f32], b: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(a.len() + b.len())
+    for x in a { out.push(x) }
+    for x in b { out.push(x) }
+    out
+}
+
+/// A stereo clip with `l` on the left and `r` on the right (the shorter one decides the length).
+priv fn stereo(rate: u32, l: [f32], r: [f32]) -> Clip {
+    let n = std.num.min(l.len(), r.len())
+    let samples: Vec<f32> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        samples.push(l[i])
+        samples.push(r[i])
+    }
+    Clip.from_stereo(rate, move samples)
+}
+
+/// The left channel of a clip.
+priv fn left(c: Clip) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(c.frames())
+    for i in 0..c.frames() { out.push(c.audio.samples[i * 2]) }
+    out
+}
+
+/// The amplitude of the `hz` sinusoid in `x[from, to)`.
+priv fn tone_amp(x: [f32], rate: u32, hz: f64, from: u64, to: u64) -> f64 {
+    let re: f64 = 0.0
+    let im: f64 = 0.0
+    for i in from..to {
+        let ph = std.f64.TAU * hz * i.to_f64() / rate.to_f64()
+        re += x[i].to_f64() * std.f64.cos(ph)
+        im += x[i].to_f64() * std.f64.sin(ph)
+    }
+    2.0 * std.f64.sqrt(re * re + im * im) / (to - from).to_f64()
+}
+
+/// The frequency of `x[from, to)` from its upward zero crossings.
+priv fn crossing_hz(x: [f32], rate: u32, from: u64, to: u64) -> f64 {
+    let first: f64 = -1.0
+    let last: f64 = 0.0
+    let count: u64 = 0
+    for i in (from + 1)..to {
+        let a = x[i - 1]
+        let b = x[i]
+        if a <= 0.0 && b > 0.0 {
+            let at = (i - 1).to_f64() + (a / (a - b)).to_f64()
+            if first < 0.0 { first = at }
+            last = at
+            count += 1
+        }
+    }
+    if count < 2 { return 0.0 }
+    (count - 1).to_f64() * rate.to_f64() / (last - first)
+}
+
+/// The largest absolute sample in `x[from, to)`.
+priv fn peak_of(x: [f32], from: u64, to: u64) -> f32 {
+    let pk: f32 = 0.0
+    for i in from..to {
+        if x[i].abs() > pk { pk = x[i].abs() }
+    }
+    pk
+}

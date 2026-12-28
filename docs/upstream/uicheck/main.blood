@@ -1,0 +1,40 @@
+/// Three things to look at in one offscreen frame:
+///   1. Japanese text in the default font (no face registered by the app).
+///   2. A text field's label when the field is empty, beside a field that has a value.
+///   3. A two-line text_box with text_align Center inside a fixed-width box.
+namespace uicheck
+
+@derive(Copy, Eq)
+pub enum Msg { Nothing }
+
+@derive(Copy)
+pub struct State { n: u64 = 0 }
+
+fn draw(_s: State, mut v: ui.View<Msg>) {
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let big = v.style(ui.Style { color: .Some(white), font: ui.Font { size_pt: 28.0 } })
+    let boxed = v.style(ui.Style { color: .Some(white), border: .Some(ui.Color.from_rgb(0x6688aa, 1.0)), border_w: 1.0, pad: ui.Insets.all(8.0) })
+    let centered = v.style(ui.Style { color: .Some(white), font: ui.Font { size_pt: 16.0 }, text_align: .Some(.Center) })
+    v.col("root", ui.Box { gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.text("jp", "1. Latin, then 日本語のテスト かな カナ 漢字", big)
+        v.row("fields", ui.Box { gap: 12.0 }) { mut v =>
+            v.field("empty", "2. label of an empty field", "", ui.FieldSpec { w: .Fixed(300.0), style: boxed }, { move _t => Msg.Nothing })
+            v.field("full", "label", "a typed value", ui.FieldSpec { w: .Fixed(300.0), style: boxed }, { move _t => Msg.Nothing })
+        }
+        v.col("frame", ui.Box { w: .Fixed(420.0), style: boxed }) { mut v =>
+            v.text_box("c", "3. centred text that is long enough to wrap onto a second line, short", .Fixed(400.0), .Hug, centered)
+        }
+        let by_font = v.style(ui.Style { color: .Some(white), font: ui.Font { size_pt: 16.0, align: .Center } })
+        v.col("frame2", ui.Box { w: .Fixed(420.0), style: boxed }) { mut v =>
+            v.text_box("c", "4. the same, centred through Font.align: long enough to wrap onto a second line, short", .Fixed(400.0), .Hug, by_font)
+        }
+    }
+}
+
+fn on(mut _s: State, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.run("uicheck", 760.0, 300.0, State {}, draw, on) }
+}

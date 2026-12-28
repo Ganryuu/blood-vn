@@ -1,0 +1,46 @@
+namespace tools
+
+priv fn misuse_of(args: Vec<str>) -> str {
+    try { parse(args)?; "" } catch { Misuse { message } => message }
+}
+
+test "with no arguments the program serves the folder it is started in" {
+    let req = parse([])?
+    assert req.mode is .Serve && req.root == "" && req.data == "" && !req.allow_private
+    let full = parse(["--root", "stories", "--data", "/tmp/words", "--allow-private"])?
+    assert full.mode is .Serve && full.root == "stories" && full.data == "/tmp/words" && full.allow_private
+}
+
+test "the commands are read, and --config takes an agent or none" {
+    assert parse(["--help"])?.mode is .Help && parse(["-h"])?.mode is .Help
+    assert parse(["--version"])?.mode is .Version && parse(["--list"])?.mode is .List
+    assert parse(["--config"])?.mode is .Config(agent) && agent == ""
+    assert parse(["--config", "codex"])?.mode is .Config(agent) && agent == "codex"
+    // The folders may come after the agent, or before --config.
+    let after = parse(["--config", "claude", "--root", "stories"])?
+    assert after.mode is .Config(agent) && agent == "claude" && after.root == "stories"
+    let before = parse(["--root", "stories", "--config"])?
+    assert before.mode is .Config(agent) && agent == "" && before.root == "stories"
+}
+
+test "a command line that makes no sense says what is wrong" {
+    assert misuse_of(["--config", "vim"]) == "--config knows claude, codex and opencode, not `vim`"
+    assert misuse_of(["--root"]) == "--root needs a folder"
+    assert misuse_of(["--data"]) == "--data needs a folder"
+    assert misuse_of(["--no-robots"]) == "there is no option `--no-robots`"
+    assert misuse_of(["serve"]) == "there is no option `serve`"
+}
+
+test "the data folder follows XDG, then home" {
+    let both = std.sys.EnvMap.from([("XDG_DATA_HOME", "/xdg"), ("HOME", "/home/me")])?
+    let blank = std.sys.EnvMap.from([("XDG_DATA_HOME", ""), ("HOME", "/home/me")])?
+    provide { std.sys.Env.Fixed(move both) } {
+        assert default_data()? == "/xdg/blood-vn/words"
+    }
+    provide { std.sys.Env.Fixed(move blank) } {
+        assert default_data()? == "/home/me/.local/share/blood-vn/words"
+    }
+    provide { std.sys.Env.Empty } {
+        assert (try default_data()).is_err()
+    }
+}

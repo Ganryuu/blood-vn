@@ -1,0 +1,289 @@
+/// A PNG writer for the cases the `image` package's own one does not cover.
+///
+/// `image.png_encode` writes RGB8 or RGBA8 and is tuned for speed. This one also writes
+/// indexed colour (a palette and a `tRNS` chunk, at 1, 2, 4 or 8 bits a pixel) and 8-bit
+/// greyscale with or without alpha, picks a filter for each row by the smallest sum of
+/// absolute differences, and compresses with `std.compress.deflate` at the level asked for.
+/// Everything it writes is read back by `image.decode`.
+namespace pix
+
+/// A picture as indexes into a palette of at most 256 colours.
+pub struct Indexed {
+    pub w: u32
+    pub h: u32
+    /// Straight RGBA8, four bytes a colour.
+    pub palette: Vec<u8>
+    /// One index per pixel, left to right and top to bottom.
+    pub indexes: Vec<u8>
+}
+
+/// How many colours the palette holds.
+pub fn Indexed.colors(p: Indexed) -> u64 { p.palette.len() / 4 }
+
+/// The RGBA8 picture the indexes stand for.
+pub fn Indexed.to_image(p: Indexed) -> image.Image {
+    let n = p.indexes.len()
+    let pixels: Vec<u8> = Vec.filled(n * 4, 0)
+    let dst = pixels.view_of_mut()
+    let pal = p.palette.view_of()
+    let idx = p.indexes.view_of()
+    for i in 0..n {
+        let from = idx[i].to_u64() * 4
+        let to = i * 4
+        dst[to] = pal[from]
+        dst[to + 1] = pal[from + 1]
+        dst[to + 2] = pal[from + 2]
+        dst[to + 3] = pal[from + 3]
+    }
+    image.Image { w: p.w, h: p.h, pixels: move pixels }
+}
+
+priv fn push_chunk(mut out: Vec<u8>, name: [u8; 4], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_bytes(name)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out.view_of()[start..out.len()])
+    out.push_u32_be(crc)
+}
+
+/// A whole PNG file around one compressed stream of filtered rows.
+priv fn png_file(w: u32, h: u32, depth: u8, color: u8, plte: [u8], trns: [u8], idat: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(idat.len() + plte.len() + trns.len() + 96)
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let ihdr: Vec<u8> = Vec.with_capacity_u8(13)
+    ihdr.push_u32_be(w)
+    ihdr.push_u32_be(h)
+    ihdr.push(depth)
+    ihdr.push(color)
+    ihdr.push(0)
+    ihdr.push(0)
+    ihdr.push(0)
+    push_chunk(mut out, b"IHDR", ihdr)
+    if plte.len() > 0 { push_chunk(mut out, b"PLTE", plte) }
+    if trns.len() > 0 { push_chunk(mut out, b"tRNS", trns) }
+    push_chunk(mut out, b"IDAT", idat)
+    push_chunk(mut out, b"IEND", [])
+    out
+}
+
+/// What a row costs to compress, near enough: bytes far from zero cost more.
+@inline
+priv fn weight(v: u8) -> u64 {
+    if v < 128 { v.to_u64() } else { 256 - v.to_u64() }
+}
+
+@inline
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let pa = (b.to_i32() - c.to_i32()).abs()
+    let pb = (a.to_i32() - c.to_i32()).abs()
+    let pc = (a.to_i32() + b.to_i32() - 2 * c.to_i32()).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// Writes `cur` through PNG filter `kind` (0 None, 1 Sub, 2 Up, 3 Average, 4 Paeth) into `dst`
+/// and returns the row's cost. `up` is the row above, all zero for the first row.
+priv fn filter_into(kind: u8, cur: [u8], up: [u8], bpp: u64, mut dst: [u8]) -> u64 {
+    let n = cur.len()
+    let head = std.num.min(bpp, n)
+    let cost: u64 = 0
+    match kind {
+        0 => {
+            for i in 0..n {
+                dst[i] = cur[i]
+                cost += weight(cur[i])
+            }
+        }
+        1 => {
+            for i in 0..head {
+                dst[i] = cur[i]
+                cost += weight(cur[i])
+            }
+            for i in head..n {
+                let v = cur[i].wrapping_sub(cur[i - bpp])
+                dst[i] = v
+                cost += weight(v)
+            }
+        }
+        2 => {
+            for i in 0..n {
+                let v = cur[i].wrapping_sub(up[i])
+                dst[i] = v
+                cost += weight(v)
+            }
+        }
+        3 => {
+            for i in 0..head {
+                let v = cur[i].wrapping_sub(up[i] >> 1)
+                dst[i] = v
+                cost += weight(v)
+            }
+            for i in head..n {
+                let avg = ((cur[i - bpp].to_u32() + up[i].to_u32()) >> 1).to_u8()
+                let v = cur[i].wrapping_sub(avg)
+                dst[i] = v
+                cost += weight(v)
+            }
+        }
+        _ => {
+            for i in 0..head {
+                let v = cur[i].wrapping_sub(up[i])
+                dst[i] = v
+                cost += weight(v)
+            }
+            for i in head..n {
+                let v = cur[i].wrapping_sub(paeth(cur[i - bpp], up[i], up[i - bpp]))
+                dst[i] = v
+                cost += weight(v)
+            }
+        }
+    }
+    cost
+}
+
+/// Rows of `row_len` bytes with a filter byte in front of each. With `adaptive`, every row
+/// gets the filter that costs least; without, every row is stored as it is.
+priv fn filter_rows(samples: [u8], row_len: u64, bpp: u64, adaptive: bool) -> Vec<u8> {
+    let h = if row_len == 0 { 0 } else { samples.len() / row_len }
+    let stride = row_len + 1
+    let out: Vec<u8> = Vec.filled(stride * h, 0)
+    let dst = out.view_of_mut()
+    if !adaptive {
+        for y in 0..h {
+            let _ = std.slice.copy_bytes(mut dst[y * stride + 1..(y + 1) * stride], samples[y * row_len..(y + 1) * row_len])
+        }
+        return out
+    }
+    let zeros: Vec<u8> = Vec.filled(row_len, 0)
+    let best: Vec<u8> = Vec.filled(row_len, 0)
+    let trial: Vec<u8> = Vec.filled(row_len, 0)
+    let best_row = best.view_of_mut()
+    let trial_row = trial.view_of_mut()
+    for y in 0..h {
+        let cur = samples[y * row_len..(y + 1) * row_len]
+        let up = if y == 0 { zeros.view_of() } else { samples[(y - 1) * row_len..y * row_len] }
+        let best_kind: u8 = 0
+        let best_cost = filter_into(0, cur, up, bpp, mut best_row)
+        for kind in 1..5u8 {
+            let cost = filter_into(kind, cur, up, bpp, mut trial_row)
+            if cost < best_cost {
+                best_cost = cost
+                best_kind = kind
+                let _ = std.slice.copy_bytes(mut best_row, trial_row)
+            }
+        }
+        dst[y * stride] = best_kind
+        let _ = std.slice.copy_bytes(mut dst[y * stride + 1..(y + 1) * stride], best_row)
+    }
+    out
+}
+
+/// The fewest bits a pixel needs to name one of `colors` palette entries.
+priv fn index_depth(colors: u64) -> u8 {
+    if colors <= 2 { 1 } else if colors <= 4 { 2 } else if colors <= 16 { 4 } else { 8 }
+}
+
+/// Encodes an indexed picture as a PNG with a palette. Entries that are not fully opaque are
+/// moved to the front so the `tRNS` chunk stops at the last of them. `level` is the deflate
+/// level, 1 (quick) to 9 (smallest). Fails `Unsupported` for an empty picture, an empty
+/// palette or one over 256 colours, and `Malformed` when the buffers do not match the size.
+pub fn png_indexed(p: Indexed, level: u8) -> Vec<u8> fails { image.Error } {
+    let colors = p.colors()
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    if w == 0 || h == 0 || colors == 0 || colors > 256 { fail image.Error.Unsupported }
+    if p.indexes.len() != w * h || p.palette.len() % 4 != 0 { fail image.Error.Malformed }
+    // Order the palette: see-through entries first.
+    let remap = [0u8; 256]
+    let plte: Vec<u8> = Vec.with_capacity_u8(colors * 3)
+    let trns: Vec<u8> = Vec.with_capacity_u8(colors)
+    let next: u64 = 0
+    for pass in 0..2u64 {
+        for i in 0..colors {
+            let a = p.palette[i * 4 + 3]
+            if (pass == 0) == (a != 255) {
+                remap[i] = next.to_u8()
+                next += 1
+                plte.push(p.palette[i * 4])
+                plte.push(p.palette[i * 4 + 1])
+                plte.push(p.palette[i * 4 + 2])
+                if a != 255 { trns.push(a) }
+            }
+        }
+    }
+    let depth = index_depth(colors)
+    let bits = depth.to_u64()
+    let row_len = (w * bits + 7) / 8
+    let samples: Vec<u8> = Vec.filled(row_len * h, 0)
+    let dst = samples.view_of_mut()
+    let idx = p.indexes.view_of()
+    for y in 0..h {
+        let row = y * row_len
+        let src = y * w
+        if bits == 8 {
+            for x in 0..w {
+                let i = idx[src + x].to_u64()
+                if i >= colors { fail image.Error.Malformed }
+                dst[row + x] = remap[i]
+            }
+        } else {
+            for x in 0..w {
+                let i = idx[src + x].to_u64()
+                if i >= colors { fail image.Error.Malformed }
+                let shift = 8 - bits - (x * bits) % 8
+                let at = row + (x * bits) / 8
+                dst[at] = dst[at] | (remap[i] << shift.to_u8())
+            }
+        }
+    }
+    let plain = std.compress.deflate.deflate_zlib_level(filter_rows(samples, row_len, 1, false), level)
+    let idat = if bits == 8 && level >= 6 {
+        // Filters seldom help indexes, but when they do they help a lot: try, keep the smaller.
+        let filtered = std.compress.deflate.deflate_zlib_level(filter_rows(samples, row_len, 1, true), level)
+        if filtered.len() < plain.len() { filtered } else { plain }
+    } else {
+        plain
+    }
+    png_file(p.w, p.h, depth, 3, plte, trns, idat)
+}
+
+/// True when every pixel has the same red, green and blue.
+priv fn is_gray(px: [u8]) -> bool {
+    let n = px.len()
+    let at: u64 = 0
+    while at + 4 <= n {
+        if px[at] != px[at + 1] || px[at] != px[at + 2] { return false }
+        at += 4
+    }
+    true
+}
+
+/// Encodes RGBA8 as a PNG without loss, in the leanest of four layouts: grey, grey with
+/// alpha, RGB or RGBA, eight bits a sample. `level` is the deflate level, 1 to 9. Slower than
+/// `image.png_encode` and usually smaller; the colour hidden under transparent pixels is kept.
+pub fn png_lossless(source: view image.Image, level: u8) -> Vec<u8> fails { image.Error } {
+    let _ = image.source_bytes(source, image.MAX_RASTER_PIXELS)?
+    let px = source.pixels.view_of()
+    let opaque = image.opaque_fast(px)
+    let gray = is_gray(px)
+    let bpp: u64 = if gray { if opaque { 1 } else { 2 } } else { if opaque { 3 } else { 4 } }
+    let color: u8 = if gray { if opaque { 0 } else { 4 } } else { if opaque { 2 } else { 6 } }
+    let count = px.len() / 4
+    let row_len = source.w.to_u64() * bpp
+    let samples: Vec<u8> = Vec.filled(count * bpp, 0)
+    let dst = samples.view_of_mut()
+    for i in 0..count {
+        let from = i * 4
+        let to = i * bpp
+        dst[to] = px[from]
+        if gray {
+            if !opaque { dst[to + 1] = px[from + 3] }
+        } else {
+            dst[to + 1] = px[from + 1]
+            dst[to + 2] = px[from + 2]
+            if !opaque { dst[to + 3] = px[from + 3] }
+        }
+    }
+    let idat = std.compress.deflate.deflate_zlib_level(filter_rows(samples, row_len, bpp, true), level)
+    png_file(source.w, source.h, 8, color, [], [], idat)
+}

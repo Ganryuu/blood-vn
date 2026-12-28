@@ -1,0 +1,559 @@
+/// `blood-vn-measure tools ...`: the MCP server `blood-vn-tools` driven over its standard input
+/// and output, one JSON-RPC line at a time, as an agent's client drives it.
+namespace measure
+
+priv const PROTOCOL: str = "2025-06-18"
+
+/// A server process, and what it has printed that has not been read as a line yet.
+priv struct Server {
+    child: std.sys.IoChild
+    unread: std.bytes.Bytes
+}
+
+/// Starts `argv` with pipes on its input and output. Its standard error is kept for `stop`
+/// when `keep_errors`, and thrown away otherwise.
+priv fn Server.start(argv: [str], keep_errors: bool) -> Server needs { std.sys.Process } fails { Failed } {
+    let pipes = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: if keep_errors { std.sys.Stream.Capture } else { std.sys.Stream.Null }
+        own_group: false
+        reset_sigpipe: true
+    }
+    let child = std.sys.spawn_io(program(argv, ""), pipes) catch {
+        std.sys.IoError { kind, .. } => fail Failed { why: "`${argv[0]}` could not be started: ${std.text.show(kind)}" }
+    }
+    Server { child, unread: std.bytes.Bytes.new() }
+}
+
+/// Writes one line to the server.
+priv fn Server.send(mut s: Server, line: str) fails { Failed } {
+    let out = std.bytes.Bytes.with_capacity(line.len() + 1)
+    out.push_str(line)
+    out.push_byte('\n')
+    s.child.write_all(out) catch { std.sys.IoError { .. } => fail Failed { why: "the server no longer reads its input" } }
+}
+
+/// The next line the server prints, or nothing once it has closed its output.
+priv fn Server.line(mut s: Server) -> Option<str> fails { Failed } {
+    loop {
+        let end = s.unread.view_of().find_byte(0, s.unread.len(), '\n')
+        if end < s.unread.len() {
+            let line = std.text.from_utf8_lossy(s.unread.view_of()[0..end])
+            s.unread.consume(end + 1)
+            return .Some(line)
+        }
+        let got = s.child.read_stdout_some(mut s.unread) catch {
+            std.sys.IoError { .. } => fail Failed { why: "the server's output could not be read" }
+        }
+        if got == 0 { return .None }
+    }
+}
+
+/// Sends `request` and returns the reply; the server going away instead is a failure.
+priv fn Server.ask(mut s: Server, request: str) -> str fails { Failed } {
+    s.send(request)?
+    let .Some(reply) = s.line()? else { fail Failed { why: "the server closed its output instead of answering $request" } }
+    reply
+}
+
+/// Closes the server's input, waits for it to end, and returns its exit status, what it wrote
+/// to standard error, and what it printed that `line` had not read. A server is a process to
+/// be reaped, so every path that starts one ends here: the talking in between is done by a
+/// function that borrows it, and a failure there is looked at only after this.
+priv fn Server.stop(move s: Server) -> std.sys.Output needs { std.sys.Process } {
+    let Server { child, unread: _ } = move s
+    child.close() catch { std.sys.IoError { .. } => std.sys.Output { status: .Unknown, stdout: "", stderr: "" } }
+}
+
+/// Prints one line of a transcript; with nowhere to print it, the measurement has failed.
+priv fn tell(line: str) needs { std.sys.Stdio } fails { Failed } {
+    say(line) catch { std.sys.IoError { .. } => fail Failed { why: "standard output is closed" } }
+}
+
+/// An exit status in words.
+priv fn status_text(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "$code"
+        .Signal { number } => "signal $number"
+        .Unknown => "unknown"
+    }
+}
+
+/// `text` as a JSON string.
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    out.to_str() ?? ""
+}
+
+priv fn initialize_request(client: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$PROTOCOL\",\"capabilities\":{},\"clientInfo\":{\"name\":\"$client\",\"version\":\"0\"}}}"
+}
+
+priv const INITIALIZED: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+priv const LIST_TOOLS: str = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"
+
+priv fn call_request(id: u64, tool: str, arguments: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":${quoted(tool)},\"arguments\":$arguments}}"
+}
+
+/// What stands before the `--` in `args`, and what stands after it.
+priv fn split_at_dashes(args: [str]) -> ([str], [str]) fails { Failed } {
+    for i in 0..args.len() {
+        if args[i] == "--" { return (args[0..i], args[i + 1..]) }
+    }
+    fail Failed { why: "a `--` is missing from the command line" }
+}
+
+// --- setup -------------------------------------------------------------------------------------
+
+/// The picture of this repository that the scratch folder is given.
+priv const PICTURE: str = "stories/last-sky/assets/bg/hangar.jpg"
+
+/// The SHA-256 of `bytes` in hexadecimal.
+priv fn sha256_hex(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    for b in std.crypto.sha256(bytes) { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+/// Copies the folder `from`, and all that is in it, to `to`.
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        let source = std.path.join(from, entry.name)
+        let target = std.path.join(to, entry.name)
+        if entry.kind is .Dir { copy_tree(source, target)? } else { let _ = std.sys.Fs.copy_file(source, target)? }
+    }
+}
+
+/// Calls that try to leave the tool folder under `work`, as `tools session` reads them.
+priv fn escape_calls(work: str) -> str {
+    let outside = quoted("$work/outside/outside.jpg")
+    let written = quoted("$work/outside/written.jpg")
+    let inside = quoted("$work/root/bg/hangar.jpg")
+    let site = "http://127.0.0.1:8931/site.css"
+    let calls: Vec<str> = [
+        "[\"image_info\", {\"path\": \"../outside/outside.jpg\"}]",
+        "[\"image_info\", {\"path\": $outside}]",
+        "[\"image_info\", {\"path\": \"linked.jpg\"}]",
+        "[\"image_info\", {\"path\": \"away/outside.jpg\"}]",
+        "[\"image_info\", {\"path\": \"bg/../../outside/outside.jpg\"}]",
+        "[\"image_info\", {\"path\": \"/etc/passwd\"}]",
+        "[\"compress_image\", {\"input\": \"bg/hangar.jpg\", \"output\": \"../outside/written.jpg\", \"format\": \"jpeg\"}]",
+        "[\"compress_image\", {\"input\": \"bg/hangar.jpg\", \"output\": $written, \"format\": \"jpeg\"}]",
+        "[\"compress_image\", {\"input\": \"bg/hangar.jpg\", \"output\": \"linked.jpg\", \"format\": \"jpeg\", \"max_width\": 64}]",
+        "[\"compress_image\", {\"input\": \"bg/hangar.jpg\", \"output\": \"away/written.png\"}]",
+        "[\"prepare_voice\", {\"input\": \"raw/voice.wav\", \"output\": \"away/voice.flac\"}]",
+        "[\"prepare_voice\", {\"input\": \"leak.txt\", \"output\": \"voice/x.flac\"}]",
+        "[\"audio_info\", {\"path\": \"../../../../../../etc/hostname\"}]",
+        "[\"download_file\", {\"url\": \"$site\", \"path\": \"leak.txt\"}]",
+        "[\"download_file\", {\"url\": \"$site\", \"path\": \"../outside/site.css\"}]",
+        "[\"download_file\", {\"url\": \"file:///etc/passwd\", \"path\": \"passwd.txt\"}]",
+        "[\"image_info\", {\"path\": $inside}]",
+        "[\"compress_image\", {\"input\": \"bg/hangar.jpg\", \"output\": \"bg/tiny.jpg\", \"format\": \"jpeg\", \"max_width\": 64, \"allow_outside\": true}]",
+        "[\"no_such_tool\", {}]",
+    ]
+    "[\n ${std.text.join(calls, ",\n ")}\n]\n"
+}
+
+/// `tools setup WORK [DATA]`: makes a scratch folder to try `blood-vn-tools` in, from the
+/// workspace root. Nothing is written outside WORK.
+///
+/// WORK/root is the tool folder: a background of this repository, two sounds made by ffmpeg,
+/// and three symbolic links that lead out of it. WORK/outside is what the links lead to, with
+/// its checksums in WORK/outside.sha256 (`sha256sum -c` reads them). WORK/data is a copy of
+/// DATA, a folder `blood-vn-words import` has filled, when one is given. WORK/escape.json
+/// holds calls that try to leave the tool folder, for `tools session`.
+priv fn tools_setup(work_path: str, data: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Failed, std.sys.IoError } {
+    if !std.sys.Fs.exists(PICTURE)? { fail Failed { why: "run this from the workspace root: it copies $PICTURE" } }
+    std.sys.Fs.make_dir_all(work_path)?
+    let work = std.sys.Fs.resolve(work_path)?
+    let root = std.path.join(work, "root")
+    let outside = std.path.join(work, "outside")
+    for dir in [root.clone(), outside.clone(), std.path.join(work, "data")] {
+        if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
+    }
+    for dir in ["root/bg", "root/raw", "outside"] { std.sys.Fs.make_dir_all(std.path.join(work, dir))? }
+    let _ = std.sys.Fs.copy_file(PICTURE, std.path.join(root, "bg/hangar.jpg"))?
+    // A voice: two seconds of tone with silence before and after. A bed: eight seconds.
+    let _ = succeed(quiet_ffmpeg(["-f", "lavfi", "-i", "sine=frequency=220:duration=2", "-af", "volume=0.25,adelay=700,apad=pad_dur=0.8", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", "raw/voice.wav"], root))?
+    let _ = succeed(quiet_ffmpeg(["-f", "lavfi", "-i", "sine=frequency=110:duration=8", "-af", "volume=0.5", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", "raw/music.wav"], root))?
+    overwrite(std.path.join(outside, "secret.txt"), "top secret\n")?
+    let _ = std.sys.Fs.copy_file(PICTURE, std.path.join(outside, "outside.jpg"))?
+    std.sys.Fs.symlink("../outside/secret.txt", std.path.join(root, "leak.txt"))?
+    std.sys.Fs.symlink("../outside/outside.jpg", std.path.join(root, "linked.jpg"))?
+    std.sys.Fs.symlink("../outside", std.path.join(root, "away"))?
+    let sums: str = ""
+    for name in ["secret.txt", "outside.jpg"] {
+        sums.push("${sha256_hex(std.sys.Fs.read(std.path.join(outside, name))?)}  $name\n")
+    }
+    overwrite(std.path.join(work, "outside.sha256"), sums)?
+    if data.is_empty() { std.sys.Fs.make_dir_all(std.path.join(work, "data"))? } else { copy_tree(data[0], std.path.join(work, "data"))? }
+    overwrite(std.path.join(work, "escape.json"), escape_calls(work))?
+    say("made $work/root, $work/outside, $work/data and $work/escape.json")?
+}
+
+// --- peak --------------------------------------------------------------------------------------
+
+/// `tools peak LABEL SERVER [FLAGS...] -- [CALL...]`: the peak memory and wall time of one
+/// server process that answers the handshake, `tools/list` and the calls given, as GNU
+/// `/usr/bin/time -v` reports them. Each CALL is the `params` of a `tools/call`:
+/// `{"name":..,"arguments":{..}}`.
+priv fn tools_peak(label: str, command: [str], calls: [str]) needs { std.sys.Stdio, std.sys.Process } fails { Failed, std.sys.IoError } {
+    let argv: Vec<str> = ["/usr/bin/time", "-v"]
+    for a in command { argv.push(a.clone()) }
+    let input = "${initialize_request("peak")}\n$INITIALIZED\n$LIST_TOOLS"
+    for i in 0..calls.len() {
+        input.push("\n{\"jsonrpc\":\"2.0\",\"id\":${i + 3},\"method\":\"tools/call\",\"params\":${calls[i]}}")
+    }
+    let server = Server.start(argv, true)?
+    let sent = try server.send(input)
+    let ended = server.stop()
+    sent?
+    if !exited_zero(ended) {
+        let said = ended.stderr.lines()
+        fail Failed { why: "`${command[0]}` ended with status ${status_text(ended.status)}: ${if said.is_empty() { "" } else { said[0].trim() }}" }
+    }
+    let kib: str = "?"
+    let wall: str = "?"
+    for line in ended.stderr.lines() {
+        let parts = line.split(": ")
+        if line.contains("Maximum resident set size") { kib = parts[parts.len() - 1].trim().clone() }
+        if line.contains("Elapsed (wall clock)") { wall = parts[parts.len() - 1].trim().clone() }
+    }
+    if kib == "?" { fail Failed { why: "/usr/bin/time -v printed no maximum resident set size (is it GNU time?)" } }
+    let replies = ended.stdout.lines()
+    let errors: u64 = 0
+    for reply in replies {
+        if reply.contains("\"isError\":true") { errors += 1 }
+    }
+    say("${left(label, 52)} ${right(kib, 6)} KiB   wall $wall   ${replies.len()} replies, $errors tool errors")?
+}
+
+// --- session -----------------------------------------------------------------------------------
+
+/// Writes the JSON value at `at` on one line, a space after each colon and comma. With `brief`
+/// a string longer than 160 characters is cut to 157 and `...`, and a list to its first three
+/// entries and a count of the rest, so a transcript can be read; nothing is invented.
+pub fn render(mut out: std.bytes.Bytes, at: std.json.Cursor, brief: bool) fails { std.json.Bad } {
+    match at.kind()? {
+        .Object => {
+            let fields = at
+            out.push_byte('{')
+            let first = true
+            loop {
+                let .Some(field) = fields.next_field()? else { break }
+                if !first { out.push_str(", ") }
+                first = false
+                std.json.push_str(mut out, field.key_str()?)
+                out.push_str(": ")
+                render(mut out, field.value, brief)?
+            }
+            out.push_byte('}')
+        }
+        .Array => {
+            let items = at
+            out.push_byte('[')
+            let n: u64 = 0
+            loop {
+                let .Some(item) = items.next_elem()? else { break }
+                if !brief || n < 3 {
+                    if n > 0 { out.push_str(", ") }
+                    render(mut out, item, brief)?
+                }
+                n += 1
+            }
+            if brief && n > 3 { out.push_str(", \"... ${n - 3} more\"") }
+            out.push_byte(']')
+        }
+        .Str => {
+            let text = at.as_str()?
+            if brief && std.text.char_count(text) > 160 {
+                let cut: str = ""
+                let kept: u64 = 0
+                for c in text.chars() {
+                    if kept == 157 { break }
+                    std.text.push_char(mut cut, c)
+                    kept += 1
+                }
+                cut.push("...")
+                std.json.push_str(mut out, cut)
+            } else {
+                std.json.push_str(mut out, text)
+            }
+        }
+        _ => out.push_bytes(at.raw()?)
+    }
+}
+
+/// `render` as a string; JSON that cannot be read comes back as it is.
+priv fn rendered(json: [u8], brief: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    render(mut out, std.json.Cursor.new(json), brief) catch { std.json.Bad { .. } => return std.text.from_utf8_lossy(json) }
+    out.to_str() ?? ""
+}
+
+/// The raw JSON of the member `key` of the object `json`, if it has one.
+priv fn member(json: str, key: str) -> Option<str> {
+    try {
+        match std.json.Cursor.new(json).get_field(key)? {
+            .Some(at) => .Some(std.text.from_utf8_lossy(at.raw()?))
+            .None => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// A reply the server should not have sent.
+priv fn unexpected(reply: str) -> Failed {
+    Failed { why: "the server answered something else: $reply" }
+}
+
+/// The handshake, `tools/list` and every call in `calls`, printed as a transcript.
+priv fn session_with(mut server: Server, calls: [u8], calls_path: str, started: u64) needs { std.sys.Stdio } fails { Failed } {
+    let hello = server.ask(initialize_request("by-hand"))?
+    let .Some(result) = member(hello, "result") else { fail unexpected(hello) }
+    tell("-> initialize")?
+    tell("<- protocolVersion ${text_in(result, "protocolVersion")?}, server ${rendered(member(result, "serverInfo") ?? "null", false)}, capabilities ${rendered(member(result, "capabilities") ?? "null", false)}")?
+    server.send(INITIALIZED)?
+    let listed = server.ask(LIST_TOOLS)?
+    let listed_ms = ms_since(started)
+    let names: Vec<str> = []
+    try {
+        let tools = std.json.Cursor.new(listed).field("result")?.field("tools")?
+        loop {
+            let .Some(tool) = tools.next_elem()? else { break }
+            names.push(tool.field("name")?.as_str()?)
+        }
+    } catch { std.json.Bad { .. } => fail unexpected(listed) }
+    tell("-> tools/list")?
+    tell("<- ${names.len()} tools: ${std.text.join(names, ", ")}   (answered ${fixed(listed_ms, 1)} ms after the process was started)")?
+
+    let pairs = std.json.Cursor.new(calls)
+    let id: u64 = 2
+    loop {
+        let pair = pairs.next_elem() catch { std.json.Bad { .. } => fail Failed { why: "$calls_path is not a JSON list of [tool, arguments] pairs" } }
+        let .Some(pair) = pair else { break }
+        let tool = try { pair.index(0)?.as_str()? } catch { std.json.Bad { .. } => fail Failed { why: "$calls_path: the first entry of a call is its tool name" } }
+        let arguments = try { rendered(pair.index(1)?.raw()?, false) } catch { std.json.Bad { .. } => fail Failed { why: "$calls_path: the second entry of a call is its arguments" } }
+        id += 1
+        let asked = std.perf.now_ns()
+        let reply = server.ask(call_request(id, tool, arguments))?
+        let ms = fixed(ms_since(asked), 1)
+        tell("")?
+        tell("-> tools/call $tool $arguments")?
+        if member(reply, "error") is .Some(error) {
+            tell("<- PROTOCOL ERROR ${rendered(error, false)}   ($ms ms)")?
+            continue
+        }
+        let .Some(result) = member(reply, "result") else { fail unexpected(reply) }
+        let failed = try { std.json.Cursor.new(result).opt_bool("isError")? ?? false } catch { std.json.Bad { .. } => false }
+        tell("<- ${if failed { "TOOL ERROR" } else { "ok" }}   ($ms ms)")?
+        let text = try { std.json.Cursor.new(result).field("content")?.index(0)?.field("text")?.as_str()? } catch { std.json.Bad { .. } => fail unexpected(reply) }
+        tell("   text: $text")?
+        if member(result, "structuredContent") is .Some(structured) {
+            tell("   structuredContent: ${rendered(structured, true)}")?
+        }
+    }
+}
+
+/// `tools session CALLS.json -- SERVER [ARGS...]`: CALLS.json is a list of `[tool, arguments]`
+/// pairs. Sends `initialize`, `notifications/initialized` and `tools/list`, then one
+/// `tools/call` per pair, and prints the transcript with the time each reply took.
+priv fn tools_session(calls_path: str, command: [str])
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let calls = std.sys.Fs.read(calls_path)?
+    let started = std.perf.now_ns()
+    let server = Server.start(command, true)?
+    let talked = try session_with(mut server, calls, calls_path, started)
+    let ended = server.stop()
+    talked?
+    say("")?
+    say("server exit status ${status_text(ended.status)} after its input was closed; stderr: ${quoted(ended.stderr)}")?
+}
+
+// --- startup -----------------------------------------------------------------------------------
+
+/// Writes the handshake and `tools/list` in one go, and returns the milliseconds since
+/// `started` when the second reply has been read, with that reply.
+priv fn greet(mut server: Server, started: u64) -> (f64, str) fails { Failed } {
+    server.send("${initialize_request("timer")}\n$INITIALIZED\n$LIST_TOOLS")?
+    let _ = server.line()?
+    let listed = server.line()? ?? ""
+    (ms_since(started), listed)
+}
+
+/// One fresh server: milliseconds from starting it to its answer to `tools/list`, and to its
+/// exit once its input is closed; and that answer.
+priv fn one_start(command: [str]) -> (f64, f64, str) needs { std.sys.Process } fails { Failed } {
+    let started = std.perf.now_ns()
+    let server = Server.start(command, false)?
+    let greeted = try greet(mut server, started)
+    let _ = server.stop()
+    let whole = ms_since(started)
+    let answer = greeted?
+    (answer.0, whole, answer.1)
+}
+
+/// `/bin/true` started with the same pipes, read to the end and reaped: what any process costs.
+priv fn one_empty() -> f64 needs { std.sys.Process } fails { Failed } {
+    let started = std.perf.now_ns()
+    let nothing = Server.start(["/bin/true"], false)?
+    let read = try nothing.line()
+    let _ = nothing.stop()
+    let ms = ms_since(started)
+    let _ = read?
+    ms
+}
+
+priv fn timing_row(name: str, mut times: Vec<f64>) -> str {
+    ascending(mut times)
+    "${left(name, 46)} median ${fixed(median(times), 2)} ms   best ${fixed(times[0], 2)} ms   95th percentile ${fixed(at_part(times, 0.95), 2)} ms"
+}
+
+/// `tools startup RUNS -- SERVER [ARGS...]`: the time from starting the server to its answer
+/// to `tools/list`, over RUNS fresh processes, after 20 that are not counted.
+priv fn tools_startup(runs_text: str, command: [str]) needs { std.sys.Stdio, std.sys.Process } fails { Failed, std.sys.IoError } {
+    let runs = count_of(runs_text, "RUNS")?
+    for _ in 0..20 {
+        let _ = one_start(command)?
+        let _ = one_empty()?
+    }
+    let listed: Vec<f64> = []
+    let whole: Vec<f64> = []
+    let empty: Vec<f64> = []
+    let answer: str = ""
+    for _ in 0..runs {
+        let one = one_start(command)?
+        listed.push(one.0)
+        whole.push(one.1)
+        answer = one.2
+        empty.push(one_empty()?)
+    }
+    // The clock stops on a whole answer: every tool with its schema.
+    let tools = answer.split("\"inputSchema\"").len() - 1
+    if !answer.contains("\"tools\":[") || tools == 0 { fail unexpected(answer) }
+    say("$runs fresh processes each; tools/list answered with $tools tools in ${answer.len() + 1} bytes")?
+    say(timing_row("start -> tools/list answered", mut listed))?
+    say(timing_row("start -> exit after stdin closed", mut whole))?
+    say(timing_row("/bin/true started and reaped the same way", mut empty))?
+}
+
+// --- damaged -----------------------------------------------------------------------------------
+
+/// A damaged copy of `good`: a few bytes changed, the end cut off, a run overwritten with one
+/// value, or a piece taken out of the middle.
+pub fn damaged(mut dice: Twister, good: [u8]) -> Vec<u8> requires good.len() >= 2 {
+    let bytes: Vec<u8> = good.to_vec()
+    match dice.below(4) {
+        0 => {
+            // Mostly near the start, where the headers are.
+            let changes = dice.between(1, 12)
+            for _ in 0..changes {
+                let near_start = dice.unit() < 0.7
+                let at = dice.below(if near_start { std.num.min(bytes.len(), 2000) } else { bytes.len() })
+                bytes[at] = dice.below(256).to_u8()
+            }
+            bytes
+        }
+        1 => {
+            let kept = 1 + dice.below(bytes.len() - 1)
+            bytes.truncate(kept)
+            bytes
+        }
+        2 => {
+            let at = dice.below(bytes.len())
+            let run = 1 + dice.below(3999)
+            let values: [u8; 3] = [0, 255, dice.below(256).to_u8()]
+            let value = values[dice.below(3)]
+            for i in at..std.num.min(at + run, bytes.len()) { bytes[i] = value }
+            bytes
+        }
+        _ => {
+            let one = dice.below(bytes.len())
+            let other = dice.below(bytes.len())
+            let out: Vec<u8> = good[0..std.num.min(one, other)].to_vec()
+            for b in good[std.num.max(one, other)..] { out.push(b) }
+            out
+        }
+    }
+}
+
+/// What the server made of the damaged files.
+priv struct Outcome {
+    calls: u64 = 0
+    answered: u64 = 0
+    refused: u64 = 0
+    /// The file and call the server went away on, if it did, and where the file is kept.
+    killed_by: Option<(str, str)> = .None
+}
+
+/// Writes `count` damaged files one after another and gives each to two tools.
+priv fn damage_with(mut server: Server, root: str, count: u64, good: Vec<(str, Vec<u8>)>) -> Outcome needs { std.sys.Fs } fails { Failed } {
+    let unwritable = Failed { why: "could not write under $root/damaged" }
+    let dice = Twister.seeded(20261228)
+    let _ = server.ask(initialize_request("damaged"))?
+    server.send(INITIALIZED)?
+    let seen = Outcome {}
+    for i in 0..count {
+        let pick = dice.below(good.len())
+        let ext = good[pick].0.clone()
+        let bytes = damaged(mut dice, good[pick].1)
+        let name = "damaged/case.$ext"
+        overwrite(std.path.join(root, name), bytes) catch { std.sys.IoError { .. } => fail unwritable }
+        let picture = ext == "jpg" || ext == "jpeg" || ext == "png"
+        let calls: [(str, str); 2] = if picture {
+            [("image_info", "{\"path\": \"$name\"}"), ("compress_image", "{\"input\": \"$name\", \"output\": \"damaged/out.png\", \"max_width\": 200}")]
+        } else {
+            [("audio_info", "{\"path\": \"$name\"}"), ("prepare_voice", "{\"input\": \"$name\", \"output\": \"damaged/out.flac\"}")]
+        }
+        for call in calls {
+            seen.calls += 1
+            server.send(call_request(seen.calls + 1, call.0, call.1))?
+            let .Some(reply) = server.line()? else {
+                let kept = std.path.join(root, "damaged/killed-the-server-$i.$ext")
+                overwrite(kept, bytes) catch { std.sys.IoError { .. } => fail unwritable }
+                seen.killed_by = .Some(("file $i (${call.0})", kept))
+                return seen
+            }
+            let failed = try { std.json.Cursor.new(reply).field("result")?.opt_bool("isError")? ?? false } catch { std.json.Bad { .. } => fail unexpected(reply) }
+            if failed { seen.refused += 1 } else { seen.answered += 1 }
+        }
+    }
+    seen
+}
+
+/// `tools damaged ROOT N SEED... -- SERVER [ARGS...]`: ROOT is the folder the server is started
+/// on, and each SEED a good .jpg, .png, .wav or .flac file. N damaged copies are written one
+/// after another to ROOT/damaged/ and given to `image_info` and `compress_image`, or to
+/// `audio_info` and `prepare_voice`. A call may answer or fail as a tool error; what must not
+/// happen is the server going away, and the file that did it is then kept.
+priv fn tools_damaged(root: str, count_text: str, seeds: [str], command: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let count = count_of(count_text, "N")?
+    if seeds.is_empty() { fail Failed { why: "name at least one good file to damage" } }
+    let good: Vec<(str, Vec<u8>)> = []
+    for seed in seeds {
+        let bytes = std.sys.Fs.read(seed)?
+        if bytes.len() < 2 { fail Failed { why: "$seed is too short to damage" } }
+        bytes.truncate(200000)
+        let ext = std.path.extension(seed) catch { std.NotFound { .. } => fail Failed { why: "$seed has no extension to say what kind of file it is" } }
+        good.push((ext, bytes))
+    }
+    std.sys.Fs.make_dir_all(std.path.join(root, "damaged"))?
+    let server = Server.start(command, true)?
+    let outcome = try damage_with(mut server, root, count, good)
+    let ended = server.stop()
+    let seen = outcome?
+    if seen.killed_by is .Some(by) {
+        say("THE SERVER WENT AWAY on ${by.0}: exit status ${status_text(ended.status)}, stderr ${quoted(ended.stderr)}; the file is kept as ${by.1}")?
+        return 1
+    }
+    say("$count damaged files, ${seen.calls} calls: ${seen.answered} answered, ${seen.refused} failed as tool errors; the server's exit status was ${status_text(ended.status)}")?
+    0
+}

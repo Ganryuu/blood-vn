@@ -1,0 +1,128 @@
+namespace sound
+
+/// The meter of Blood's `audio` package, read for the channels the clip has: it measures two
+/// channels, so a one-channel sound held on both sides reads 3.01 LU high there.
+priv fn library_levels(c: Clip) -> Levels {
+    let st = audio.measure_lufs(c.audio.samples, c.rate())
+    let both = if c.channels == 1u8 { 10.0 * std.f64.log10(2.0) } else { 0.0 }
+    Levels {
+        lufs: st.integrated_lufs.to_f64() - both
+        true_peak_db: st.true_peak_dbtp.to_f64()
+        sample_peak_db: 0.0
+        range_lu: st.lra_lu.to_f64()
+        momentary_max: st.max_momentary_lufs.to_f64() - both
+    }
+}
+
+/// Bursts of noise with gaps between them, at a level that rises and falls: speech, roughly.
+priv fn bursts(rate: u32, seconds: f64, seed: u64) -> Vec<f32> {
+    let n = (seconds * rate.to_f64()).to_u64()
+    let x = noise(n, 0.5, seed)
+    for i in 0..n {
+        let t = i.to_f64() / rate.to_f64()
+        let syllable = std.f64.max(0.0, std.f64.sin(std.f64.TAU * 3.1 * t))
+        let phrase = if std.f64.rem_euclid(t, 2.5) < 1.8 { 1.0 } else { 0.0 }
+        let swell = 0.4 + 0.6 * std.f64.sin(std.f64.TAU * 0.11 * t).abs()
+        x[i] = (x[i].to_f64() * syllable * phrase * swell).to_f32()
+    }
+    x
+}
+
+priv fn close(a: f64, b: f64, by: f64) -> bool {
+    (a - b).abs() <= by
+}
+
+test "the meter agrees with Blood's audio package on music, speech and other rates" {
+    let chord = stereo(48000, joined(tone(48000, 4.0, 220.0, 0.3), tone(48000, 3.0, 330.0, 0.05)), joined(tone(48000, 4.0, 277.2, 0.25), noise(144000, 0.2, 5)))
+    let speech = Clip.from_mono(22050, bursts(22050, 9.0, 3))
+    let cd = stereo(44100, bursts(44100, 5.0, 8), tone(44100, 5.0, 3000.0, 0.6))
+    let short = Clip.from_mono(48000, tone(48000, 0.25, 500.0, 0.2))
+    for c in [chord, speech, cd, short] {
+        let mine = measure(c)
+        let theirs = library_levels(c)
+        assert close(mine.lufs, theirs.lufs, 0.005)
+        assert close(mine.momentary_max, theirs.momentary_max, 0.005)
+        assert close(mine.true_peak_db, theirs.true_peak_db, 0.005)
+        assert close(mine.range_lu, theirs.range_lu, 0.02)
+    }
+}
+
+test "a 1 kHz tone at -23 dBFS on both channels reads -23 LUFS, and -26 on one" {
+    // EBU Tech 3341, test signal 1.
+    let x = tone(48000, 5.0, 1000.0, std.f64.pow(10.0, -23.0 / 20.0))
+    let two = measure(stereo(48000, x, x))
+    assert close(two.lufs, -23.0, 0.05)
+    assert close(two.sample_peak_db, -23.0, 0.01)
+    assert close(two.range_lu, 0.0, 0.01)
+    let one = measure(Clip.from_mono(48000, x))
+    assert close(one.lufs, -26.01, 0.05)
+}
+
+test "true peak sees between the samples" {
+    // A tone at a quarter of the rate, sampled 45 degrees from its crests: every sample is
+    // 0.707 of the real peak.
+    let n: u64 = 4800
+    let x: Vec<f32> = Vec.with_capacity(n)
+    // It swells in over the first 200 samples: a tone that starts at full level has a real
+    // peak above itself at the step.
+    for i in 0..n {
+        let swell = std.f64.min(1.0, i.to_f64() / 200.0)
+        x.push((swell * std.f64.sin(std.f64.TAU * (i.to_f64() / 4.0 + 0.125))).to_f32())
+    }
+    let m = measure(Clip.from_mono(48000, x))
+    assert close(m.sample_peak_db, -3.01, 0.01)
+    assert close(m.true_peak_db, 0.0, 0.05)
+    assert m.true_peak_db >= m.sample_peak_db
+}
+
+test "silence has no loudness and no peaks" {
+    let m = measure(Clip.from_mono(48000, hush(48000)))
+    assert m.is_silent() && m.lufs == FLOOR_DB && m.true_peak_db == FLOOR_DB && m.sample_peak_db == FLOOR_DB
+    assert loudness(Clip.from_mono(48000, hush(48000))).gain_for(-16.0).is_none()
+    let empty = measure(Clip.from_mono(48000, hush(0)))
+    assert empty.is_silent()
+}
+
+priv fn scaled(c: Clip, gain_db: f64) -> Clip {
+    let g = db_to_gain(gain_db).to_f32()
+    let samples: Vec<f32> = [x * g for x in c.audio.samples]
+    Clip { audio: audio.Buffer { sample_rate: c.rate(), samples }, channels: c.channels, depth: c.depth }
+}
+
+test "the levels after a gain are known before the samples are touched" {
+    // A loud passage, then one that sits just under the -70 LUFS gate and crosses it when
+    // turned up: loudness does not then move by exactly the gain.
+    let loud = bursts(16000, 6.0, 21)
+    let faint = noise(16000 * 6, 0.0004, 4)
+    let c = Clip.from_mono(16000, joined(loud, faint))
+    let l = loudness(c)
+    assert l.lufs_at(0.0) == l.levels().lufs
+    for target in [-16.0f64, -20.0, -33.5] {
+        let .Some(gain) = l.gain_for(target) else { fail std.NotFound {} }
+        let predicted = l.at(gain)
+        let got = measure(scaled(c, gain))
+        assert close(predicted.lufs, target, 0.001)
+        assert close(got.lufs, target, 0.005)
+        assert close(got.lufs, predicted.lufs, 0.005)
+        assert close(got.true_peak_db, predicted.true_peak_db, 0.005)
+        assert close(got.sample_peak_db, predicted.sample_peak_db, 0.005)
+        assert close(got.range_lu, predicted.range_lu, 0.02)
+    }
+}
+
+test "pieces measured on separate threads join into the same reading, to the last bit" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        // Four pieces of five seconds and a bit.
+        let c = stereo(8000, bursts(8000, 20.3, 9), joined(tone(8000, 10.0, 440.0, 0.7), noise(82400, 0.3, 2)))
+        let one = loudness(c)
+        let many = loudness_par(c)
+        assert many.hops == one.hops && many.rest_frames == one.rest_frames && many.rest_sum == one.rest_sum
+        assert many.true_peak == one.true_peak && many.sample_peak == one.sample_peak
+        assert one.hops.len() == 203 && one.rest_frames == 0
+        // Cut into pieces or measured in one go by `audio`, the reading is the same.
+        let theirs = library_levels(c)
+        assert close(one.levels().lufs, theirs.lufs, 0.005) && close(one.levels().true_peak_db, theirs.true_peak_db, 0.005)
+        let brief = Clip.from_mono(8000, tone(8000, 1.0, 440.0, 0.5))
+        assert loudness_par(brief).levels().lufs == loudness(brief).levels().lufs
+    }
+}

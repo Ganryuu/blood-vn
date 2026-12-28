@@ -1,0 +1,105 @@
+namespace crawl
+
+priv const AGENT: str = "blood-vn-crawl"
+
+priv fn check_allows(robots: str, target: str) -> bool {
+    Robots.parse(robots, AGENT).allows(target)
+}
+
+test "the product token is the user agent up to its version" {
+    assert product_token("blood-vn-crawl/0.1") == "blood-vn-crawl"
+    assert product_token("blood-vn-crawl/0.1 (+https://example.com/bot)") == "blood-vn-crawl"
+    assert product_token("plain") == "plain"
+    assert product_token("") == ""
+}
+
+test "a file with no rules, or none at all, allows everything" {
+    assert check_allows("", "/anything")
+    assert check_allows("# only a comment\n", "/anything")
+    assert check_allows("User-agent: *\nDisallow:\n", "/anything")
+    assert Robots.allow_all().allows("/x")
+    assert !Robots.deny_all().allows("/x") && Robots.deny_all().allows("/robots.txt")
+    assert Robots.deny_all().denies_all() && !Robots.allow_all().denies_all()
+}
+
+test "disallow is a prefix, and the longest matching rule decides" {
+    let r = "User-agent: *\nDisallow: /private/\nAllow: /private/open/\nDisallow: /private/open/secret\n"
+    assert check_allows(r, "/")
+    assert check_allows(r, "/public/page")
+    assert !check_allows(r, "/private/")
+    assert !check_allows(r, "/private/x.html")
+    assert check_allows(r, "/private/open/a")
+    assert !check_allows(r, "/private/open/secret/b")
+    assert check_allows(r, "/privateer")
+}
+
+test "allow wins when two rules of the same length match" {
+    assert check_allows("User-agent: *\nDisallow: /page\nAllow: /page\n", "/page")
+    assert check_allows("User-agent: *\nAllow: /page\nDisallow: /page\n", "/page")
+}
+
+test "a star matches any run and a dollar ties the rule to the end" {
+    let r = "User-agent: *\nDisallow: /*.pdf$\nDisallow: /search*sort=\nDisallow: /tmp*\nAllow: /tmp/keep$\n"
+    assert !check_allows(r, "/files/a.pdf")
+    assert check_allows(r, "/files/a.pdf?download")
+    assert check_allows(r, "/files/a.pdfx")
+    assert !check_allows(r, "/search?q=1&sort=up")
+    assert check_allows(r, "/search?q=1")
+    assert !check_allows(r, "/tmp/x")
+    assert check_allows(r, "/tmp/keep")
+    assert !check_allows(r, "/tmp/keep/more")
+    assert !check_allows("User-agent: *\nDisallow: /a*b*c$\n", "/a-b-b-c")
+    assert check_allows("User-agent: *\nDisallow: /a*b*c$\n", "/a-b-b-cd")
+    assert !check_allows("User-agent: *\nDisallow: *\n", "/anything")
+}
+
+test "the group that names this crawler is used instead of the star group" {
+    let r = "User-agent: *\nDisallow: /\n\nUser-agent: Blood-VN-Crawl\nDisallow: /only-this/\n"
+    assert check_allows(r, "/page")
+    assert !check_allows(r, "/only-this/x")
+    assert !Robots.parse(r, "someone-else").allows("/page")
+}
+
+test "several agents may share a group, and groups for one agent add up" {
+    let r = "User-agent: otherbot\nUser-agent: blood-vn-crawl\nDisallow: /a/\n\nUser-agent: thirdbot\nDisallow: /c/\n\nUser-agent: blood-vn-crawl\nDisallow: /b/\n"
+    assert !check_allows(r, "/a/x") && !check_allows(r, "/b/x") && check_allows(r, "/c/x")
+    assert !Robots.parse(r, "otherbot").allows("/a/x") && Robots.parse(r, "otherbot").allows("/b/x")
+}
+
+test "comments, odd spacing, case, CRLF and a byte order mark are read through" {
+    let r: Vec<u8> = b"\xEF\xBB\xBFUSER-AGENT : *   # everyone\r\n  disallow:/x/   # not this\r\nSitemap: https://a.example/sitemap.xml\r\nnonsense line\r\nAllow : /x/ok\r\n"
+    let robots = Robots.parse(r, AGENT)
+    assert !robots.allows("/x/1") && robots.allows("/x/ok") && robots.allows("/y")
+    assert robots.sitemaps.len() == 1 && robots.sitemaps[0] == "https://a.example/sitemap.xml"
+}
+
+test "rules and paths are compared with their escapes tidied" {
+    let r = "User-agent: *\nDisallow: /a%7eb/\nDisallow: /caf%c3%a9\nDisallow: /日本/\n"
+    assert !check_allows(r, "/a~b/x")
+    assert !check_allows(r, "/caf%C3%A9")
+    assert !check_allows(r, "/%E6%97%A5%E6%9C%AC/page")
+}
+
+test "a crawl delay is read in seconds, with fractions, and capped" {
+    assert Robots.parse("User-agent: *\nCrawl-delay: 2\n", AGENT).delay_ms == 2000
+    assert Robots.parse("User-agent: *\nCrawl-delay: 0.25\n", AGENT).delay_ms == 250
+    assert Robots.parse("User-agent: *\nCrawl-delay: 1.5 seconds\n", AGENT).delay_ms == 1500
+    assert Robots.parse("User-agent: *\nCrawl-delay: 86400\n", AGENT).delay_ms == MAX_CRAWL_DELAY_MS
+    assert Robots.parse("User-agent: *\nCrawl-delay: soon\n", AGENT).delay_ms == 0
+    assert Robots.parse("User-agent: other\nCrawl-delay: 9\n\nUser-agent: *\nDisallow: /x\n", AGENT).delay_ms == 0
+    assert Robots.parse("User-agent: *\nCrawl-delay: 9\n\nUser-agent: blood-vn-crawl\nCrawl-delay: 1\n", AGENT).delay_ms == 1000
+}
+
+test "the answer to the robots request decides when there is no file to read" {
+    assert !Robots.from_response(200, "User-agent: *\nDisallow: /x\n", AGENT).allows("/x")
+    assert Robots.from_response(404, "<html>not found</html>", AGENT).allows("/x")
+    assert Robots.from_response(403, "", AGENT).allows("/x")
+    assert Robots.from_response(301, "", AGENT).allows("/x")
+    assert !Robots.from_response(503, "", AGENT).allows("/x")
+    assert !Robots.from_response(0, "", AGENT).allows("/x")
+}
+
+test "a rule-less group for this crawler overrides a star group that forbids" {
+    let r = "User-agent: *\nDisallow: /\n\nUser-agent: blood-vn-crawl\nAllow: /\n"
+    assert check_allows(r, "/anything")
+}

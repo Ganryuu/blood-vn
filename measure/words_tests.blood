@@ -1,0 +1,49 @@
+namespace measure
+
+test "bank files are told by their number" {
+    assert bank_number("term_bank_12.json") == Option.Some(12)
+    assert bank_number("term_bank_.json").is_none()
+    assert bank_number("tag_bank_1.json").is_none()
+    assert bank_number("term_bank_3.json.bak").is_none()
+}
+
+test "the sample is the one the first measurements were made on" {
+    // 1,500 rows, and what the first harness made of them with the same rule and seed.
+    let rows: [(str, str); 5] = [("食べる", "たべる"), ("猫", "ねこ"), ("あ", ""), ("猫", "ねこ"), ("ねこ", "ねこ")]
+    let sampler = Sampler {}
+    for k in 0..300u64 {
+        for row in rows {
+            let n = k % 40
+            sampler.add("${row.0}$n", if row.1.is_empty() { "" } else { "${row.1}$n" })
+        }
+    }
+    let sample = sampler.finish()
+    assert sample.terms.len() == 52
+    assert sample.found == 47
+    assert sample.entries == 707
+    let first: Vec<str> = ["たべる26", "あ14", "あ1", "猫23", "食べる25", "ねこ23"]
+    assert sample.terms[0..6].to_vec() == first
+    let absent: Vec<str> = ["食べる0〓", "猫23〓", "猫7〓", "ねこ30〓", "食べる25〓"]
+    assert sample.absent == absent
+}
+
+test "a report line shows the picked numbers as the program wrote them" {
+    let report = "{\"found\":3,\"open_ns\":83999,\"seconds\":0.918494143,\"warm\":{\"mean_ns\":1232,\"calls\":922},\"first\":{\"total_ns\":72999999}}"
+    let line = picked(report, [
+        top("found"),
+        Pick { name: "open_us", key: "open_ns", per: 1000 },
+        top("seconds"),
+        warm("scans", "calls"),
+        Pick { name: "total_ms", inside: "first", key: "total_ns", per: 1000000 },
+    ])?
+    assert line == "{\"found\":3,\"open_us\":83,\"seconds\":0.918494143,\"scans\":922,\"total_ms\":72}"
+    assert (try picked(report, [top("entries")])).is_err()
+}
+
+test "a story's lines are the text of every object, outer before inner" {
+    // What `jq -r '.. | objects | .text? // empty'` prints for the same story.
+    let story = "{\"title\":\"t\",\"text\":\"outer\",\"scenes\":[{\"id\":1,\"lines\":[{\"who\":\"a\",\"text\":\"first\\nsecond\"},{\"text\":null},{\"text\":\"third\",\"choices\":[{\"text\":\"pick me\",\"next\":{\"text\":\"deep\"}}]}]},{\"text\":\"\"},{\"note\":{\"text\":\"last\"}}],\"text2\":\"no\"}"
+    let out = std.bytes.Bytes.new()
+    push_texts(std.json.Cursor.new(story), mut out)?
+    assert out.to_str()? == "outer\nfirst\nsecond\nthird\npick me\ndeep\n\nlast\n"
+}

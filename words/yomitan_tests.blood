@@ -1,0 +1,242 @@
+namespace words
+
+/// Packs an entry the way `Row.pack` packs a row: everything but the term.
+priv fn pack_entry(mut out: std.bytes.Bytes, e: Entry) {
+    put_text(mut out, e.reading)
+    put_text(mut out, e.tags)
+    put_text(mut out, e.rules)
+    put_signed(mut out, e.score)
+    put_signed(mut out, e.sequence)
+    put_text(mut out, e.term_tags)
+    put_varint(mut out, e.glossary.len())
+    for g in e.glossary { put_text(mut out, g) }
+}
+
+/// A row as the entry a lookup would return for it.
+priv fn entry_of(r: Row) -> Entry fails { Corrupt } {
+    let packed = std.bytes.Bytes.new()
+    r.pack(mut packed)
+    let term = r.term.to_str() catch { std.Malformed { .. } => fail Corrupt { at: 0 } }
+    let at: u64 = 0
+    let .Some(e) = unpack_entry(packed.view_of(), mut at, term, "", Want {})? else { fail Corrupt { at: 0 } }
+    e
+}
+
+/// The rows of a term bank, as entries.
+priv fn rows(json: str) -> Vec<Entry> fails { std.json.Bad, Corrupt } {
+    let bank = Bank.open(json)?
+    let row = Row {}
+    let out: Vec<Entry> = []
+    while bank.next(mut row)? { out.push(entry_of(row)?) }
+    out
+}
+
+/// The glossary of a one-row bank whose only definition is `definition`, a JSON value.
+priv fn flat(definition: str) -> Vec<str> fails { std.json.Bad, Corrupt } {
+    let got = rows("[[\"語\", \"ご\", \"n\", \"\", 1, [$definition], 7, \"\"]]")?
+    assert got.len() == 1
+    got[0].glossary.clone()
+}
+
+test "a plain row" {
+    let got = rows(r#"[["食べる", "たべる", "v1 vt", "v1", 710, ["to eat", "to live on"], 1358280, "P ichi1"]]"#)?
+    assert got.len() == 1
+    assert got[0] == Entry {
+        term: "食べる", reading: "たべる", tags: "v1 vt", rules: "v1", score: 710,
+        glossary: ["to eat", "to live on"], sequence: 1358280, term_tags: "P ichi1",
+    }
+    assert got[0].gist() == "to eat"
+}
+
+test "a reading that only repeats the term is left out" {
+    let got = rows(r#"[["たべる", "たべる", "", "v1", 1, ["to eat"], 1, ""], ["猫", "", "n", "", 2, ["cat"], 2, ""]]"#)?
+    assert got.len() == 2
+    assert got[0].reading == "" && got[0].term == "たべる"
+    assert got[1].reading == "" && got[1].term == "猫"
+}
+
+test "escapes, null tags, fractional and negative scores" {
+    let got = rows(r#"[["\u732b", "\u306d\u3053", null, "", -12.0, ["a \"cat\"\nfeline"], -3, ""], ["x", "", "", "", 1.9, [], 0, ""]]"#)?
+    assert got.len() == 2
+    assert got[0].term == "猫" && got[0].reading == "ねこ"
+    assert got[0].tags == "" && got[0].score == -12 && got[0].sequence == -3
+    assert got[0].glossary == ["a \"cat\"\nfeline"]
+    assert got[0].gist() == "a \"cat\""
+    assert got[1].score == 1 && got[1].glossary.len() == 0 && got[1].gist() == ""
+}
+
+test "rows cut short or with odd items are read as far as they go" {
+    let got = rows(r#"[["短い", "みじかい"], 5, ["長い", "ながい", "adj-i", "adj-i", 3, "not a list", 9, "P", "extra", [1, 2]], []]"#)?
+    assert got.len() == 4
+    assert got[0].term == "短い" && got[0].reading == "みじかい" && got[0].glossary.len() == 0
+    assert got[1].term == ""
+    assert got[2].term == "長い" && got[2].rules == "adj-i" && got[2].sequence == 9 && got[2].term_tags == "P"
+    assert got[2].glossary.len() == 0
+    assert got[3].term == ""
+}
+
+priv fn unreadable(json: str) -> bool {
+    try {
+        let _ = rows(json)?
+        false
+    } catch {
+        std.json.Bad { .. } => true
+        Corrupt { .. } => true
+    }
+}
+
+test "a bank that is not an array of rows fails" {
+    assert unreadable("{\"a\": 1}")
+    assert unreadable("[[\"a\", \"b\"")
+    assert !unreadable("[[\"a\", \"b\"]]")
+    assert rows("[]")?.len() == 0
+}
+
+test "text and image definitions" {
+    assert flat(r#"{"type": "text", "text": "plain words"}"#)? == ["plain words"]
+    assert flat(r#"{"type": "image", "path": "img/cat.png", "width": 10, "alt": "a cat asleep"}"#)? == ["a cat asleep"]
+    assert flat(r#"{"type": "image", "path": "img/cat.png", "title": "hover", "description": "a long description"}"#)? == ["a long description"]
+    // An image with nothing to say leaves no definition behind.
+    assert flat(r#"{"type": "image", "path": "img/cat.png"}"#)?.len() == 0
+}
+
+test "a pointer to the uninflected term is kept as text" {
+    assert flat(r#"["食べる", ["past", "negative"]]"#)? == ["→ 食べる (past, negative)"]
+    assert flat(r#"["食べる", []]"#)? == ["→ 食べる"]
+}
+
+test "structured content: strings and arrays join, glosses become one line" {
+    assert flat(r#"{"type": "structured-content", "content": "just text"}"#)? == ["just text"]
+    assert flat(r#"{"type": "structured-content", "content": ["one ", "two ", {"tag": "span", "content": "three"}]}"#)? == ["one two three"]
+    // The shape JMdict for Yomitan uses: a list of glosses, with the tag after the content.
+    let jmdict = r#"{"content": [{"content": [{"content": "high", "tag": "li"}, {"content": "tall", "tag": "li"}], "data": {"content": "glossary"}, "lang": "en", "style": {"listStyleType": "circle"}, "tag": "ul"}, {"content": {"content": ["antonym: ", {"content": "低い", "href": "?query=低い&wildcards=off", "lang": "ja", "tag": "a"}, {"content": " 1. low", "data": {"content": "refGlosses"}, "style": {"fontSize": "65%"}, "tag": "span"}], "tag": "li"}, "data": {"content": "antonyms"}, "lang": "en", "tag": "ul"}], "type": "structured-content"}"#
+    assert flat(jmdict)? == ["high; tall\nantonym: 低い 1. low"]
+    // A list with a single item, written without the array.
+    assert flat(r#"{"type": "structured-content", "content": {"tag": "ul", "content": {"tag": "li", "content": "only"}}}"#)? == ["only"]
+}
+
+test "structured content: breaks, blocks, tables, readings and images" {
+    assert flat(r#"{"type": "structured-content", "content": ["first", {"tag": "br"}, "second"]}"#)? == ["first\nsecond"]
+    assert flat(r#"{"type": "structured-content", "content": [{"tag": "div", "content": "a"}, {"tag": "div", "content": ["b", {"tag": "span", "content": "c"}]}, "d"]}"#)? == ["a\nbc\nd"]
+    let table = r#"{"type": "structured-content", "content": {"tag": "table", "content": [{"tag": "tr", "content": [{"tag": "th", "content": ""}, {"tag": "th", "content": "食べる"}]}, {"tag": "tr", "content": [{"tag": "th", "content": "たべる"}, {"tag": "td", "content": "◇"}]}]}}"#
+    assert flat(table)? == ["| 食べる\nたべる | ◇"]
+    // The reading over a word is dropped, so the word is not said twice.
+    let ruby = r#"{"type": "structured-content", "content": [{"tag": "ruby", "content": ["漢字", {"tag": "rp", "content": "("}, {"tag": "rt", "content": "かんじ"}, {"tag": "rp", "content": ")"}]}, "を書く"]}"#
+    assert flat(ruby)? == ["漢字を書く"]
+    let image = r#"{"type": "structured-content", "content": ["see ", {"tag": "img", "path": "a.png", "title": "t", "alt": "the diagram"}, {"tag": "img", "path": "b.png"}]}"#
+    assert flat(image)? == ["see the diagram"]
+    // A list whose items run over lines keeps one item to a line.
+    let nested = r#"{"type": "structured-content", "content": {"tag": "ol", "content": [{"tag": "li", "content": ["sense one", {"tag": "div", "content": "example"}]}, {"tag": "li", "content": "sense two"}]}}"#
+    assert flat(nested)? == ["sense one\nexample\nsense two"]
+    // Unknown tags and stray values are text or nothing.
+    assert flat(r#"{"type": "structured-content", "content": [{"tag": "marquee", "content": "odd"}, 5, null, true, {"content": " tagless"}]}"#)? == ["odd tagless"]
+    // Nothing but markup leaves no definition.
+    assert flat(r#"{"type": "structured-content", "content": [{"tag": "br"}, {"tag": "div", "content": "  "}]}"#)?.len() == 0
+}
+
+test "several definitions keep their order" {
+    let got = rows(r#"[["語", "ご", "n", "", 1, ["one", {"type": "text", "text": "two"}, {"type": "structured-content", "content": {"tag": "div", "content": "three"}}], 7, ""]]"#)?
+    assert got[0].glossary == ["one", "two", "three"]
+}
+
+test "entries survive packing, and unwanted ones are stepped over" {
+    let a = Entry { term: "書く", reading: "かく", tags: "v5k vt", rules: "v5", score: -200, glossary: ["to write", "to draw\nto paint"], sequence: 1343950, term_tags: "P" }
+    let b = Entry { term: "書く", reading: "", tags: "", rules: "", score: 0, glossary: [], sequence: 0, term_tags: "" }
+    let c = Entry { term: "書く", reading: "えがく", tags: "v5k", rules: "v5 v1", score: 9_000_000_000, glossary: ["x"], sequence: -1, term_tags: "" }
+    let packed = std.bytes.Bytes.new()
+    pack_entry(mut packed, a)
+    pack_entry(mut packed, b)
+    pack_entry(mut packed, c)
+
+    let at: u64 = 0
+    let all: Vec<Entry> = []
+    while at < packed.len() {
+        if unpack_entry(packed.view_of(), mut at, "書く", "", Want {})? is .Some(e) { all.push(e) }
+    }
+    assert all == [a, b, c]
+
+    let at2: u64 = 0
+    let some: Vec<Entry> = []
+    while at2 < packed.len() {
+        if unpack_entry(packed.view_of(), mut at2, "書く", "D", Want { reading: "えがく", class: V1 })? is .Some(e) { some.push(e) }
+    }
+    assert some.len() == 1 && some[0].reading == "えがく" && some[0].dict == "D"
+
+    let at3: u64 = 0
+    let godan: u64 = 0
+    while at3 < packed.len() {
+        if unpack_entry(packed.view_of(), mut at3, "書く", "", Want { class: V5 })? is .Some(_) { godan += 1 }
+    }
+    assert godan == 2
+}
+
+test "packed bytes that are cut short fail instead of reading past the end" {
+    let packed = std.bytes.Bytes.new()
+    pack_entry(mut packed, Entry { term: "語", reading: "ご", glossary: ["word", "language"] })
+    for cut in 0..packed.len() {
+        let at: u64 = 0
+        assert (try unpack_entry(packed.view_range(0, cut), mut at, "語", "", Want {})).is_err()
+    }
+}
+
+test "a group of entries is skimmed without unpacking" {
+    let a = Entry { term: "書く", reading: "かく", tags: "v5k vt", rules: "v5", score: -200, glossary: ["to write"], sequence: 1, term_tags: "P" }
+    let b = Entry { term: "書く", reading: "", rules: "adj-i v1", score: 7, glossary: [] }
+    let group = std.bytes.Bytes.new()
+    let one = std.bytes.Bytes.new()
+    pack_entry(mut one, a)
+    put_member(mut group, one.view_of())
+    one.clear()
+    pack_entry(mut one, b)
+    put_member(mut group, one.view_of())
+
+    let src = group.view_of()
+    let at: u64 = 0
+    let first = skim_member(src, mut at)?
+    let second = skim_member(src, mut at)?
+    assert at == src.len()
+    assert first.class == V5 && first.score == -200
+    assert std.bytes.cmp(src[first.reading_from..first.reading_to], "かく") is .Equal
+    assert second.class == ADJ_I | V1 && second.score == 7 && second.reading_from == second.reading_to
+    assert second.from == first.to + 1 && second.to == src.len()
+    let from = first.from
+    assert unpack_entry(src, mut from, "書く", "", Want {})? == .Some(a)
+    // A group cut short fails instead of reading past the end.
+    for cut in 0..src.len() {
+        let pos: u64 = 0
+        let whole = try {
+            let _ = skim_member(src[0..cut], mut pos)?
+            let _ = skim_member(src[0..cut], mut pos)?
+            true
+        } catch { Corrupt { .. } => false }
+        assert !whole
+    }
+}
+
+test "numbers survive packing" {
+    let out = std.bytes.Bytes.new()
+    let numbers: [i64; 9] = [0, 1, -1, 63, -64, 64, 1_999_800, -9_223_372_036_854_775_808, 9_223_372_036_854_775_807]
+    for n in numbers { put_signed(mut out, n) }
+    put_varint(mut out, 18_446_744_073_709_551_615)
+    let at: u64 = 0
+    for n in numbers { assert get_signed(out.view_of(), mut at)? == n }
+    assert get_varint(out.view_of(), mut at)? == 18_446_744_073_709_551_615
+    assert at == out.len()
+}
+
+test "index.json, with either name for the format" {
+    let a: Index = std.json.decode(r#"{"title": "JMdict [2026-12-27]", "format": 3, "revision": "JMdict.2026-12-27", "sequenced": true, "author": "yomitan-import", "attribution": "EDRDG", "isUpdatable": true, "sourceLanguage": "ja", "targetLanguage": "en"}"#)?
+    assert a.title == "JMdict [2026-12-27]" && data_format(a) == 3 && a.sequenced
+    assert a.source_language == "ja" && a.target_language == "en" && a.attribution == "EDRDG"
+    let b: Index = std.json.decode(r#"{"title": "Old", "revision": "1", "version": 2}"#)?
+    assert data_format(b) == 2 && b.author == ""
+}
+
+test "tag banks and row counts" {
+    let tags: Vec<Tag> = []
+    read_tags(r#"[["v5k", "partOfSpeech", -3, "Godan verb with 'ku' ending", 0], ["news1k", "frequent", -2, "appears frequently", 2.0], ["bare"], 4]"#, mut tags)?
+    assert tags.len() == 3
+    assert tags[0] == Tag { name: "v5k", category: "partOfSpeech", order: -3, notes: "Godan verb with 'ku' ending", score: 0 }
+    assert tags[1].score == 2 && tags[2].name == "bare"
+    assert count_rows(r#"[["打", "freq", 1], ["猫", "pitch", {"reading": "ねこ", "pitches": [{"position": 1}]}]]"#)? == 2
+}

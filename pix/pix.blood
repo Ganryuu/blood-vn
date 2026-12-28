@@ -1,0 +1,699 @@
+/// `pix` makes pictures small enough to ship in a story folder.
+///
+/// A story's backgrounds and sprites arrive large: straight from a generator or the internet.
+/// `compress` decodes one with Blood's `image` package, shrinks it to fit a maximum size, and
+/// writes it again in the format asked for, or, with `Target.Auto`, in whichever format comes
+/// out smallest while staying above a quality floor. The bytes it hands back have always
+/// been decoded again with `image.decode`, the same call the app loads pictures with, and
+/// measured against the picture they were made from: a `Report` never describes an output
+/// nobody has read back.
+///
+/// Nothing in this file touches the host. Files and folders are in `files.blood`.
+namespace pix
+
+/// The format to write.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    /// The smallest output that holds the quality floor: see `Options.floor`.
+    Auto,
+    /// Baseline JPEG. No transparency: a picture that has some is laid on `Options.background`.
+    Jpeg,
+    /// PNG with nothing lost.
+    Png,
+    /// PNG with a palette of at most `Options.colors` colours; loses colour when the picture
+    /// has more than that.
+    Png8,
+    /// Lossless WebP.
+    Webp,
+    /// GIF: at most 256 colours, and transparency is all or nothing.
+    Gif,
+    /// QOI, lossless.
+    Qoi,
+    /// 32-bit BMP, lossless.
+    Bmp,
+    /// Binary PPM. No transparency.
+    Ppm,
+}
+
+/// The target a command-line name stands for.
+pub fn Target.parse(name: str) -> Option<Target> {
+    if name == "auto" { return .Some(.Auto) }
+    if name == "jpeg" || name == "jpg" { return .Some(.Jpeg) }
+    if name == "png" { return .Some(.Png) }
+    if name == "png8" { return .Some(.Png8) }
+    if name == "webp" { return .Some(.Webp) }
+    if name == "gif" { return .Some(.Gif) }
+    if name == "qoi" { return .Some(.Qoi) }
+    if name == "bmp" { return .Some(.Bmp) }
+    if name == "ppm" { return .Some(.Ppm) }
+    .None
+}
+
+/// How a JPEG stores colour.
+@derive(Copy, Eq, Show)
+pub enum Chroma {
+    /// 4:2:0, unless that costs more PSNR against 4:4:4 at the same quality than
+    /// `Floor.max_chroma_loss_db` allows; then 4:4:4.
+    Auto,
+    /// 4:4:4: colour at full resolution.
+    Full,
+    /// 4:2:0: colour at half resolution each way. Smaller; soft on thin coloured lines.
+    Half,
+}
+
+/// How much work to spend on a smaller file.
+@derive(Copy, Eq, Show)
+pub enum Effort {
+    /// The `image` package's own encoders only: no palettes.
+    Fast,
+    /// Also palette PNGs, exact and reduced, and this package's PNG writer for greyscale.
+    Balanced,
+    /// Also this package's PNG writer on every picture, and deflate at its highest level.
+    /// Several times slower for a percent or two.
+    Small,
+}
+
+/// The filter a picture is shrunk with.
+@derive(Copy, Eq, Show)
+pub enum Filter {
+    /// Lanczos-3 on premultiplied colour, rounded once after both passes (`image.resize`).
+    /// The default: the most exact of these and, measured here, the quickest.
+    Lanczos3,
+    /// The rest are `image.resample`, which rounds between passes the way Pillow does.
+    Lanczos,
+    /// Magic Kernel Sharp 2021 and 2013: a little crisper than Lanczos, slower.
+    Mks2021,
+    Mks2013,
+    Bicubic,
+    Hamming,
+    Bilinear,
+    /// The mean of the pixels each output pixel covers.
+    Box,
+    /// The nearest pixel, for pixel art that must stay hard-edged.
+    Nearest,
+}
+
+/// The filter a command-line name stands for.
+pub fn Filter.parse(name: str) -> Option<Filter> {
+    if name == "lanczos3" { return .Some(.Lanczos3) }
+    if name == "lanczos" { return .Some(.Lanczos) }
+    if name == "mks2021" { return .Some(.Mks2021) }
+    if name == "mks2013" { return .Some(.Mks2013) }
+    if name == "bicubic" { return .Some(.Bicubic) }
+    if name == "hamming" { return .Some(.Hamming) }
+    if name == "bilinear" { return .Some(.Bilinear) }
+    if name == "box" { return .Some(.Box) }
+    if name == "nearest" { return .Some(.Nearest) }
+    .None
+}
+
+/// `source` at `w` x `h`, through `filter`.
+pub fn resize(source: view image.Image, w: u32, h: u32, filter: Filter) -> image.Image fails { image.Error } {
+    match filter {
+        .Lanczos3 => image.resize(source, w, h)?,
+        .Lanczos => image.resample(source, w, h, .Lanczos)?,
+        .Mks2021 => image.resample(source, w, h, .Mks2021)?,
+        .Mks2013 => image.resample(source, w, h, .Mks2013)?,
+        .Bicubic => image.resample(source, w, h, .Bicubic)?,
+        .Hamming => image.resample(source, w, h, .Hamming)?,
+        .Bilinear => image.resample(source, w, h, .Bilinear)?,
+        .Box => image.resample(source, w, h, .Box)?,
+        .Nearest => image.resample(source, w, h, .Nearest)?,
+    }
+}
+
+/// The least a lossy result may score against the picture it was made from. Every part that
+/// is not 0 has to hold. Lossless results always pass.
+///
+/// The default asks only for multi-scale SSIM, the measure here that best follows what an eye
+/// sees: it is not fooled by film grain a codec cannot keep, which PSNR and plain SSIM punish
+/// hard, yet it drops quickly when blocks or bands appear.
+@derive(Copy, Show)
+pub struct Floor {
+    /// Lowest multi-scale SSIM accepted, 0 to 1.
+    pub min_ms_ssim: f64 = 0.99
+    /// Lowest PSNR accepted, in dB; 0 leaves PSNR out of the decision.
+    pub min_psnr_db: f64 = 0.0
+    /// Lowest single-scale SSIM accepted; 0 leaves it out.
+    pub min_ssim: f64 = 0.0
+    /// The structural measures look at brightness only, so they cannot see what halving a
+    /// JPEG's colour resolution (4:2:0) does to thin coloured lines. With `Chroma.Auto`, 4:2:0
+    /// is accepted only while its PSNR stays within this many dB of 4:4:4 at the same
+    /// quality; 0 always accepts it.
+    pub max_chroma_loss_db: f64 = 2.0
+}
+
+/// True when `q` is at or above every part of the floor.
+pub fn Floor.holds(f: Floor, q: Quality) -> bool {
+    q.ms_ssim >= f.min_ms_ssim && q.psnr_db >= f.min_psnr_db && q.ssim >= f.min_ssim
+}
+
+/// What to do with a picture.
+@derive(Show)
+pub struct Options {
+    /// The output is no wider than this; 0 for no limit. A picture is never enlarged.
+    pub max_width: u32 = 0
+    /// The output is no taller than this; 0 for no limit.
+    pub max_height: u32 = 0
+    /// The filter used to shrink.
+    pub filter: Filter = .Lanczos3
+    /// The format to write, or `Auto` to have it chosen.
+    pub target: Target = .Auto
+    /// JPEG quality, 1 to 100. 0 searches for the lowest quality that holds the floor.
+    pub quality: u32 = 0
+    /// How a JPEG stores colour.
+    pub chroma: Chroma = .Auto
+    /// Palette size for `Png8` and `Gif`, and for the palette `Auto` tries: 2 to 256.
+    pub colors: u32 = 256
+    /// Dither palette pictures: see `quantize_dithered`. Off by default, because on every
+    /// picture measured it scored lower and came out larger; it is here for the gradient
+    /// that shows bands to the eye all the same.
+    pub dither: bool = false
+    /// What a lossy result has to score to be accepted.
+    pub floor: Floor = Floor {}
+    /// How much work to spend on a smaller file.
+    pub effort: Effort = .Balanced
+    /// 0xRRGGBB laid under transparent pixels for formats that cannot keep them.
+    pub background: u32 = 0xffffff
+    /// Limits on what will be decoded.
+    pub caps: image.Caps = image.Caps {}
+}
+
+/// Why a picture could not be compressed.
+@derive(Eq, Show)
+pub enum Error {
+    /// The bytes are not a picture `image.decode` reads, or one over the size limits.
+    Decode { why: str },
+    /// The picture cannot be written the way that was asked.
+    Encode { why: str },
+    /// An option is out of range.
+    Options { why: str },
+}
+
+/// The error in words.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Decode { why } => "cannot decode: $why",
+        .Encode { why } => "cannot encode: $why",
+        .Options { why } => "bad option: $why",
+    }
+}
+
+priv fn image_error(e: image.Error) -> str {
+    match e {
+        .Malformed => "the data is damaged or not a picture",
+        .Unsupported => "this kind of picture is not supported",
+        .PixelLimit { w, h } => "${w}x${h} is over the size limit",
+    }
+}
+
+/// The lower-case name of a format: "jpeg", "png", ...
+pub fn format_name(f: image.Format) -> str {
+    match f {
+        .Png => "png",
+        .Jpeg => "jpeg",
+        .Gif => "gif",
+        .Webp => "webp",
+        .Bmp => "bmp",
+        .Qoi => "qoi",
+        .Ppm => "ppm",
+    }
+}
+
+/// The file extension a format is saved with, without the dot.
+pub fn extension(f: image.Format) -> str {
+    if f == image.Format.Jpeg { "jpg" } else { format_name(f) }
+}
+
+/// One encoding that was tried. A lossless one that was not chosen is listed at the scores
+/// of an identical picture without having been decoded again.
+@derive(std.Json, Eq, Show)
+pub struct Candidate {
+    pub format: str
+    pub settings: str
+    pub bytes: u64
+    pub lossless: bool
+    /// Measured against the resized input, as in `Report`.
+    pub psnr_db: f64
+    pub ssim: f64
+    pub ms_ssim: f64
+    pub meets_floor: bool
+}
+
+/// What happened to one picture. Sizes are in bytes, times in milliseconds.
+@derive(std.Json, Eq, Show)
+pub struct Report {
+    /// Where the picture came from and went, when it came from a file.
+    pub input: str = ""
+    pub output: str = ""
+    pub in_format: str
+    pub in_bytes: u64
+    pub in_width: u32
+    pub in_height: u32
+    pub in_alpha: bool
+    pub out_format: str
+    pub out_bytes: u64
+    pub out_width: u32
+    pub out_height: u32
+    pub out_alpha: bool
+    /// The settings used, in words: "quality 82, 4:2:0", "palette of 64 colours".
+    pub settings: str
+    /// True when the output decodes to exactly the resized picture (colour hidden under
+    /// full transparency aside).
+    pub lossless: bool
+    /// True when the input was already no larger than the result would be, and is passed
+    /// through untouched: see `compress`.
+    pub kept_input: bool = false
+    /// The output, decoded again, measured against the resized input: see `Quality`. PSNR is
+    /// 100 when nothing differs.
+    pub psnr_db: f64
+    pub ssim: f64
+    pub ms_ssim: f64
+    pub max_delta: u32
+    /// False only when a fixed format or quality was asked for and it fell short of the floor.
+    pub meets_floor: bool
+    /// Input bytes over output bytes.
+    pub ratio: f64
+    pub saved_percent: f64
+    pub decode_ms: f64
+    pub resize_ms: f64
+    pub encode_ms: f64
+    pub total_ms: f64
+    /// Input megapixels handled per second of `total_ms`.
+    pub megapixels_per_second: f64
+    /// Everything that was tried, smallest first.
+    pub candidates: Vec<Candidate> = []
+}
+
+/// A compressed picture and the account of how it was made.
+pub struct Compressed {
+    pub bytes: Vec<u8>
+    pub format: image.Format
+    pub report: Report
+}
+
+/// The size that fits `w` x `h` inside `max_w` x `max_h` without changing its shape. A limit
+/// of 0 is no limit, the result is never larger than the picture, and never under 1 pixel.
+pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let limit_w = if max_w == 0 || max_w > w { w } else { max_w }
+    let limit_h = if max_h == 0 || max_h > h { h } else { max_h }
+    if w == 0 || h == 0 || (limit_w == w && limit_h == h) { return (w, h) }
+    let w64 = w.to_u64()
+    let h64 = h.to_u64()
+    // The side that has to shrink more decides.
+    if limit_w.to_u64() * h64 <= limit_h.to_u64() * w64 {
+        let scaled = (h64 * limit_w.to_u64() + w64 / 2) / w64
+        (limit_w, std.num.clamp(scaled, 1, limit_h.to_u64()).to_u32())
+    } else {
+        let scaled = (w64 * limit_h.to_u64() + h64 / 2) / h64
+        (std.num.clamp(scaled, 1, limit_w.to_u64()).to_u32(), limit_h)
+    }
+}
+
+priv fn round_to(x: f64, places: u32) -> f64 {
+    let scale: f64 = if places == 0 { 1.0 } else if places == 1 { 10.0 } else if places == 2 { 100.0 } else if places == 3 { 1000.0 } else { 10000.0 }
+    std.f64.round(x * scale) / scale
+}
+
+priv fn millis(from_ns: u64, to_ns: u64) -> f64 {
+    round_to((to_ns - from_ns).to_f64() / 1000000.0, 3)
+}
+
+/// One finished encoding, measured.
+priv struct Encoded {
+    bytes: Vec<u8>
+    format: image.Format
+    settings: str
+    lossless: bool
+    quality: Quality
+    meets_floor: bool
+    /// Whether the bytes have been decoded again and measured. A lossless encoding starts
+    /// unchecked, taken at its word, and is checked only if it is the one chosen.
+    checked: bool
+}
+
+/// An encoding that loses nothing by construction, not yet decoded again.
+priv fn lossless_unchecked(move bytes: Vec<u8>, format: image.Format, settings: str) -> Encoded {
+    Encoded { bytes, format, settings: settings.clone(), lossless: true, quality: Quality.identical(), meets_floor: true, checked: false }
+}
+
+priv fn Encoded.candidate(e: Encoded) -> Candidate {
+    Candidate {
+        format: format_name(e.format)
+        settings: e.settings.clone()
+        bytes: e.bytes.len()
+        lossless: e.lossless
+        psnr_db: round_to(e.quality.psnr_db, 2)
+        ssim: round_to(e.quality.ssim, 4)
+        ms_ssim: round_to(e.quality.ms_ssim, 4)
+        meets_floor: e.meets_floor
+    }
+}
+
+/// Decodes `bytes` the way the app will and measures the result against `reference`.
+priv fn verify(move bytes: Vec<u8>, format: image.Format, settings: str, lossless: bool, reference: view image.Image, o: Options) -> Encoded fails { image.Error } {
+    let back = image.decode(bytes, o.caps)?
+    let quality = measure(reference, back)?
+    Encoded { bytes, format, settings: settings.clone(), lossless: lossless && quality.max_delta == 0, quality, meets_floor: quality.max_delta == 0 || o.floor.holds(quality), checked: true }
+}
+
+/// Whether `bytes` decodes to something at or above the floor. Measures only what the floor
+/// asks about, cheapest first.
+priv fn holds_floor(bytes: [u8], reference: view image.Image, o: Options) -> bool fails { image.Error } {
+    let back = image.decode(bytes, o.caps)?
+    if o.floor.min_psnr_db > 0.0 {
+        let (db, _) = psnr(reference, back)?
+        if db < o.floor.min_psnr_db { return false }
+    }
+    if o.floor.min_ssim > 0.0 && ssim(reference, back)? < o.floor.min_ssim { return false }
+    o.floor.min_ms_ssim <= 0.0 || ms_ssim(reference, back)? >= o.floor.min_ms_ssim
+}
+
+priv fn jpeg_bytes(reference: view image.Image, quality: u32, half: bool) -> Vec<u8> fails { image.Error } {
+    if half { image.jpeg_encode_420(reference, quality)? } else { image.jpeg_encode(reference, quality)? }
+}
+
+priv fn jpeg_settings(quality: u32, half: bool) -> str {
+    let layout = if half { "4:2:0" } else { "4:4:4" }
+    "quality $quality, $layout"
+}
+
+/// The range of qualities the search covers. 75 is the quality most encoders default to:
+/// under it, blocks and ringing start to show on flat-shaded art whatever a measure says, and
+/// the bytes saved are few. Over 95 the file grows fast for differences nobody sees.
+pub const SEARCH_LOW: u32 = 75
+pub const SEARCH_HIGH: u32 = 95
+
+/// The lowest quality from `low` to `SEARCH_HIGH` that holds the floor, encoded; `.None` when
+/// not even the highest does. Tries `low` first, since most clean pictures pass there.
+priv fn jpeg_search(reference: view image.Image, half: bool, low: u32, o: Options) -> Option<(u32, Vec<u8>)> fails { image.Error } {
+    let first = jpeg_bytes(reference, low, half)?
+    if holds_floor(first, reference, o)? { return .Some((low, first)) }
+    if low >= SEARCH_HIGH { return .None }
+    let top = jpeg_bytes(reference, SEARCH_HIGH, half)?
+    if !holds_floor(top, reference, o)? { return .None }
+    let best = top
+    let passes = SEARCH_HIGH
+    let fails_below = low + 1
+    // Everything under `fails_below` is known to fall short; `passes` holds.
+    while fails_below < passes {
+        let mid = (fails_below + passes) / 2
+        let trial = jpeg_bytes(reference, mid, half)?
+        if holds_floor(trial, reference, o)? {
+            passes = mid
+            best = trial
+        } else {
+            fails_below = mid + 1
+        }
+    }
+    .Some((passes, best))
+}
+
+/// With `Chroma.Auto`, adds the 4:4:4 twin of a 4:2:0 result and rules the 4:2:0 one out when
+/// halving the colour cost it more PSNR than the floor allows.
+priv fn jpeg_weigh_chroma(reference: view image.Image, quality: u32, move half: Encoded, o: Options, mut out: Vec<Encoded>) fails { image.Error } {
+    if o.chroma != Chroma.Auto || o.floor.max_chroma_loss_db <= 0.0 {
+        out.push(half)
+        return
+    }
+    let full = verify(jpeg_bytes(reference, quality, false)?, .Jpeg, jpeg_settings(quality, false), false, reference, o)?
+    if half.quality.psnr_db + o.floor.max_chroma_loss_db < full.quality.psnr_db {
+        half.meets_floor = false
+    }
+    out.push(half)
+    out.push(full)
+}
+
+/// JPEG at the lowest quality that holds the floor. Brightness is coded the same in both
+/// colour layouts, so one search serves both.
+priv fn jpeg_found(reference: view image.Image, o: Options, mut out: Vec<Encoded>) fails { image.Error } {
+    let half = o.chroma != Chroma.Full
+    let .Some((q, bytes)) = jpeg_search(reference, half, SEARCH_LOW, o)? else { return }
+    let found = verify(move bytes, .Jpeg, jpeg_settings(q, half), false, reference, o)?
+    let before = out.len()
+    jpeg_weigh_chroma(reference, q, move found, o, mut out)?
+    // Rounding can leave the 4:4:4 twin a hair under the floor: look a little higher for it.
+    if out.len() == before + 2 && !out[before].meets_floor && !out[before + 1].meets_floor {
+        if jpeg_search(reference, false, q + 1, o)? is .Some((higher, more)) {
+            out.push(verify(move more, .Jpeg, jpeg_settings(higher, false), false, reference, o)?)
+        }
+    }
+}
+
+/// JPEG the way `o` asks: at the quality given, or at one found by search.
+priv fn jpeg_asked(reference: view image.Image, o: Options, mut out: Vec<Encoded>) fails { image.Error } {
+    if o.quality != 0 {
+        let half = o.chroma != Chroma.Full
+        let made = verify(jpeg_bytes(reference, o.quality, half)?, .Jpeg, jpeg_settings(o.quality, half), false, reference, o)?
+        jpeg_weigh_chroma(reference, o.quality, move made, o, mut out)?
+        return
+    }
+    jpeg_found(reference, o, mut out)?
+    if out.is_empty() {
+        // Nothing holds the floor: the best JPEG there is, marked as falling short.
+        let half = o.chroma == Chroma.Half
+        out.push(verify(jpeg_bytes(reference, SEARCH_HIGH, half)?, .Jpeg, jpeg_settings(SEARCH_HIGH, half), false, reference, o)?)
+    }
+}
+
+priv fn deflate_level(effort: Effort) -> u8 {
+    if effort == Effort.Small { 9 } else { 6 }
+}
+
+/// Lossless PNGs of `work`: the `image` package's, and where it may pay, a palette or this
+/// package's own writer.
+priv fn png_lossless_all(work: view image.Image, o: Options, mut out: Vec<Encoded>) fails { image.Error } {
+    out.push(lossless_unchecked(image.png_encode(work)?, .Png, "lossless"))
+    if o.effort == Effort.Fast { return }
+    if exact_palette(work, 256) is .Some(indexed) {
+        let colors = indexed.colors()
+        out.push(lossless_unchecked(png_indexed(indexed, deflate_level(o.effort))?, .Png, "lossless, palette of $colors colours"))
+        return
+    }
+    if o.effort == Effort.Small || is_gray(work.pixels.view_of()) {
+        out.push(lossless_unchecked(png_lossless(work, deflate_level(o.effort))?, .Png, "lossless, filtered rows"))
+    }
+}
+
+/// A palette PNG of a picture with more colours than the palette holds.
+priv fn png_palette(work: view image.Image, o: Options, mut out: Vec<Encoded>) fails { image.Error } {
+    let indexed = if o.dither { quantize_dithered(work, o.colors)? } else { quantize(work, o.colors)? }
+    let colors = indexed.colors()
+    let settings = if o.dither { "palette of $colors colours, dithered" } else { "palette of $colors colours" }
+    out.push(verify(png_indexed(indexed, deflate_level(o.effort))?, .Png, settings, false, work, o)?)
+}
+
+/// Alpha snapped to all or nothing, the only transparency a GIF has.
+priv fn hard_alpha(work: view image.Image) -> image.Image {
+    let pixels = work.pixels.clone()
+    let px = pixels.view_of_mut()
+    let at: u64 = 0
+    while at + 4 <= px.len() {
+        if px[at + 3] < 128 {
+            px[at] = 0
+            px[at + 1] = 0
+            px[at + 2] = 0
+            px[at + 3] = 0
+        } else {
+            px[at + 3] = 255
+        }
+        at += 4
+    }
+    image.Image { w: work.w, h: work.h, pixels: move pixels }
+}
+
+/// Every encoding of `work` that `o.target` allows. The lossy ones have been decoded again
+/// and measured; the lossless ones wait to be checked until one is chosen.
+priv fn encodings(work: view image.Image, o: Options) -> Vec<Encoded> fails { image.Error } {
+    let out: Vec<Encoded> = []
+    let opaque = is_opaque(work)
+    match o.target {
+        .Auto => {
+            if opaque { jpeg_found(work, o, mut out)? }
+            png_lossless_all(work, o, mut out)?
+            out.push(lossless_unchecked(image.webp_encode(work)?, .Webp, "lossless"))
+            if o.effort != Effort.Fast && exact_palette(work, o.colors).is_none() { png_palette(work, o, mut out)? }
+        }
+        .Jpeg => {
+            if opaque {
+                jpeg_asked(work, o, mut out)?
+            } else {
+                jpeg_asked(image.flatten_rgba(work, o.background)?, o, mut out)?
+            }
+        }
+        .Png => png_lossless_all(work, o, mut out)?,
+        .Png8 => {
+            if exact_palette(work, o.colors) is .Some(indexed) {
+                let colors = indexed.colors()
+                out.push(lossless_unchecked(png_indexed(indexed, deflate_level(o.effort))?, .Png, "lossless, palette of $colors colours"))
+            } else {
+                png_palette(work, o, mut out)?
+            }
+        }
+        .Webp => out.push(lossless_unchecked(image.webp_encode(work)?, .Webp, "lossless")),
+        .Gif => {
+            let snapped = hard_alpha(work)
+            let reduced = quantize(snapped, o.colors)?.to_image()
+            let colors = o.colors
+            out.push(verify(image.gif_encode(reduced)?, .Gif, "at most $colors colours", true, work, o)?)
+        }
+        .Qoi => out.push(lossless_unchecked(image.qoi_encode(work)?, .Qoi, "lossless")),
+        .Bmp => out.push(lossless_unchecked(image.bmp_encode(work)?, .Bmp, "lossless")),
+        .Ppm => {
+            if opaque {
+                out.push(verify(image.ppm_encode(work)?, .Ppm, "lossless", true, work, o)?)
+            } else {
+                let flat = image.flatten_rgba(work, o.background)?
+                out.push(verify(image.ppm_encode(flat)?, .Ppm, "lossless", true, flat, o)?)
+            }
+        }
+    }
+    out
+}
+
+/// Index of the encoding with the highest multi-scale SSIM.
+priv fn closest(tried: [Encoded]) -> u64 {
+    let best: u64 = 0
+    for i in 1..tried.len() {
+        if tried[i].quality.ms_ssim > tried[best].quality.ms_ssim { best = i }
+    }
+    best
+}
+
+priv fn check_options(o: Options) fails { Error } {
+    if o.quality > 100 { fail .Options { why: "quality is 1 to 100, or 0 to search" } }
+    if o.colors < 2 || o.colors > 256 { fail .Options { why: "colors is 2 to 256" } }
+    if o.floor.min_psnr_db < 0.0 || o.floor.min_psnr_db > PSNR_IDENTICAL { fail .Options { why: "min PSNR is 0 to 100 dB" } }
+    if o.floor.min_ssim < 0.0 || o.floor.min_ssim > 1.0 { fail .Options { why: "min SSIM is 0 to 1" } }
+    if o.floor.min_ms_ssim < 0.0 || o.floor.min_ms_ssim > 1.0 { fail .Options { why: "min multi-scale SSIM is 0 to 1" } }
+    if o.floor.max_chroma_loss_db < 0.0 { fail .Options { why: "max chroma loss is 0 dB or more" } }
+}
+
+/// Decodes `input`, shrinks it to fit, and encodes it as `options` say. The result has been
+/// decoded again and measured; see `Report`.
+///
+/// With `Target.Auto` the smallest encoding that holds `options.floor` is chosen; there is
+/// always one, since the lossless ones do. With a fixed target that falls short of the floor
+/// the result is still returned, with `Report.meets_floor` false.
+///
+/// When nothing is resized and the input is already no larger than what this would write,
+/// the input is handed back untouched (`Report.kept_input`): always with `Target.Auto`, and
+/// with a fixed target when the input is in that format already.
+///
+/// Takes no host access. The times in the report come from `std.perf.now_ns`.
+pub fn compress(input: [u8], options: Options) -> Compressed fails { Error } {
+    check_options(options)?
+    let started = std.perf.now_ns()
+    let header = image.inspect(input, options.caps) catch { e => fail .Decode { why: image_error(e) } }
+    let source = image.decode(input, options.caps) catch { e => fail .Decode { why: image_error(e) } }
+    let decoded = std.perf.now_ns()
+    let in_alpha = !is_opaque(source)
+    let (w, h) = fit(source.w, source.h, options.max_width, options.max_height)
+    let resized = w != source.w || h != source.h
+    let work = if resized {
+        resize(source, w, h, options.filter) catch { e => fail .Encode { why: image_error(e) } }
+    } else {
+        source
+    }
+    let sized = std.perf.now_ns()
+    let work_alpha = !is_opaque(work)
+    let tried = encodings(work, options) catch { e => fail .Encode { why: image_error(e) } }
+    if tried.is_empty() { fail .Encode { why: "no encoder produced this picture" } }
+    // Smallest first, and the smallest that holds the floor wins. A lossless one is decoded
+    // and compared only now, when it is about to be chosen: if it is not what it claims, it
+    // is struck out and the next one is looked at.
+    tried.sort_by { a, b => a.bytes.len().cmp(b.bytes.len()) }
+    let found: Option<u64> = .None
+    for i in 0..tried.len() {
+        if !tried[i].meets_floor { continue }
+        if !tried[i].checked {
+            let same = try {
+                let back = image.decode(tried[i].bytes, options.caps)?
+                let (_, worst) = psnr(work, back)?
+                worst == 0
+            } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => false }
+            tried[i].checked = true
+            if !same {
+                tried[i].meets_floor = false
+                tried[i].lossless = false
+                tried[i].settings.push(" (did not decode to the same picture)")
+                continue
+            }
+        }
+        found = .Some(i)
+        break
+    }
+    // Nothing holds the floor (a fixed quality set too low, say): the closest one is used.
+    let pick = found ?? closest(tried)
+    let finished = std.perf.now_ns()
+    let candidates = [t.candidate() for t in tried]
+    let chosen = std.Vec.swap_remove(mut tried, pick) catch { std.NotFound { .. } => fail .Encode { why: "no encoder produced this picture" } }
+    // Re-encoding that changes neither size nor format and comes out no smaller is all cost.
+    let keep = !resized && input.len() <= chosen.bytes.len() && (options.target == Target.Auto || chosen.format == header.format)
+    let megapixels = header.w.to_f64() * header.h.to_f64() / 1000000.0
+    let seconds = (finished - started).to_f64() / 1000000000.0
+    let out_len = if keep { input.len() } else { chosen.bytes.len() }
+    let report = Report {
+        in_format: format_name(header.format)
+        in_bytes: input.len()
+        in_width: header.w
+        in_height: header.h
+        in_alpha
+        out_format: if keep { format_name(header.format) } else { format_name(chosen.format) }
+        out_bytes: out_len
+        out_width: w
+        out_height: h
+        out_alpha: if keep { in_alpha } else { work_alpha && chosen.format != image.Format.Jpeg && chosen.format != image.Format.Ppm }
+        settings: if keep { "input kept: nothing this would write is smaller" } else { chosen.settings.clone() }
+        lossless: keep || chosen.lossless
+        kept_input: keep
+        psnr_db: if keep { PSNR_IDENTICAL } else { round_to(chosen.quality.psnr_db, 2) }
+        ssim: if keep { 1.0 } else { round_to(chosen.quality.ssim, 4) }
+        ms_ssim: if keep { 1.0 } else { round_to(chosen.quality.ms_ssim, 4) }
+        max_delta: if keep { 0 } else { chosen.quality.max_delta.to_u32() }
+        meets_floor: keep || chosen.meets_floor
+        ratio: round_to(input.len().to_f64() / std.num.max(1, out_len).to_f64(), 2)
+        saved_percent: round_to(100.0 - 100.0 * out_len.to_f64() / std.num.max(1, input.len()).to_f64(), 1)
+        decode_ms: millis(started, decoded)
+        resize_ms: millis(decoded, sized)
+        encode_ms: millis(sized, finished)
+        total_ms: millis(started, finished)
+        megapixels_per_second: if seconds > 0.0 { round_to(megapixels / seconds, 1) } else { 0.0 }
+        candidates
+    }
+    if keep {
+        return Compressed { bytes: input.to_vec(), format: header.format, report }
+    }
+    Compressed { bytes: chosen.bytes, format: chosen.format, report }
+}
+
+/// The qualities `jpeg_curve` tries.
+pub const CURVE_QUALITIES: [u32; 8] = [50, 60, 70, 75, 80, 85, 90, 95]
+
+/// `input`, resized as `options` say, as JPEG at each of `CURVE_QUALITIES` in both colour
+/// layouts, every one decoded again and measured against the resized picture: what each
+/// quality costs in bytes and buys in closeness. `meets_floor` is judged against
+/// `options.floor`. A picture with transparency is laid on `options.background` first.
+pub fn jpeg_curve(input: [u8], options: Options) -> Vec<Candidate> fails { Error } {
+    check_options(options)?
+    let source = image.decode(input, options.caps) catch { e => fail .Decode { why: image_error(e) } }
+    let (w, h) = fit(source.w, source.h, options.max_width, options.max_height)
+    let sized = if w != source.w || h != source.h {
+        resize(source, w, h, options.filter) catch { e => fail .Encode { why: image_error(e) } }
+    } else {
+        source
+    }
+    let work = if is_opaque(sized) {
+        sized
+    } else {
+        image.flatten_rgba(sized, options.background) catch { e => fail .Encode { why: image_error(e) } }
+    }
+    let out: Vec<Candidate> = []
+    for half in [true, false] {
+        for q in CURVE_QUALITIES {
+            let made = try { verify(jpeg_bytes(work, q, half)?, .Jpeg, jpeg_settings(q, half), false, work, options)? } catch { e => fail .Encode { why: image_error(e) } }
+            out.push(made.candidate())
+        }
+    }
+    out
+}

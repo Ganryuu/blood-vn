@@ -1,0 +1,241 @@
+namespace words
+
+/// The steps that take `base` to `text`, joined with " < ", or "-" when no form gives `base`
+/// with one of the classes in `class`.
+priv fn how(d: Deinflector, text: str, base: str, class: u8) -> str {
+    for f in d.forms(text) {
+        let admitted = f.class == 0 || (f.class & class) != 0
+        if f.text == base && admitted && (f.class != 0 || text == base) {
+            return std.text.join(f.steps(), " < ")
+        }
+    }
+    "-"
+}
+
+test "rule identifiers become class bits" {
+    assert classes("v1") == V1
+    assert classes("v5") == V5
+    assert classes("vs") == VS
+    assert classes("vk") == VK
+    assert classes("vz") == VZ
+    assert classes("adj-i") == ADJ_I
+    assert classes("v1 vk") == V1 | VK
+    assert classes("  v5k   adj-i ") == V5 | ADJ_I
+    assert classes("") == 0
+    assert classes("n adj-na") == 0
+}
+
+test "the text as written is always the first form" {
+    let d = Deinflector.new()
+    let forms = d.forms("猫")
+    assert forms.len() == 1
+    assert forms[0] == Form { text: "猫", class: 0, chain: [] }
+    assert forms[0].findable()
+    assert d.forms("").len() == 1
+}
+
+test "polite forms" {
+    let d = Deinflector.new()
+    assert how(d, "食べます", "食べる", V1) == "polite"
+    assert how(d, "書きます", "書く", V5) == "polite"
+    assert how(d, "泳ぎません", "泳ぐ", V5) == "polite negative"
+    assert how(d, "話しました", "話す", V5) == "polite past"
+    assert how(d, "待ちませんでした", "待つ", V5) == "polite past negative"
+    assert how(d, "行きましょう", "行く", V5) == "polite volitional"
+    assert how(d, "します", "する", VS) == "polite"
+    assert how(d, "来ました", "来る", VK) == "polite past"
+    assert how(d, "きません", "くる", VK) == "polite negative"
+    assert how(d, "くださいます", "くださる", V5) == "polite"
+    assert how(d, "いらっしゃいました", "いらっしゃる", V5) == "polite past"
+    assert how(d, "高くありません", "高い", ADJ_I) == "polite negative"
+}
+
+test "te and ta forms, with every sound change" {
+    let d = Deinflector.new()
+    assert how(d, "食べて", "食べる", V1) == "-te"
+    assert how(d, "買って", "買う", V5) == "-te"
+    assert how(d, "書いて", "書く", V5) == "-te"
+    assert how(d, "泳いで", "泳ぐ", V5) == "-te"
+    assert how(d, "話して", "話す", V5) == "-te"
+    assert how(d, "待って", "待つ", V5) == "-te"
+    assert how(d, "死んで", "死ぬ", V5) == "-te"
+    assert how(d, "遊んで", "遊ぶ", V5) == "-te"
+    assert how(d, "読んで", "読む", V5) == "-te"
+    assert how(d, "取って", "取る", V5) == "-te"
+    assert how(d, "行って", "行く", V5) == "-te"
+    assert how(d, "いって", "いく", V5) == "-te"
+    assert how(d, "して", "する", VS) == "-te"
+    assert how(d, "来て", "来る", VK) == "-te"
+    assert how(d, "きて", "くる", VK) == "-te"
+
+    assert how(d, "食べた", "食べる", V1) == "past"
+    assert how(d, "買った", "買う", V5) == "past"
+    assert how(d, "書いた", "書く", V5) == "past"
+    assert how(d, "泳いだ", "泳ぐ", V5) == "past"
+    assert how(d, "話した", "話す", V5) == "past"
+    assert how(d, "死んだ", "死ぬ", V5) == "past"
+    assert how(d, "読んだ", "読む", V5) == "past"
+    assert how(d, "行った", "行く", V5) == "past"
+    assert how(d, "した", "する", VS) == "past"
+    assert how(d, "来た", "来る", VK) == "past"
+}
+
+test "a sound change is not undone for the wrong ending" {
+    let d = Deinflector.new()
+    // 読む takes んで, never んて; 書く takes いて, never いで.
+    assert how(d, "読んて", "読む", V5) == "-"
+    assert how(d, "書いで", "書く", V5) == "-"
+    assert how(d, "泳いて", "泳ぐ", V5) == "-"
+}
+
+test "negative, and what is built on it" {
+    let d = Deinflector.new()
+    assert how(d, "食べない", "食べる", V1) == "negative"
+    assert how(d, "書かない", "書く", V5) == "negative"
+    assert how(d, "買わない", "買う", V5) == "negative"
+    assert how(d, "しない", "する", VS) == "negative"
+    assert how(d, "来ない", "来る", VK) == "negative"
+    assert how(d, "こない", "くる", VK) == "negative"
+    assert how(d, "食べなかった", "食べる", V1) == "negative < past"
+    assert how(d, "書かなくて", "書く", V5) == "negative < -te"
+    assert how(d, "行かなければ", "行く", V5) == "negative < -ba"
+    assert how(d, "食べないで", "食べる", V1) == "negative < -te"
+    assert how(d, "知らず", "知る", V5) == "-zu"
+    assert how(d, "せず", "する", VS) == "-zu"
+    assert how(d, "知らぬ", "知る", V5) == "-nu"
+}
+
+test "potential, passive and causative" {
+    let d = Deinflector.new()
+    assert how(d, "書ける", "書く", V5) == "potential"
+    assert how(d, "読めない", "読む", V5) == "potential < negative"
+    assert how(d, "食べられる", "食べる", V1) == "potential or passive"
+    assert how(d, "食べれる", "食べる", V1) == "potential"
+    assert how(d, "来られる", "来る", VK) == "potential or passive"
+    assert how(d, "書かれる", "書く", V5) == "passive"
+    assert how(d, "言われた", "言う", V5) == "passive < past"
+    assert how(d, "される", "する", VS) == "passive"
+    assert how(d, "食べさせる", "食べる", V1) == "causative"
+    assert how(d, "書かせる", "書く", V5) == "causative"
+    assert how(d, "させる", "する", VS) == "causative"
+    assert how(d, "来させる", "来る", VK) == "causative"
+    assert how(d, "書かされる", "書く", V5) == "causative passive"
+    assert how(d, "食べさせられなかった", "食べる", V1) == "causative < potential or passive < negative < past"
+    assert how(d, "待たせられました", "待つ", V5) == "causative < potential or passive < polite past"
+}
+
+test "volitional, tai and the conditionals" {
+    let d = Deinflector.new()
+    assert how(d, "食べよう", "食べる", V1) == "volitional"
+    assert how(d, "行こう", "行く", V5) == "volitional"
+    assert how(d, "しよう", "する", VS) == "volitional"
+    assert how(d, "来よう", "来る", VK) == "volitional"
+    assert how(d, "食べたい", "食べる", V1) == "-tai"
+    assert how(d, "飲みたい", "飲む", V5) == "-tai"
+    assert how(d, "行きたくない", "行く", V5) == "-tai < negative"
+    assert how(d, "会いたかった", "会う", V5) == "-tai < past"
+    assert how(d, "したい", "する", VS) == "-tai"
+    assert how(d, "食べれば", "食べる", V1) == "-ba"
+    assert how(d, "書けば", "書く", V5) == "-ba"
+    assert how(d, "すれば", "する", VS) == "-ba"
+    assert how(d, "来れば", "来る", VK) == "-ba"
+    assert how(d, "食べたら", "食べる", V1) == "-tara"
+    assert how(d, "読んだら", "読む", V5) == "-tara"
+    assert how(d, "行ったら", "行く", V5) == "-tara"
+    assert how(d, "見たり", "見る", V1) == "-tari"
+}
+
+test "progressive, and the contractions of spoken Japanese" {
+    let d = Deinflector.new()
+    assert how(d, "食べている", "食べる", V1) == "-te < progressive or perfect"
+    assert how(d, "読んでいる", "読む", V5) == "-te < progressive or perfect"
+    assert how(d, "待っていた", "待つ", V5) == "-te < progressive or perfect < past"
+    assert how(d, "見ています", "見る", V1) == "-te < progressive or perfect < polite"
+    assert how(d, "知ってる", "知る", V5) == "-te < progressive or perfect"
+    assert how(d, "見ていない", "見る", V1) == "-te < progressive or perfect < negative"
+    assert how(d, "している", "する", VS) == "-te < progressive or perfect"
+    assert how(d, "来ている", "来る", VK) == "-te < progressive or perfect"
+    assert how(d, "食べちゃった", "食べる", V1) == "-te < -chau < past"
+    assert how(d, "読んじゃう", "読む", V5) == "-te < -chau"
+    assert how(d, "買っとく", "買う", V5) == "-te < -toku"
+    assert how(d, "忘れてしまった", "忘れる", V1) == "-te < -shimau < past"
+    assert how(d, "やらなきゃ", "やる", V5) == "negative < -ba"
+    assert how(d, "行かなけりゃ", "行く", V5) == "negative < -ba"
+    assert how(d, "食べなくちゃ", "食べる", V1) == "negative < -te"
+}
+
+test "i-adjectives" {
+    let d = Deinflector.new()
+    assert how(d, "高く", "高い", ADJ_I) == "adverb"
+    assert how(d, "高かった", "高い", ADJ_I) == "past"
+    assert how(d, "高くない", "高い", ADJ_I) == "negative"
+    assert how(d, "高くて", "高い", ADJ_I) == "-te"
+    assert how(d, "高くなかった", "高い", ADJ_I) == "negative < past"
+    assert how(d, "高ければ", "高い", ADJ_I) == "-ba"
+    assert how(d, "高かったら", "高い", ADJ_I) == "-tara"
+    assert how(d, "高さ", "高い", ADJ_I) == "noun"
+    assert how(d, "おいしそう", "おいしい", ADJ_I) == "-sou"
+    assert how(d, "高すぎる", "高い", ADJ_I) == "-sugiru"
+    assert how(d, "高すぎた", "高い", ADJ_I) == "-sugiru < past"
+    // Nothing follows an adjective's て form: 怖くている is not a word.
+    assert how(d, "怖くている", "怖い", ADJ_I) == "-"
+    assert how(d, "怖くてい", "怖い", ADJ_I) == "-"
+}
+
+test "stems, commands and the rest" {
+    let d = Deinflector.new()
+    assert how(d, "書き", "書く", V5) == "masu stem"
+    assert how(d, "食べ", "食べる", V1) == "masu stem"
+    assert how(d, "し", "する", VS) == "masu stem"
+    assert how(d, "書け", "書く", V5) == "imperative"
+    assert how(d, "食べろ", "食べる", V1) == "imperative"
+    assert how(d, "しろ", "する", VS) == "imperative"
+    assert how(d, "来い", "来る", VK) == "imperative"
+    assert how(d, "ください", "くださる", V5) == "imperative"
+    assert how(d, "行くな", "行く", V5) == "imperative negative"
+    assert how(d, "食べるな", "食べる", V1) == "imperative negative"
+    assert how(d, "食べなさい", "食べる", V1) == "-nasai"
+    assert how(d, "降りそう", "降りる", V1) == "-sou"
+    assert how(d, "降りそう", "降る", V5) == "-sou"
+    assert how(d, "食べすぎた", "食べる", V1) == "-sugiru < past"
+    assert how(d, "飲み過ぎる", "飲む", V5) == "-sugiru"
+}
+
+test "the word class rejects readings that cannot be" {
+    let d = Deinflector.new()
+    // 食べた is the past of an ichidan 食べる, never of a godan one.
+    assert how(d, "食べた", "食べる", V5) == "-"
+    // 書いた is the past of a godan 書く, never of an adjective or an ichidan verb.
+    assert how(d, "書いた", "書く", V1) == "-"
+    assert how(d, "書いた", "書く", ADJ_I) == "-"
+    // 高い ends like the command of a godan verb in る, and only a godan entry may take that.
+    assert how(d, "高かった", "高い", V5) == "-"
+    // A noun, with no rule identifiers at all, matches nothing but its own spelling.
+    assert how(d, "食べた", "食べる", 0) == "-"
+    assert how(d, "これ", "こる", V5) == "imperative"
+    assert how(d, "これ", "こる", 0) == "-"
+}
+
+test "polite forms end a chain" {
+    let d = Deinflector.new()
+    // Nothing inflects on top of ます, so ますた is not a past of anything.
+    for f in d.forms("食べますた") { assert f.text != "食べる" }
+}
+
+test "a bare te form is not looked up" {
+    let d = Deinflector.new()
+    let saw_te = false
+    for f in d.forms("食べている") {
+        if f.text == "食べて" && f.class != 0 {
+            saw_te = true
+            assert !f.findable()
+        }
+    }
+    assert saw_te
+}
+
+test "the search stays bounded" {
+    let d = Deinflector.new()
+    assert d.forms("食べさせられなかったらしいですよねえ").len() < 96
+    assert d.forms("ているているているているているている").len() <= 96
+}

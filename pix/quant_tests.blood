@@ -1,0 +1,180 @@
+namespace pix
+
+priv fn distinct_colors(picture: view image.Image) -> u64 {
+    let seen: Set<u32> = Set.new()
+    let at: u64 = 0
+    while at + 4 <= picture.pixels.len() {
+        let _ = seen.insert(std.bytes.load_u32_le(picture.pixels, at))
+        at += 4
+    }
+    seen.len()
+}
+
+test "a picture with few colours has an exact palette that changes nothing" {
+    let flat = sample_flat(60, 40)
+    let .Some(indexed) = exact_palette(flat, 256) else { fail std.NotFound {} }
+    assert indexed.colors() == 4
+    assert indexed.indexes.len() == 60 * 40
+    assert indexed.to_image().pixels == flat.pixels
+    // Exactly at the limit is still exact; one under is not.
+    assert exact_palette(flat, 4).is_some()
+    assert exact_palette(flat, 3).is_none()
+    assert exact_palette(sample_photo(64, 64), 256).is_none()
+}
+
+test "an exact palette keeps colour hidden under transparency apart" {
+    let a = image.Image { w: 2, h: 1, pixels: [10, 20, 30, 0, 200, 100, 50, 0] }
+    let .Some(indexed) = exact_palette(a, 256) else { fail std.NotFound {} }
+    assert indexed.colors() == 2
+    assert indexed.to_image().pixels == a.pixels
+}
+
+test "quantising gives at most the colours asked for and stays close" {
+    let photo = sample_photo(160, 120)
+    assert distinct_colors(photo) > 256
+    for colors in [256u32, 64u32, 16u32, 2u32] {
+        let indexed = quantize(photo, colors)?
+        assert indexed.colors() <= colors.to_u64()
+        assert indexed.colors() >= 2
+        let back = indexed.to_image()
+        assert distinct_colors(back) <= colors.to_u64()
+        assert back.w == 160 && back.h == 120
+    }
+    let fine = measure(photo, quantize(photo, 256)?.to_image())?
+    let rough = measure(photo, quantize(photo, 16)?.to_image())?
+    assert fine.psnr_db > 33.0
+    assert fine.psnr_db > rough.psnr_db + 6.0
+    assert rough.psnr_db > 22.0
+}
+
+test "quantising uses the whole palette on a soft gradient" {
+    // 1021 shades of one hue: too many for a palette, few enough that each is counted on
+    // its own, so 256 entries are spread evenly and no step is larger than a few levels.
+    let pixels: Vec<u8> = []
+    for y in 0..8u32 {
+        for x in 0..1021u32 {
+            let v = x / 4
+            pixels.push(v.to_u8())
+            pixels.push(((x + 1) / 4).to_u8())
+            pixels.push(((x + 2) / 4).to_u8())
+            pixels.push(if y < 8 { 255 } else { 0 })
+        }
+    }
+    let ramp = image.Image { w: 1021, h: 8, pixels }
+    let indexed = quantize(ramp, 256)?
+    assert indexed.colors() == 256
+    let q = measure(ramp, indexed.to_image())?
+    assert q.max_delta <= 2
+    assert q.psnr_db > 48.0
+}
+
+test "quantising keeps what is transparent transparent and what is solid solid" {
+    let sprite = sample_sprite(96)
+    let indexed = quantize(sprite, 64)?
+    assert indexed.colors() <= 64
+    let back = indexed.to_image()
+    let soft: u64 = 0
+    for i in 0..96u64 * 96 {
+        let was = sprite.pixels[i * 4 + 3]
+        let now = back.pixels[i * 4 + 3]
+        if was == 0 { assert now == 0 }
+        if was == 255 { assert now >= 240 }
+        if now > 0 && now < 255 { soft += 1 }
+    }
+    // The soft rim is still soft: not snapped to on or off.
+    assert soft > 0
+    let q = measure(sprite, back)?
+    assert q.psnr_db > 30.0
+}
+
+test "quantising a picture that already fits its palette changes nothing" {
+    let flat = sample_flat(50, 50)
+    assert quantize(flat, 256)?.to_image().pixels == flat.pixels
+    assert quantize(flat, 4)?.to_image().pixels == flat.pixels
+    // Asked for fewer than it has, it has to merge.
+    assert quantize(flat, 2)?.colors() == 2
+}
+
+test "a busy picture with more colours than cells get one each is still quantised well" {
+    // Over 16,384 distinct colours sends the histogram down its coarse path.
+    let photo = sample_photo(320, 240)
+    assert distinct_colors(photo) > 16384
+    let indexed = quantize(photo, 256)?
+    assert indexed.colors() <= 256 && indexed.colors() > 128
+    assert measure(photo, indexed.to_image())?.psnr_db > 34.0
+}
+
+test "dithering keeps an area's average where plain quantising drifts" {
+    // A slow ramp cut to four colours: without dithering each band is one flat colour, so a
+    // patch inside a band is off by a constant; with it the patch averages out to the ramp.
+    let pixels: Vec<u8> = []
+    for _ in 0..64u32 {
+        for x in 0..256u32 {
+            pixels.push(x.to_u8())
+            pixels.push(x.to_u8())
+            pixels.push(x.to_u8())
+            pixels.push(255)
+        }
+    }
+    let ramp = image.Image { w: 256, h: 64, pixels }
+    let plain = quantize(ramp, 4)?
+    let dithered = quantize_dithered(ramp, 4)?
+    assert plain.colors() == 4 && dithered.colors() == 4
+    assert plain.palette == dithered.palette
+    assert plain.indexes != dithered.indexes
+    let flat = plain.to_image()
+    let grainy = dithered.to_image()
+    // Mean absolute error of 16-pixel-wide column averages against the ramp, in levels x 1024.
+    let plain_drift: u64 = 0
+    let dithered_drift: u64 = 0
+    for block in 0..16u64 {
+        let want: u64 = 0
+        let got_plain: u64 = 0
+        let got_dithered: u64 = 0
+        for y in 0..64u64 {
+            for x in block * 16..block * 16 + 16 {
+                let at = (y * 256 + x) * 4
+                want += ramp.pixels[at].to_u64()
+                got_plain += flat.pixels[at].to_u64()
+                got_dithered += grainy.pixels[at].to_u64()
+            }
+        }
+        plain_drift += if want > got_plain { want - got_plain } else { got_plain - want }
+        dithered_drift += if want > got_dithered { want - got_dithered } else { got_dithered - want }
+    }
+    // Not to zero: the ends of the ramp lie outside what four colours can average to.
+    assert dithered_drift * 2 < plain_drift
+    // Fully transparent pixels stay that way, and nothing leaks into them.
+    let sprite = sample_sprite(64)
+    let back = quantize_dithered(sprite, 32)?.to_image()
+    for i in 0..64u64 * 64 {
+        if sprite.pixels[i * 4 + 3] == 0 { assert back.pixels[i * 4 + 3] == 0 }
+    }
+}
+
+test "the eight-wide nearest-centre search agrees with the plain one, ties included" {
+    let seed: u64 = 2024
+    for count in [1u64, 2u64, 7u64, 8u64, 9u64, 31u64, 255u64, 256u64] {
+        let centres: Vec<i32> = []
+        for k in 0..count {
+            // Every third centre repeats the one before it, so equal distances do happen.
+            if k % 3 == 2 {
+                for axis in 0..4u64 { centres.push(centres[(k - 1) * 4 + axis]) }
+            } else {
+                for _ in 0..4u64 { centres.push(next_random(mut seed) * 4080 / 999) }
+            }
+        }
+        let planes = planes_of(centres, count)
+        for _ in 0..200u32 {
+            let r = next_random(mut seed) * 4080 / 999
+            let g = next_random(mut seed) * 4080 / 999
+            let b = next_random(mut seed) * 4080 / 999
+            let a = next_random(mut seed) * 4080 / 999
+            assert nearest_wide(planes, r, g, b, a) == nearest(centres, count, r, g, b, a)
+        }
+        // On a centre exactly, and at the corners of the colour cube.
+        assert nearest_wide(planes, centres[0], centres[1], centres[2], centres[3]) == nearest(centres, count, centres[0], centres[1], centres[2], centres[3])
+        assert nearest_wide(planes, 0, 0, 0, 0) == nearest(centres, count, 0, 0, 0, 0)
+        assert nearest_wide(planes, 4080, 4080, 4080, 4080) == nearest(centres, count, 4080, 4080, 4080, 4080)
+    }
+}

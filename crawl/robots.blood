@@ -1,0 +1,197 @@
+/// `robots.txt`: reading one, and asking it whether a path may be fetched (RFC 9309).
+///
+/// A file is read once into the rules that apply to this crawler: those of the groups that name
+/// it, or failing that the groups for `*`. Then each question is a walk over those rules. The
+/// longest rule that matches decides, and `Allow` wins a tie. Nothing here touches the network.
+namespace crawl
+
+/// The most of a `robots.txt` that is read: the 500 KiB the RFC asks every crawler to handle.
+pub const MAX_ROBOTS_BYTES: u64 = 512000
+
+/// The longest wait between requests a `Crawl-delay` line can ask for, in milliseconds.
+pub const MAX_CRAWL_DELAY_MS: u64 = 30000
+
+priv struct Rule {
+    allow: bool
+    /// Normalised like a URL path. May hold `*`, and `$` at its end.
+    pattern: str
+}
+
+/// What one site's `robots.txt` says to one crawler.
+pub struct Robots {
+    priv rules: Vec<Rule>
+    /// The `Crawl-delay` of the chosen group, in milliseconds, at most `MAX_CRAWL_DELAY_MS`.
+    pub delay_ms: u64 = 0
+    /// Every `Sitemap:` line, whatever group it was written in.
+    pub sitemaps: Vec<str> = []
+    /// Why nothing may be fetched, when that is because the file could not be had and not
+    /// because of what it says.
+    pub note: str = ""
+}
+
+/// The rules of a site with no `robots.txt`: everything may be fetched.
+pub fn Robots.allow_all() -> Robots {
+    Robots { rules: [] }
+}
+
+/// The rules of a site whose `robots.txt` could not be had: nothing may be fetched.
+pub fn Robots.deny_all() -> Robots {
+    Robots { rules: [Rule { allow: false, pattern: "/" }] }
+}
+
+/// The name a crawler is addressed by in `robots.txt`: its user agent up to the first `/` or
+/// space, so `blood-vn-crawl` for `blood-vn-crawl/0.1 (+https://...)`.
+pub fn product_token(user_agent: str) -> str {
+    let b: [u8] = user_agent
+    let end: u64 = 0
+    while end < b.len() && b[end] != '/' && !is_space(b[end]) { end += 1 }
+    user_agent[0..end].clone()
+}
+
+/// What `status` and `body`, the answer to a request for `/robots.txt`, mean for `agent`.
+///
+/// A file that is there is read. One that is not allows everything: any 4xx, or a redirect that
+/// was not followed to a file, which the RFC lets a crawler take for "no file". A server in
+/// trouble (5xx, or anything else unexpected) allows nothing.
+pub fn Robots.from_response(status: u16, body: [u8], agent: str) -> Robots {
+    if status >= 200 && status < 300 { return Robots.parse(body, agent) }
+    if status >= 300 && status < 500 { return Robots.allow_all() }
+    Robots.deny_all()
+}
+
+/// A line's `key: value`, both trimmed and without any comment. `None` for a line with no `:`.
+priv fn key_value(line: [u8]) -> Option<([u8], [u8])> {
+    let end = line.find_byte(0, line.len(), '#')
+    let colon = line.find_byte(0, end, ':')
+    if colon >= end { return .None }
+    .Some((trimmed(line[0..colon]), trimmed(line[colon + 1..end])))
+}
+
+priv fn key_is(key: [u8], name: str) -> bool {
+    key.len() == name.len() && std.bytes.eq_ignore_ascii_case(key, 0, key.len(), name)
+}
+
+/// A `Crawl-delay` value, which is in seconds and may have a fraction, in milliseconds.
+priv fn delay_ms(value: [u8]) -> u64 {
+    let ms: u64 = 0
+    let scale: u64 = 1000
+    let fraction = false
+    for c in value {
+        if c == '.' && !fraction {
+            fraction = true
+        } else if is_digit(c) {
+            if fraction {
+                scale /= 10
+                ms += (c - '0').to_u64() * scale
+            } else {
+                ms = std.num.min(ms * 10 + (c - '0').to_u64() * 1000, MAX_CRAWL_DELAY_MS)
+            }
+        } else {
+            break
+        }
+    }
+    std.num.min(ms, MAX_CRAWL_DELAY_MS)
+}
+
+/// Reads a `robots.txt`, keeping the rules meant for the crawler whose product token is `agent`.
+pub fn Robots.parse(text: [u8], agent: str) -> Robots {
+    let n = std.num.min(text.len(), MAX_ROBOTS_BYTES)
+    // Rules for groups naming this crawler, and for `*` groups, kept apart until the end.
+    let own: Vec<Rule> = []
+    let any: Vec<Rule> = []
+    let own_delay: u64 = 0
+    let any_delay: u64 = 0
+    let named = false
+    let sitemaps: Vec<str> = []
+    // Whether the group being read is for this crawler, for `*`, and still listing its agents.
+    let for_own = false
+    let for_any = false
+    let naming = false
+    let at: u64 = if n >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF { 3 } else { 0 }
+    while at < n {
+        let end = text.find_byte2(at, n, '\n', '\r')
+        let line: [u8] = text[at..end]
+        at = end + 1
+        let .Some((key, value)) = key_value(line) else { continue }
+        if key_is(key, "user-agent") {
+            if !naming {
+                for_own = false
+                for_any = false
+                naming = true
+            }
+            if value.len() == 1 && value[0] == '*' {
+                for_any = true
+            } else if value.len() == agent.len() && std.bytes.eq_ignore_ascii_case(value, 0, value.len(), agent) {
+                for_own = true
+                named = true
+            }
+        } else if key_is(key, "allow") || key_is(key, "disallow") {
+            naming = false
+            if value.len() == 0 || !(for_own || for_any) { continue }
+            let pattern = std.bytes.Bytes.with_capacity(value.len())
+            push_part(mut pattern, value)
+            let rule = Rule { allow: key.len() == 5, pattern: pattern.into_str() ?? "" }
+            if for_own { own.push(rule.clone()) }
+            if for_any { any.push(rule) }
+        } else if key_is(key, "crawl-delay") {
+            naming = false
+            if for_own { own_delay = delay_ms(value) }
+            if for_any { any_delay = delay_ms(value) }
+        } else if key_is(key, "sitemap") {
+            // Not part of any group, and does not end one.
+            if sitemaps.len() < 64 { sitemaps.push(std.text.from_utf8_lossy(value)) }
+        }
+    }
+    if named { Robots { rules: own, delay_ms: own_delay, sitemaps } } else { Robots { rules: any, delay_ms: any_delay, sitemaps } }
+}
+
+/// Whether `pattern` matches `path`: all of it when the pattern ends in `$`, otherwise its start.
+/// `*` stands for any run of bytes.
+priv fn matches(pattern: [u8], path: [u8]) -> bool {
+    let whole = pattern.len() > 0 && pattern[pattern.len() - 1] == '$'
+    let m: u64 = if whole { pattern.len() - 1 } else { pattern.len() }
+    let n = path.len()
+    let p: u64 = 0
+    let s: u64 = 0
+    // Where the last `*` was, and how much of the path it has been made to cover.
+    let star: u64 = m
+    let covered: u64 = 0
+    loop {
+        if p == m && (!whole || s == n) { return true }
+        if p < m && pattern[p] == '*' {
+            star = p
+            covered = s
+            p += 1
+        } else if p < m && s < n && pattern[p] == path[s] {
+            p += 1
+            s += 1
+        } else if star < m && covered < n {
+            covered += 1
+            s = covered
+            p = star + 1
+        } else {
+            return false
+        }
+    }
+}
+
+/// Whether the crawler may fetch `target`, a normalised path with its query (`Url.target`).
+pub fn Robots.allows(r: Robots, target: str) -> bool {
+    if r.rules.is_empty() || target == "/robots.txt" { return true }
+    let verdict = true
+    let best: u64 = 0
+    for rule in r.rules {
+        let len = rule.pattern.len()
+        if len < best || (len == best && !rule.allow) { continue }
+        if matches(rule.pattern, target) {
+            best = len
+            verdict = rule.allow
+        }
+    }
+    verdict
+}
+
+/// Whether nothing at all may be fetched: the only rule is `Disallow: /`.
+pub fn Robots.denies_all(r: Robots) -> bool {
+    r.rules.len() == 1 && !r.rules[0].allow && r.rules[0].pattern == "/"
+}

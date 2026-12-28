@@ -1,0 +1,164 @@
+/// Pages and summaries as JSON, written straight into a byte buffer.
+namespace crawl
+
+@inline
+priv fn push_key(mut out: std.bytes.Bytes, key: str) {
+    out.push_byte('"')
+    out.push_str(key)
+    out.push_str("\":")
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, key: str, value: str) {
+    push_key(mut out, key)
+    std.json.push_str(mut out, value)
+    out.push_byte(',')
+}
+
+priv fn push_number(mut out: std.bytes.Bytes, key: str, value: u64) {
+    push_key(mut out, key)
+    out.push_u64(value)
+    out.push_byte(',')
+}
+
+/// Appends `p` as one JSON object on one line, without a newline after it.
+///
+/// Every object has `url`, `final_url`, `status`, `content_type`, `bytes`, `fetch_ms`, `depth`,
+/// `title`, `links`, `media` (objects with `url`, `kind`, `via` and, when there is one, `alt`)
+/// and `hints` (objects with `kind` and `value`). `error` and `truncated` appear only when
+/// there is something to say. The body is never written.
+pub fn Page.push_json(p: Page, mut out: std.bytes.Bytes) {
+    out.push_byte('{')
+    push_text(mut out, "url", p.url)
+    push_text(mut out, "final_url", p.final_url)
+    push_number(mut out, "status", p.status.to_u64())
+    push_text(mut out, "content_type", p.content_type)
+    push_number(mut out, "bytes", p.bytes)
+    push_number(mut out, "fetch_ms", p.fetch_ms)
+    push_number(mut out, "depth", p.depth)
+    if !p.error.is_empty() { push_text(mut out, "error", p.error) }
+    if p.truncated { out.push_str("\"truncated\":true,") }
+    push_text(mut out, "title", p.title)
+    out.push_str("\"links\":[")
+    for i in 0..p.links.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, p.links[i])
+    }
+    out.push_str("],\"media\":[")
+    for i in 0..p.media.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"url\":")
+        std.json.push_str(mut out, p.media[i].url)
+        out.push_str(",\"kind\":\"")
+        out.push_str(p.media[i].kind.name())
+        out.push_str("\",\"via\":\"")
+        out.push_str(p.media[i].via.name())
+        out.push_byte('"')
+        if !p.media[i].alt.is_empty() {
+            out.push_str(",\"alt\":")
+            std.json.push_str(mut out, p.media[i].alt)
+        }
+        out.push_byte('}')
+    }
+    out.push_str("],\"hints\":[")
+    for i in 0..p.hints.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"kind\":\"")
+        out.push_str(p.hints[i].kind.name())
+        out.push_str("\",\"value\":")
+        std.json.push_str(mut out, p.hints[i].value)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+}
+
+/// `p` as one line of JSON.
+pub fn Page.json(p: Page) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    p.push_json(mut out)
+    out.into_str() ?? ""
+}
+
+/// Appends `tenths`, a number of tenths, as a decimal: `12.3` for 123.
+priv fn push_tenths(mut out: std.bytes.Bytes, tenths: u64) {
+    out.push_u64(tenths / 10)
+    out.push_byte('.')
+    out.push_u64(tenths % 10)
+}
+
+/// Megabytes of body a second, in tenths.
+priv fn mb_tenths(s: Summary) -> u64 {
+    if s.elapsed_ms == 0 { return 0 }
+    s.bytes * 10 * 1000 / (s.elapsed_ms * 1048576)
+}
+
+/// Pages a second, in tenths.
+priv fn rate_tenths(s: Summary) -> u64 {
+    if s.elapsed_ms == 0 { return 0 }
+    s.pages * 10 * 1000 / s.elapsed_ms
+}
+
+/// Appends `s` as `{"summary":{..}}` on one line, without a newline after it.
+pub fn Summary.push_json(s: Summary, mut out: std.bytes.Bytes) {
+    out.push_str("{\"summary\":{")
+    push_number(mut out, "pages", s.pages)
+    push_number(mut out, "parsed", s.parsed)
+    push_number(mut out, "failed", s.failed)
+    push_number(mut out, "bytes", s.bytes)
+    push_key(mut out, "seconds")
+    out.push_u64(s.elapsed_ms / 1000)
+    out.push_byte('.')
+    let ms = s.elapsed_ms % 1000
+    if ms < 100 { out.push_byte('0') }
+    if ms < 10 { out.push_byte('0') }
+    out.push_u64(ms)
+    out.push_byte(',')
+    push_key(mut out, "pages_per_second")
+    push_tenths(mut out, rate_tenths(s))
+    out.push_byte(',')
+    push_key(mut out, "mb_per_second")
+    push_tenths(mut out, mb_tenths(s))
+    out.push_byte(',')
+    push_number(mut out, "connections_opened", s.dials)
+    push_number(mut out, "requests_on_open_connections", s.reuses)
+    push_number(mut out, "robots_fetched", s.robots_fetched)
+    push_number(mut out, "threads", s.threads)
+    out.push_str("\"skipped\":{")
+    push_number(mut out, "robots", s.skips.robots)
+    push_number(mut out, "out_of_scope", s.skips.out_of_scope)
+    push_number(mut out, "too_deep", s.skips.too_deep)
+    push_number(mut out, "over_budget", s.skips.over_budget)
+    push_key(mut out, "not_pages")
+    out.push_u64(s.skips.not_pages)
+    out.push_str("}}}")
+}
+
+/// `s` in a sentence, for a person: pages, bytes, time and rates.
+pub fn Summary.line(s: Summary) -> str {
+    let out = std.bytes.Bytes.with_capacity(160)
+    out.push_u64(s.pages)
+    out.push_str(" pages (")
+    out.push_u64(s.parsed)
+    out.push_str(" read, ")
+    out.push_u64(s.failed)
+    out.push_str(" failed), ")
+    out.push_u64(s.bytes)
+    out.push_str(" bytes in ")
+    out.push_u64(s.elapsed_ms / 1000)
+    out.push_byte('.')
+    let ms = s.elapsed_ms % 1000
+    if ms < 100 { out.push_byte('0') }
+    if ms < 10 { out.push_byte('0') }
+    out.push_u64(ms)
+    out.push_str(" s: ")
+    push_tenths(mut out, rate_tenths(s))
+    out.push_str(" pages/s, ")
+    push_tenths(mut out, mb_tenths(s))
+    out.push_str(" MB/s, ")
+    out.push_u64(s.dials)
+    out.push_str(" connections for ")
+    out.push_u64(s.dials + s.reuses)
+    out.push_str(" requests, ")
+    out.push_u64(s.threads)
+    out.push_str(if s.threads == 1 { " thread" } else { " threads" })
+    out.into_str() ?? ""
+}

@@ -1,0 +1,223 @@
+/// Steps run in order on one sound, and the two presets built from them: a voice line and a
+/// music bed. No host access.
+namespace sound
+
+/// One thing to do to a sound.
+@derive(Copy, Show)
+pub enum Step {
+    /// Make it one channel.
+    Mono
+    /// Make it two channels.
+    Stereo
+    /// Remove rumble below `hz`.
+    Highpass { hz: f64 }
+    /// Cut silence from both ends.
+    Trim(Trim)
+    /// Change the sample rate. A rate of 0, or the rate it already has, does nothing.
+    Resample { rate: u32 }
+    /// Fade in and out.
+    Fade { in_ms: f64, out_ms: f64 }
+    /// Prepare it to repeat, folding this much of its end into its start.
+    Loop { ms: f64 }
+    /// Turn it up or down.
+    Gain { db: f64 }
+    /// Bring it to a loudness under a true-peak ceiling.
+    Normalize(Normalize)
+    /// Crude vocal reduction: see [[vocal_cut]].
+    VocalCut
+}
+
+/// A step as it turned out.
+@derive(Copy, Show)
+pub enum Done {
+    Mono
+    Stereo
+    Highpass { hz: f64 }
+    /// What was cut from each end.
+    Trim { head_ms: f64, tail_ms: f64 }
+    Resample { from: u32, to: u32 }
+    Fade { in_ms: f64, out_ms: f64 }
+    /// How much was folded, and the largest jump left where the end meets the start.
+    Loop { crossfade_ms: f64, seam: f64 }
+    Gain { db: f64 }
+    Normalize { target_lufs: f64, ceiling_db: f64, gain_db: f64, limited: bool, on_target: bool }
+    VocalCut
+    /// A voice laid over a bed: where it starts, how far the bed drops, and for how long it
+    /// was down by more than a decibel.
+    Mix { at_ms: f64, duck_db: f64, ducked_ms: f64 }
+}
+
+/// What a run of steps did.
+pub struct Outcome {
+    /// The steps that were carried out, in order. Steps with nothing to do are left out.
+    pub done: Vec<Done>
+}
+
+/// The preset for a voice line, from text-to-speech or a recording: rumble out, silence cut
+/// from both ends, short fades so the cuts do not click, and a level every line shares.
+@derive(Show)
+pub struct Voice {
+    /// Integrated loudness to reach. -16 LUFS sits clearly over a -20 LUFS music bed.
+    pub target_lufs: f64 = -16.0
+    pub ceiling_db: f64 = -1.0
+    /// High-pass corner; 0 leaves the low end alone.
+    pub highpass_hz: f64 = 80.0
+    /// How the ends are cut. The threshold counts from the line's own peak, so a quiet
+    /// recording is cut where a loud one would be.
+    pub trim: Trim = Trim { threshold_db: -50.0, from_peak: true, keep_ms: 20.0 }
+    pub fade_in_ms: f64 = 5.0
+    pub fade_out_ms: f64 = 30.0
+    /// Sample rate to end at; 0 keeps the line's own.
+    pub rate: u32 = 0
+    /// Whether the line is made one channel. A voice is one source, and one channel is half
+    /// the file.
+    pub mono: bool = true
+    pub limiter: bool = true
+}
+
+/// The steps of the voice preset, in the order they run. Normalising is last, so what it
+/// promises about loudness and peak holds for the finished line.
+pub fn Voice.steps(v: Voice) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    if v.mono { steps.push(.Mono) }
+    if v.highpass_hz > 0.0 { steps.push(.Highpass { hz: v.highpass_hz }) }
+    steps.push(.Trim(v.trim))
+    if v.rate != 0 { steps.push(.Resample { rate: v.rate }) }
+    steps.push(.Fade { in_ms: v.fade_in_ms, out_ms: v.fade_out_ms })
+    steps.push(.Normalize(Normalize { target_lufs: v.target_lufs, ceiling_db: v.ceiling_db, limiter: v.limiter }))
+    steps
+}
+
+/// The preset for a music bed: a level that leaves room for voices, and either a seamless
+/// loop or clean fades at the ends.
+@derive(Copy, Show)
+pub struct Soundtrack {
+    /// Integrated loudness to reach: -20 LUFS, 4 LU under the voices.
+    pub target_lufs: f64 = -20.0
+    pub ceiling_db: f64 = -1.0
+    /// Above zero, the bed is prepared to repeat: this much of its end is crossfaded into its
+    /// start, and it is not faded. Zero means it plays once.
+    pub loop_ms: f64 = 0.0
+    /// Fades for a bed that plays once.
+    pub fade_in_ms: f64 = 20.0
+    pub fade_out_ms: f64 = 1000.0
+    /// Sample rate to end at; 0 keeps the bed's own.
+    pub rate: u32 = 0
+    pub limiter: bool = true
+}
+
+/// The steps of the soundtrack preset, in the order they run.
+pub fn Soundtrack.steps(s: Soundtrack) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    if s.rate != 0 { steps.push(.Resample { rate: s.rate }) }
+    let looped = s.loop_ms > 0.0
+    if looped {
+        steps.push(.Loop { ms: s.loop_ms })
+    } else {
+        steps.push(.Fade { in_ms: s.fade_in_ms, out_ms: s.fade_out_ms })
+    }
+    steps.push(.Normalize(Normalize { target_lufs: s.target_lufs, ceiling_db: s.ceiling_db, limiter: s.limiter, looped }))
+    steps
+}
+
+/// Runs `steps` in order on `c`. The three heavy operations are handed in, so the same code
+/// serves one thread and many: `measure` gives a sound's loudness, `rate_to` resamples it and
+/// `level` normalises it from a loudness just measured.
+priv fn run_with(
+    mut c: Clip,
+    steps: [Step],
+    move measured: Option<Loudness>,
+    measure: Clip -> Loudness,
+    rate_to: (mut Clip, u32) -> Option<Error>,
+    level: (mut Clip, Loudness, Normalize) -> Normalized,
+) -> Outcome fails { Error } {
+    let done: Vec<Done> = []
+    let known = move measured
+    for step in steps {
+        match step {
+            .Mono => {
+                if c.channels != 1u8 {
+                    to_mono(mut c)
+                    known = .None
+                    done.push(.Mono)
+                }
+            }
+            .Stereo => {
+                if c.channels != 2u8 {
+                    to_stereo(mut c)
+                    known = .None
+                    done.push(.Stereo)
+                }
+            }
+            .Highpass { hz } => {
+                if hz > 0.0 {
+                    highpass(mut c, hz)
+                    known = .None
+                    done.push(.Highpass { hz })
+                }
+            }
+            .Trim(opts) => {
+                let cut = trim(mut c, opts)
+                if cut.head + cut.tail > 0 { known = .None }
+                done.push(.Trim { head_ms: c.frames_to_ms(cut.head), tail_ms: c.frames_to_ms(cut.tail) })
+            }
+            .Resample { rate } => {
+                if rate != 0 && rate != c.rate() {
+                    let from = c.rate()
+                    if rate_to(mut c, rate) is .Some(e) { fail e }
+                    known = .None
+                    done.push(.Resample { from, to: rate })
+                }
+            }
+            .Fade { in_ms, out_ms } => {
+                if in_ms > 0.0 || out_ms > 0.0 {
+                    fade(mut c, in_ms, out_ms)
+                    known = .None
+                    done.push(.Fade { in_ms, out_ms })
+                }
+            }
+            .Loop { ms } => {
+                let folded = loop_crossfade(mut c, ms)
+                known = .None
+                done.push(.Loop { crossfade_ms: c.frames_to_ms(folded), seam: c.audio.seam_delta().to_f64() })
+            }
+            .Gain { db } => {
+                gain(mut c, db)
+                known = .None
+                done.push(.Gain { db })
+            }
+            .Normalize(opts) => {
+                let before = match std.mem.take(mut known) {
+                    .Some(l) => l
+                    .None => measure(c)
+                }
+                let r = level(mut c, before, opts)
+                done.push(.Normalize { target_lufs: opts.target_lufs, ceiling_db: opts.ceiling_db, gain_db: r.gain_db, limited: r.limited, on_target: r.on_target })
+            }
+            .VocalCut => {
+                vocal_cut(mut c)?
+                known = .None
+                done.push(.VocalCut)
+            }
+        }
+    }
+    Outcome { done }
+}
+
+/// Runs `steps` in order on `c`, on the calling thread. `measured` is the loudness of `c` as
+/// it comes in, when the caller already has it: a normalising step that comes before anything
+/// changes the sound then need not measure.
+pub fn run(mut c: Clip, steps: [Step], move measured: Option<Loudness>) -> Outcome fails { Error } {
+    run_with(mut c, steps, move measured,
+        { (x: Clip) -> Loudness => loudness(x) },
+        { (mut x: Clip, rate: u32) -> Option<Error> => try { resample(mut x, rate)?; Option<Error>.None } catch { Error { message } => .Some(Error { message }) } },
+        { (mut x: Clip, before: Loudness, opts: Normalize) -> Normalized => normalize(mut x, before, opts) })?
+}
+
+/// [[run]], measuring, resampling and limiting on every thread the scheduler has.
+pub fn run_par(mut c: Clip, steps: [Step], move measured: Option<Loudness>) -> Outcome needs { std.tasks.Tasks } fails { Error } {
+    run_with(mut c, steps, move measured,
+        { (x: Clip) -> Loudness => loudness_par(x) },
+        { (mut x: Clip, rate: u32) -> Option<Error> => try { resample_par(mut x, rate)?; Option<Error>.None } catch { Error { message } => .Some(Error { message }) } },
+        { (mut x: Clip, before: Loudness, opts: Normalize) -> Normalized => normalize_par(mut x, before, opts) })?
+}

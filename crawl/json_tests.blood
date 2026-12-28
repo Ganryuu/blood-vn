@@ -1,0 +1,46 @@
+namespace crawl
+
+test "a page is one line of JSON with every field a reader of the output relies on" {
+    let page = Page {
+        url: "http://site.example/a"
+        final_url: "http://site.example/b"
+        status: 200
+        content_type: "text/html"
+        bytes: 1234
+        fetch_ms: 56
+        depth: 2
+        title: "He said \"hi\"\n"
+        links: ["http://site.example/c", "http://site.example/d?x=1&y=2"]
+        media: [
+            Media { url: "http://site.example/i.png", kind: .Image, alt: "a <cat>", via: .Img }
+            Media { url: "http://site.example/s.ogg", kind: .Audio, alt: "", via: .Source }
+        ]
+        hints: [Hint { kind: .Words, value: "CC0" }, Hint { kind: .RelLicense, value: "http://site.example/terms" }]
+    }
+    let want = r#"{"url":"http://site.example/a","final_url":"http://site.example/b","status":200,"content_type":"text/html","bytes":1234,"fetch_ms":56,"depth":2,"title":"He said \"hi\"\n","links":["http://site.example/c","http://site.example/d?x=1&y=2"],"media":[{"url":"http://site.example/i.png","kind":"image","via":"img","alt":"a <cat>"},{"url":"http://site.example/s.ogg","kind":"audio","via":"source"}],"hints":[{"kind":"words","value":"CC0"},{"kind":"rel-license","value":"http://site.example/terms"}]}"#
+    assert page.json() == want
+}
+
+test "error and truncated appear only when there is something to say, and the body never" {
+    let failed = Page { url: "http://x.example/", final_url: "http://x.example/", error: "timed out", truncated: true, body: b"secret" }
+    assert failed.json() == r#"{"url":"http://x.example/","final_url":"http://x.example/","status":0,"content_type":"","bytes":0,"fetch_ms":0,"depth":0,"error":"timed out","truncated":true,"title":"","links":[],"media":[],"hints":[]}"#
+}
+
+test "every page line parses back as JSON" {
+    let page = Page { url: "http://x.example/\u{7f}", final_url: "http://x.example/", title: "タイトル \t tab", links: ["http://x.example/%E6%97%A5"] }
+    let line = page.json()
+    let cursor = std.json.Cursor.new(line)
+    assert cursor.field("status")?.as_u64()? == 0
+    assert !line.contains("\n")
+}
+
+test "the summary gives the rates a benchmark quotes" {
+    let s = Summary { pages: 50001, parsed: 50000, failed: 1, bytes: 72970722, elapsed_ms: 250, dials: 256, reuses: 49746, robots_fetched: 1, threads: 8 }
+    assert s.line() == "50001 pages (50000 read, 1 failed), 72970722 bytes in 0.250 s: 200004.0 pages/s, 278.3 MB/s, 256 connections for 50002 requests, 8 threads"
+    let out = std.bytes.Bytes.new()
+    s.push_json(mut out)
+    assert out.to_str()? == r#"{"summary":{"pages":50001,"parsed":50000,"failed":1,"bytes":72970722,"seconds":0.250,"pages_per_second":200004.0,"mb_per_second":278.3,"connections_opened":256,"requests_on_open_connections":49746,"robots_fetched":1,"threads":8,"skipped":{"robots":0,"out_of_scope":0,"too_deep":0,"over_budget":0,"not_pages":0}}}"#
+    let none = Summary {}
+    assert none.line().starts_with("0 pages (0 read, 0 failed), 0 bytes in 0.000 s: 0.0 pages/s, 0.0 MB/s")
+    assert Summary { threads: 1 }.line().ends_with("1 thread")
+}

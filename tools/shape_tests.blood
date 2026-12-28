@@ -1,0 +1,145 @@
+namespace tools
+
+priv fn sample_page() -> crawl.Page {
+    let media: Vec<crawl.Media> = []
+    for i in 0..30 {
+        media.push(crawl.Media { url: "http://site.example/img/$i.png", kind: crawl.Kind.Image, alt: if i == 0 { "the harbour at dusk" } else { "" }, via: crawl.Via.Img })
+    }
+    media.push(crawl.Media { url: "http://site.example/theme.ogg", kind: crawl.Kind.Audio, alt: "", via: crawl.Via.Audio })
+    let hints: Vec<crawl.Hint> = []
+    for i in 0..14 { hints.push(crawl.Hint { kind: crawl.HintKind.Words, value: "CC0 $i" }) }
+    crawl.Page {
+        url: "http://site.example/gallery"
+        final_url: "http://site.example/gallery"
+        status: 200
+        content_type: "text/html"
+        bytes: 5000
+        depth: 1
+        title: "Gallery"
+        links: ["http://site.example/a", "http://site.example/b", "http://site.example/c"]
+        media
+        hints
+        body: std.bytes.of_str("<html>never reported</html>")
+    }
+}
+
+test "a page is reported with its first media, its hints and counts, never its links or body" {
+    let item = page_item(sample_page(), 20)
+    assert item.url == "http://site.example/gallery" && item.final_url == "" && item.status == 200
+    assert item.title == "Gallery" && item.depth == 1
+    assert item.links == 3 && item.media_found == 31
+    assert item.media.len() == 20 && item.media[0] == MediaItem { url: "http://site.example/img/0.png", kind: "image", alt: "the harbour at dusk" }
+    assert item.hints.len() == 10 && item.hints[0] == HintItem { kind: "words", value: "CC0 0" }
+    assert item.error == "" && item.truncated is .None
+
+    let json = std.json.encode(item)
+    assert !json.contains("never reported") && !json.contains("site.example/a\"") && !json.contains("content_type")
+    // What is empty is left out, so a page costs few tokens.
+    assert !json.contains("final_url") && !json.contains("error") && !json.contains("truncated")
+    assert json.contains(r#"{"url":"http://site.example/img/1.png","kind":"image"}"#)
+    assert json.contains(r#""links":3,"media_found":31"#)
+
+    assert page_item(sample_page(), 0).media.len() == 0 && page_item(sample_page(), 0).media_found == 31
+    assert page_item(sample_page(), 100).media.len() == 31
+    assert page_item(sample_page(), 100).media[30].kind == "audio"
+}
+
+test "a redirect, a failure and a cut page say so" {
+    let moved = page_item(crawl.Page { url: "http://a.example/old", final_url: "https://a.example/new", status: 200, truncated: true }, 5)
+    assert moved.final_url == "https://a.example/new" && moved.truncated == .Some(true)
+    let dead = page_item(crawl.Page { url: "http://a.example/x", final_url: "http://a.example/x", error: "connection refused" }, 5)
+    assert dead.status == 0 && dead.error == "connection refused"
+    let json = std.json.encode(dead)
+    assert json == r#"{"url":"http://a.example/x","status":0,"depth":0,"links":0,"media_found":0,"error":"connection refused"}"#
+}
+
+test "a crawl adds its pages up and says why it stopped" {
+    let ok = page_item(sample_page(), 2)
+    let dead = page_item(crawl.Page { url: "http://site.example/x", final_url: "http://site.example/x", error: "timed out" }, 2)
+    let summary = crawl.Summary { pages: 2, parsed: 1, failed: 1, bytes: 5000, elapsed_ms: 1234, skips: crawl.Skips { robots: 3, out_of_scope: 7, too_deep: 1, over_budget: 4, not_pages: 31 } }
+    let done = crawl_done([ok, dead], summary, "")
+    assert done.pages.len() == 2 && done.fetched == 1 && done.failed == 1 && done.media_found == 31
+    assert done.bytes == 5000 && done.elapsed_ms == 1234
+    assert done.skipped == Skipped { by_robots_txt: 3, other_sites: 7, too_deep: 1, over_max_pages: 4, not_pages: 31 }
+    assert done.sentence() == "Crawled 2 pages (1 answered, 1 failed) in 1234 ms and found 31 media. robots.txt kept 3 addresses out."
+    assert !std.json.encode(done).contains("stopped_early")
+
+    let cut = crawl_done([], crawl.Summary {}, "max_seconds (5) was reached")
+    assert cut.sentence().ends_with("Stopped early: max_seconds (5) was reached.")
+    assert std.json.encode(cut).contains(r#""stopped_early":"max_seconds (5) was reached""#)
+}
+
+priv fn sample_report() -> pix.Report {
+    pix.Report {
+        input: "/real/root/in/hill.png"
+        output: "/real/root/out/hill.jpg"
+        in_format: "png", in_bytes: 2269609, in_width: 1280, in_height: 720, in_alpha: false
+        out_format: "jpeg", out_bytes: 167183, out_width: 1280, out_height: 720, out_alpha: false
+        settings: "quality 90, 4:2:0"
+        lossless: false
+        psnr_db: 33.68, ssim: 0.913, ms_ssim: 0.9905, max_delta: 35
+        meets_floor: true
+        ratio: 13.58, saved_percent: 92.6
+        decode_ms: 6.1, resize_ms: 0.0, encode_ms: 78.0, total_ms: 84.2
+        megapixels_per_second: 10.9
+        candidates: [pix.Candidate { format: "jpeg", settings: "quality 90, 4:2:0", bytes: 167183, lossless: false, psnr_db: 33.68, ssim: 0.913, ms_ssim: 0.9905, meets_floor: true }]
+    }
+}
+
+test "a compression is reported with the agent's paths and without the candidates" {
+    let c = compressed(sample_report(), "in/hill.png", "out/hill.jpg")
+    assert c.input == "in/hill.png" && c.output == "out/hill.jpg"
+    assert c.format == "jpeg" && c.bytes == 167183 && c.width == 1280 && c.height == 720
+    assert c.in_format == "png" && c.in_bytes == 2269609 && c.times_smaller == 13.58 && c.ms_ssim == 0.9905
+    let json = std.json.encode(c)
+    assert !json.contains("candidates") && !json.contains("/real/root")
+    assert c.sentence() == "Wrote out/hill.jpg: jpeg 1280x720, 167183 bytes (quality 90, 4:2:0); the input was png 1280x720, 2269609 bytes."
+
+    let kept = compressed(pix.Report { kept_input: true, ..sample_report() }, "a.jpg", "b.jpg")
+    assert kept.sentence().ends_with("so it was copied unchanged.")
+    let poor = compressed(pix.Report { meets_floor: false, ..sample_report() }, "a.jpg", "b.jpg")
+    assert poor.sentence().ends_with("raise quality or use format auto.")
+}
+
+test "dictionary entries and hits keep what a writer needs" {
+    let e = words.Entry {
+        dict: "JMdict [2026-12-27]", term: "守る", reading: "まもる", tags: "1 v5r vt", rules: "v5", score: 1999800,
+        glossary: ["to protect; to guard; to defend", "to keep (a promise)"], sequence: 1327120, term_tags: "ichi news5k",
+    }
+    let w = word_entry(e)
+    assert w == WordEntry { term: "守る", reading: "まもる", meanings: ["to protect; to guard; to defend", "to keep (a promise)"], tags: "1 v5r vt", score: 1999800, dictionary: "JMdict [2026-12-27]" }
+    let json = std.json.encode(w)
+    assert !json.contains("sequence") && !json.contains("term_tags") && !json.contains("rules")
+
+    let kana = word_entry(words.Entry { term: "これ", glossary: ["this"] })
+    assert std.json.encode(kana) == r#"{"term":"これ","meanings":["this"],"score":0,"dictionary":""}"#
+
+    let hit = word_hit(words.Hit { text: "守られた", start: 6, len: 12, chars: 4, base: "守る", chain: ["passive", "past"], more: true, entries: [e] })
+    assert hit.text == "守られた" && hit.chars == 4 && hit.base == "守る" && hit.inflections == ["passive", "past"] && hit.more
+    assert hit.entries.len() == 1 && hit.entries[0].reading == "まもる"
+    let plain = word_hit(words.Hit { text: "町", start: 0, len: 3, chars: 1, base: "町", chain: [], entries: [] })
+    assert !std.json.encode(plain).contains("inflections")
+}
+
+test "the hardest words come with the list the app's practise box takes" {
+    let list: Vec<words.SavedWord> = [
+        words.SavedWord { word: "約束", reading: "やくそく", meaning: "promise, vow", misses: 2 },
+        words.SavedWord { word: "守る", reading: "まもる", meaning: "to protect" },
+    ]
+    let out = hardest_of(move list)
+    assert out.words.len() == 2 && out.words[0].word == "約束"
+    assert out.practise == "約束:やくそく:promise; vow,守る:まもる:to protect"
+    assert hardest_of([]).practise == ""
+}
+
+test "an answer carries its sentence, and its facts both as text and as structure" {
+    let r = Reply.of("Two words.", Looked { term: "約束", entries: [] })
+    assert r.data == r#"{"term":"約束","entries":[]}"#
+    let result = r.result()
+    assert !result.is_error()
+    assert result.content == [mcp.Content.Text("Two words."), mcp.Content.Text(r#"{"term":"約束","entries":[]}"#)]
+    assert result.structured is .Some(facts) && facts.as_str() == r#"{"term":"約束","entries":[]}"#
+    // Facts that are not an object cannot be structured content: the sentence still arrives.
+    let odd = Reply { text: "Odd.", data: "[1,2]" }.result()
+    assert odd.content == [mcp.Content.Text("Odd.")] && odd.structured is .None
+}

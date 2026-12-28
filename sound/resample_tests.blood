@@ -1,0 +1,56 @@
+namespace sound
+
+/// The sound at another rate by `audio.PolyphaseResampler` alone, one frame at a time.
+priv fn reference(c: Clip, rate: u32) -> Vec<f32> {
+    let bank = audio.PolyphaseResampler.new(c.rate(), rate)
+    let n = audio.resampled_frames(c.frames(), c.rate(), rate)
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        let (l, r) = bank.sample_stereo(c.audio.samples, 0, c.frames(), i)
+        out.push(l)
+        out.push(r)
+    }
+    out
+}
+
+/// The largest difference between two sets of samples, or 9 if they differ in length.
+priv fn furthest(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() { return 9.0 }
+    let worst: f32 = 0.0
+    for i in 0..a.len() { worst = std.f32.max(worst, (a[i] - b[i]).abs()) }
+    worst
+}
+
+test "the fast resampler matches audio.PolyphaseResampler frame for frame" {
+    // Ratios whose phases are exact, ratios that blend two phases, and a long way down.
+    let pairs: [(u32, u32); 8] = [
+        (44100u32, 48000u32), (48000u32, 44100u32), (48000u32, 22050u32), (22050u32, 48000u32),
+        (16000u32, 44100u32), (32000u32, 48000u32), (48000u32, 8000u32), (44100u32, 48001u32),
+    ]
+    for p in pairs {
+        let (from, to) = p
+        let n = from.to_u64() / 4
+        let c = stereo(from, noise(n, 0.7, from.to_u64() + to.to_u64()), tone(from, 0.25, 997.0, 0.6))
+        let want = reference(c, to)
+        resample(mut c, to)?
+        assert c.rate() == to
+        // Floats summed in another order: the last bit or two of each sample.
+        assert furthest(c.audio.samples, want) < 2.0e-5
+    }
+}
+
+test "a ratio with no table, and a sound shorter than the filter, are left to audio" {
+    // 44101 to 96000 repeats only every 96000 frames.
+    let c = stereo(44101, noise(9000, 0.7, 1), tone(44101, 0.21, 440.0, 0.5))
+    let want = reference(c, 96000)
+    resample(mut c, 96000)?
+    assert furthest(c.audio.samples, want) == 0.0
+    // Twenty frames against a filter 64 wide: every frame is an edge.
+    let tiny = Clip.from_mono(44100, noise(20, 0.5, 3))
+    let exact = reference(tiny, 48000)
+    resample(mut tiny, 48000)?
+    assert tiny.frames() == 22 && furthest(tiny.audio.samples, exact) == 0.0
+    let none = Clip.from_mono(44100, hush(0))
+    resample(mut none, 48000)?
+    assert none.frames() == 0 && none.rate() == 48000u32
+}

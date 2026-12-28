@@ -1,0 +1,14 @@
+/// The same window on `ui.app.run`, for comparison. See `main.blood`.
+namespace repro.app
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let s = repro.State { start_ns: std.perf.now_ns(), log: [] }
+    provide { ui.WindowHost } {
+        ui.app.run("timer repro", 320.0, 140.0, move s, repro.draw, { mut s, move msg, mut cmds =>
+            if msg == repro.Msg.Tick { s.ticks += 1 }
+            let ms = (std.perf.now_ns() - s.start_ns) / 1000000
+            std.sys.Stdio.eprintln("$ms ms: $msg")
+            if msg == repro.Msg.Quit { cmds.quit() } else { cmds.after(std.time.millis(200), repro.Msg.Tick) }
+        })
+    }
+}

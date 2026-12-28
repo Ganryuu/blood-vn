@@ -1,0 +1,429 @@
+/// `blood-vn-measure words all`: `blood-vn-words` measured against a real dictionary, printing
+/// every number `words/README.md` quotes. The program is run from outside, as a user runs it;
+/// its `bench-lookup` and `bench-scan` commands time the calls inside one process.
+namespace measure
+
+/// The number in a bank's file name, `term_bank_12.json`.
+priv fn bank_number(name: str) -> Option<u64> {
+    if !name.starts_with("term_bank_") || !name.ends_with(".json") { return .None }
+    whole(name["term_bank_".len()..name.len() - ".json".len()])
+}
+
+/// The terms a lookup benchmark asks for, and what a correct store answers.
+pub struct Sample {
+    /// Every term to look up, shuffled: the sampled ones and the absent ones.
+    pub terms: Vec<str>
+    /// The ones no dictionary holds.
+    pub absent: Vec<str>
+    /// How many of `terms` a correct store finds.
+    pub found: u64
+    /// How many entries a correct store returns for `terms` in all.
+    pub entries: u64
+}
+
+/// Collects the sample from a dictionary's rows, fed in the archive's order.
+pub struct Sampler {
+    priv row: u64 = 0
+    priv count: Map<str, u64> = Map.new()
+    priv seen: Set<str> = Set.new()
+    priv picked: Vec<str> = []
+}
+
+priv fn Sampler.counted(mut s: Sampler, text: str) {
+    let n = s.count.lookup(text) ?? 0
+    s.count.insert(text.clone(), n + 1)
+}
+
+priv fn Sampler.pick(mut s: Sampler, text: str) {
+    if !text.is_empty() && s.seen.insert(text.clone()) { s.picked.push(text.clone()) }
+}
+
+/// One row of a term bank: an entry is found under its term, and under its reading when it has
+/// one that differs. Every 53rd row gives its term and reading to the sample.
+pub fn Sampler.add(mut s: Sampler, term: str, reading: str) {
+    s.counted(term)
+    if !reading.is_empty() && reading != term { s.counted(reading) }
+    if s.row % 53 == 0 {
+        s.pick(term)
+        s.pick(reading)
+    }
+    s.row += 1
+}
+
+/// The sample: the picked terms, and with them every tenth one again with a mark no dictionary
+/// has after it, all in an order drawn from a fixed seed.
+pub fn Sampler.finish(move s: Sampler) -> Sample {
+    let terms = s.picked.clone()
+    let absent: Vec<str> = []
+    for i in 0..s.picked.len() {
+        if i % 10 == 0 { absent.push("${s.picked[i]}〓") }
+    }
+    for t in absent { terms.push(t.clone()) }
+    let dice = Twister.seeded(7)
+    dice.shuffle(mut terms)
+    let found: u64 = 0
+    let entries: u64 = 0
+    for t in terms {
+        let n = s.count.lookup(t) ?? 0
+        if n > 0 { found += 1 }
+        entries += n
+    }
+    Sample { terms, absent, found, entries }
+}
+
+priv fn write_lines(path: str, lines: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    for line in lines {
+        out.push_str(line)
+        out.push_byte('\n')
+    }
+    overwrite(path, out)?
+}
+
+/// Limits for reading a dictionary archive: far above any real dictionary, and still bounded.
+priv fn archive_limits() -> zip.Options {
+    zip.Options {
+        max_entries: 65_536,
+        max_archive_bytes: 2_147_483_648,
+        max_entry_bytes: 536_870_912,
+        max_inflated_bytes: 68_719_476_736,
+        max_inflate_bytes: 536_870_912,
+    }
+}
+
+/// What the archive at `zip_path` holds: the sample of its term rows, and how many bytes of
+/// JSON it is once opened.
+priv fn sample_of(zip_path: str) -> (Sample, u64) needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let packed = std.sys.Fs.read(zip_path)?
+    let archive = zip.Archive.from_bytes_with(packed, archive_limits()) catch {
+        e => fail Failed { why: "$zip_path is not a zip archive this program can read: $e" }
+    }
+    let banks: Vec<(u64, str)> = []
+    let json_bytes: u64 = 0
+    for entry in archive.entries() {
+        if entry.path.ends_with(".json") { json_bytes += entry.uncompressed_size }
+        if bank_number(entry.path) is .Some(n) { banks.push((n, entry.path.clone())) }
+    }
+    if banks.is_empty() { fail Failed { why: "no term_bank_N.json in $zip_path" } }
+    banks.sort_by_key { b => b.0 }
+    let sampler = Sampler {}
+    let scratch = zip.DecodeScratch.new()
+    let bank: Vec<u8> = []
+    for b in banks {
+        bank.clear()
+        let _ = archive.bytes_into(b.1, archive_limits(), mut scratch, mut bank) catch {
+            e => fail Failed { why: "${b.1} in $zip_path could not be unpacked: $e" }
+        }
+        try {
+            let rows = std.json.Cursor.new(bank)
+            loop {
+                let .Some(row) = rows.next_elem()? else { break }
+                sampler.add(row.index(0)?.as_str()?, row.index(1)?.as_str()?)
+            }
+        } catch { std.json.Bad { .. } => fail Failed { why: "${b.1} in $zip_path is not a list of term rows" } }
+    }
+    (sampler.finish(), json_bytes)
+}
+
+/// Appends the `text` of every object in the JSON at `at` to `out`, one a line, an object
+/// before the objects inside it: every line a reader of the story sees.
+pub fn push_texts(at: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    match at.kind()? {
+        .Object => {
+            if at.get_field("text")? is .Some(text) {
+                if text.kind()? is .Str {
+                    out.push_str(text.as_str()?)
+                    out.push_byte('\n')
+                }
+            }
+            let fields = at
+            loop {
+                let .Some(field) = fields.next_field()? else { break }
+                push_texts(field.value, mut out)?
+            }
+        }
+        .Array => {
+            let items = at
+            loop {
+                let .Some(item) = items.next_elem()? else { break }
+                push_texts(item, mut out)?
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Asks the kernel to drop its cached pages of every file in `dir` (`posix_fadvise`), so that
+/// the next read comes from disk. Needs no root.
+priv fn evict(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in files_in(dir)? {
+        let fd = std.sys.Fs.open(std.path.join(dir, name), .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.advise_file(fd.borrow(), 0, 0, .DontNeed)?
+    }
+}
+
+/// Times `n` whole runs of `argv`, start to exit, its output thrown away. With a folder in
+/// `cold`, that folder's cached pages are dropped before each run.
+priv fn whole_runs(n: u64, cold: str, argv: [str]) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed, std.sys.IoError } {
+    let cmd = program(argv, "")
+    cmd.stdout = .Null
+    cmd.stderr = .Inherit
+    let times: Vec<f64> = []
+    for _ in 0..n {
+        if !cold.is_empty() { evict(cold)? }
+        let start = std.perf.now_ns()
+        let out = finish(cmd)?
+        times.push(ms_since(start))
+        if !exited_zero(out) { fail Failed { why: "`${argv[0]}` ended with status ${status_text(out.status)}" } }
+    }
+    ascending(mut times)
+    "   $n runs: min ${fixed(times[0], 2)} ms, median ${fixed(median(times), 2)} ms, p90 ${fixed(at_part(times, 0.9), 2)} ms, max ${fixed(times[n - 1], 2)} ms"
+}
+
+/// What a program printed, and the line GNU `time` wrote about it in `format`.
+priv fn under_time(format: str, argv: [str]) -> (str, str) needs { std.sys.Process } fails { Failed } {
+    let cmd = program(["/usr/bin/time", "-f", format.clone()], "")
+    for a in argv { cmd.args.push(a.clone()) }
+    let out = succeed(cmd)?
+    // The program's own messages come first; the line `time` adds is the last.
+    let line: str = ""
+    for l in out.stderr.lines() {
+        if !l.trim().is_empty() { line = l.clone() }
+    }
+    (out.stdout, line)
+}
+
+/// One number to show from a program's JSON report: the name to show it under, the member it
+/// is in when it is not at the top, and its own name there. With `per` above 1 it is a whole
+/// number, shown divided by `per` and rounded down.
+priv struct Pick {
+    name: str
+    inside: str = ""
+    key: str
+    per: u64 = 1
+}
+
+/// The picked numbers of `report` as one line of JSON, each as the program wrote it.
+pub fn picked(report: str, picks: [Pick]) -> str fails { Failed } {
+    let out: str = "{"
+    for i in 0..picks.len() {
+        let pick = picks[i]
+        let raw = try {
+            let top = std.json.Cursor.new(report)
+            let at = if pick.inside.is_empty() { top.field(pick.key)? } else { top.field(pick.inside)?.field(pick.key)? }
+            std.text.from_utf8_lossy(at.raw()?)
+        } catch { std.json.Bad { .. } => fail Failed { why: "no `${pick.key}` in what was printed: ${report.trim()}" } }
+        if i > 0 { out.push(",") }
+        out.push("\"${pick.name}\":")
+        if pick.per > 1 {
+            let .Some(n) = whole(raw) else { fail Failed { why: "`${pick.key}` is not a whole number: $raw" } }
+            out.push("${n / pick.per}")
+        } else {
+            out.push(raw)
+        }
+    }
+    out.push("}")
+    out
+}
+
+/// A number from the report's `warm` pass (the best pass after the first), under `name`.
+priv fn warm(name: str, key: str) -> Pick {
+    Pick { name: name.clone(), inside: "warm", key: key.clone() }
+}
+
+/// A number from the report's first pass, under its own name.
+priv fn first(key: str) -> Pick {
+    Pick { name: key.clone(), inside: "first", key: key.clone() }
+}
+
+priv fn top(key: str) -> Pick {
+    Pick { name: key.clone(), key: key.clone() }
+}
+
+/// The bytes of the files in `dir` and in the folders inside it (what `du -sb` counts).
+priv fn bytes_on_disk(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    for entry in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, entry.name)
+        sum += if entry.kind is .Dir { bytes_on_disk(path)? } else { size_of(path)? }
+    }
+    sum
+}
+
+/// The first folder in `dir`, by name.
+priv fn first_dir(dir: str) -> str needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind is .Dir { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    if names.is_empty() { fail Failed { why: "the import left no dictionary in $dir" } }
+    std.path.join(dir, names[0])
+}
+
+/// `words all TOOL DICT.zip WORK`: TOOL is `bin/blood-vn-words` and DICT.zip a Yomitan
+/// dictionary archive. WORK receives the store, the sampled terms and the story's lines; the
+/// story is `stories/last-sky/story.json` under the folder this is run from, or the file the
+/// variable `STORY` names. For Linux: it reads /proc, and needs GNU /usr/bin/time.
+priv fn words_all(tool_path: str, zip_path: str, work: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let tool = std.sys.Fs.resolve(tool_path)?
+    let story = std.sys.Env.var("STORY") ?? "stories/last-sky/story.json"
+    std.sys.Fs.make_dir_all(work)?
+    let data = std.path.join(work, "data")
+    let terms = std.path.join(work, "terms.txt")
+    let absent = std.path.join(work, "absent.txt")
+    let lines = std.path.join(work, "lines.txt")
+    let eat = "食べる"
+    let was_not_made_to_eat = "食べさせられなかった"
+
+    say("\n== machine")?
+    let cpu = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/cpuinfo")?)
+    let model: str = "unknown processor"
+    let threads: u64 = 0
+    for line in cpu.lines() {
+        if line.starts_with("processor") { threads += 1 }
+        if line.starts_with("model name") && model == "unknown processor" {
+            let parts = line.split(": ")
+            if parts.len() > 1 { model = parts[1].trim().clone() }
+        }
+    }
+    say(model)?
+    let load = load_average().split(" ")
+    say("$threads threads, load average ${if load.len() >= 3 { "${load[0]} ${load[1]} ${load[2]}" } else { "unknown" }}")?
+    say("binary: ${size_of(tool)?} bytes")?
+
+    say("\n== import, five times into an empty folder")?
+    for _ in 0..5 {
+        if std.sys.Fs.exists(data)? { std.sys.Fs.remove_tree(data)? }
+        let run = under_time("   peak memory %M KiB, wall %e s, user %U s, system %S s", [tool.clone(), "--data", data.clone(), "import", zip_path.clone()])?
+        say(run.1)?
+        say(picked(run.0, [
+            Pick { name: "rows", inside: "dict", key: "entries" },
+            Pick { name: "keys", inside: "dict", key: "keys" },
+            top("seconds"),
+            top("rows_per_second"),
+        ])?)?
+    }
+    let dict = first_dir(std.path.join(data, "dicts"))?
+
+    say("\n== size on disk")?
+    let sampled = sample_of(zip_path)?
+    let sample = sampled.0
+    let tables: u64 = 0
+    for name in files_in(dict)? {
+        if name.ends_with(".sst") { tables += 1 }
+    }
+    say("archive:        ${size_of(zip_path)?} bytes")?
+    say("store:          ${bytes_on_disk(dict)?} bytes in $tables table files")?
+    say("archive opened: ${sampled.1} bytes of JSON")?
+
+    say("\n== terms to look up: every 53rd row's term and reading, plus one absent term in ten")?
+    write_lines(terms, sample.terms)?
+    write_lines(absent, sample.absent)?
+    say("   ${sample.terms.len()} terms; a correct store finds ${sample.found} of them and returns ${sample.entries} entries")?
+
+    say("\n== lookup, warm: 20 passes over the terms, five runs (found and entries must match the line above)")?
+    for _ in 0..5 {
+        let report = succeed(program([tool.clone(), "--data", data.clone(), "bench-lookup", terms.clone(), "--rounds", "20"], ""))?.stdout
+        say(picked(report, [
+            top("found"),
+            top("entries"),
+            Pick { name: "open_us", key: "open_ns", per: 1000 },
+            warm("mean_ns", "mean_ns"),
+            warm("median_ns", "median_ns"),
+            warm("p99_ns", "p99_ns"),
+            warm("per_second", "per_second"),
+        ])?)?
+    }
+
+    say("\n== lookup, warm, absent terms only")?
+    let none = succeed(program([tool.clone(), "--data", data.clone(), "bench-lookup", absent.clone(), "--rounds", "20"], ""))?.stdout
+    say(picked(none, [top("terms"), top("found"), warm("mean_ns", "mean_ns"), warm("p99_ns", "p99_ns"), warm("per_second", "per_second")])?)?
+
+    say("\n== lookup, cold: page cache dropped, then the first pass over the terms, three runs")?
+    for _ in 0..3 {
+        evict(dict)?
+        let report = succeed(program([tool.clone(), "--data", data.clone(), "bench-lookup", terms.clone(), "--rounds", "2"], ""))?.stdout
+        say(picked(report, [
+            Pick { name: "total_ms", inside: "first", key: "total_ns", per: 1000000 },
+            first("mean_ns"),
+            first("median_ns"),
+            first("p99_ns"),
+            first("per_second"),
+        ])?)?
+    }
+
+    say("\n== story lines")?
+    let texts = std.bytes.Bytes.new()
+    let told = std.sys.Fs.read(story)?
+    push_texts(std.json.Cursor.new(told), mut texts) catch { std.json.Bad { .. } => fail Failed { why: "$story is not a story this program can read" } }
+    overwrite(lines, texts)?
+    let line_count: u64 = 0
+    for b in texts.view_of() {
+        if b == '\n' { line_count += 1 }
+    }
+    say("   $line_count lines from $story")?
+
+    say("\n== scan, warm: at every character of every line, 20 passes, five runs")?
+    for _ in 0..5 {
+        let report = succeed(program([tool.clone(), "--data", data.clone(), "bench-scan", lines.clone(), "--rounds", "20"], ""))?.stdout
+        say(picked(report, [
+            warm("scans", "calls"),
+            Pick { name: "with_a_match", key: "hits" },
+            top("entries"),
+            warm("mean_ns", "mean_ns"),
+            warm("median_ns", "median_ns"),
+            warm("p99_ns", "p99_ns"),
+            warm("per_second", "per_second"),
+            Pick { name: "whole_line_mean_ns", inside: "sentence", key: "mean_ns" },
+            top("words"),
+        ])?)?
+    }
+
+    say("\n== scan, cold: page cache dropped, then the first pass, three runs")?
+    for _ in 0..3 {
+        evict(dict)?
+        let report = succeed(program([tool.clone(), "--data", data.clone(), "bench-scan", lines.clone(), "--rounds", "2"], ""))?.stdout
+        say(picked(report, [
+            Pick { name: "total_ms", inside: "first", key: "total_ns", per: 1000000 },
+            first("mean_ns"),
+            first("median_ns"),
+            first("p99_ns"),
+        ])?)?
+    }
+
+    say("\n== one command, start to exit")?
+    let lookup: Vec<str> = [tool.clone(), "--data", data.clone(), "lookup", eat.clone()]
+    let scan: Vec<str> = [tool.clone(), "--data", data.clone(), "scan", was_not_made_to_eat.clone()]
+    say("lookup $eat, warm:")?
+    say(whole_runs(500, "", lookup)?)?
+    say("scan $was_not_made_to_eat, warm:")?
+    say(whole_runs(500, "", scan)?)?
+    say("lookup $eat, page cache dropped before each run:")?
+    say(whole_runs(50, dict, lookup)?)?
+    say("an empty program (/bin/true), for the cost of starting any process:")?
+    say(whole_runs(500, "", ["/bin/true"])?)?
+
+    say("\n== peak memory of one command")?
+    say("   lookup $eat: ${peak_kib(program(lookup, ""))?} KiB")?
+    say("   scan $was_not_made_to_eat: ${peak_kib(program(scan, ""))?} KiB")?
+    say("   bench-lookup over all the terms, 20 passes: ${peak_kib(program([tool.clone(), "--data", data.clone(), "bench-lookup", terms.clone(), "--rounds", "20"], ""))?} KiB")?
+    say("   /bin/true: ${peak_kib(program(["/bin/true"], ""))?} KiB")?
+
+    say("\n== the same dictionary, compressed")?
+    let packed = std.path.join(work, "packed")
+    if std.sys.Fs.exists(packed)? { std.sys.Fs.remove_tree(packed)? }
+    let run = under_time("   peak memory %M KiB, wall %e s", [tool.clone(), "--data", packed.clone(), "import", zip_path.clone(), "--compress"])?
+    say(run.1)?
+    say(picked(run.0, [Pick { name: "bytes", inside: "dict", key: "bytes" }, top("seconds")])?)?
+    let looked = succeed(program([tool.clone(), "--data", packed.clone(), "bench-lookup", terms.clone(), "--rounds", "10"], ""))?.stdout
+    say(picked(looked, [warm("lookup_mean_ns", "mean_ns"), warm("median_ns", "median_ns"), warm("p99_ns", "p99_ns"), warm("per_second", "per_second")])?)?
+    let scanned = succeed(program([tool.clone(), "--data", packed.clone(), "bench-scan", lines.clone(), "--rounds", "10"], ""))?.stdout
+    say(picked(scanned, [warm("scan_mean_ns", "mean_ns"), warm("median_ns", "median_ns"), warm("p99_ns", "p99_ns")])?)?
+
+    say("\n== done: the store is in $data")?
+}

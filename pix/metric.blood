@@ -1,0 +1,336 @@
+/// How far a compressed picture is from the one it was made from.
+///
+/// Three numbers, all computed on straight RGBA8 with colour weighted by alpha, so the colour
+/// hidden under a transparent pixel never counts:
+///
+/// - PSNR in decibels, from the mean squared error over the channels that carry something
+///   (three when both pictures are opaque, four otherwise).
+/// - SSIM on luma, over 8x8 windows that step by 4, built from one pass of 4x4 block sums.
+/// - Multi-scale SSIM (Wang, Simoncelli and Bovik, 2003): the same windows at five scales,
+///   each half the one before. The one `pix` decides by.
+///
+/// A picture with transparency also gets both SSIMs of its alpha plane; the lower is kept.
+namespace pix
+
+/// The PSNR reported for two identical pictures, where the true value is infinite.
+pub const PSNR_IDENTICAL: f64 = 100.0
+
+/// How close `actual` is to `expected`. Higher is closer for the first three.
+@derive(Copy, Show)
+pub struct Quality {
+    /// Peak signal-to-noise ratio in dB; `PSNR_IDENTICAL` when nothing differs.
+    pub psnr_db: f64
+    /// Structural similarity, 1.0 when nothing differs.
+    pub ssim: f64
+    /// Multi-scale structural similarity, 1.0 when nothing differs.
+    pub ms_ssim: f64
+    /// The largest difference in any one channel of any one pixel, 0 to 255.
+    pub max_delta: u8
+}
+
+/// The quality of a copy that is the same picture, pixel for pixel.
+pub fn Quality.identical() -> Quality {
+    Quality { psnr_db: PSNR_IDENTICAL, ssim: 1.0, ms_ssim: 1.0, max_delta: 0 }
+}
+
+/// True when every pixel has alpha 255.
+pub fn is_opaque(img: view image.Image) -> bool {
+    image.opaque_fast(img.pixels.view_of())
+}
+
+priv fn same_shape(a: view image.Image, b: view image.Image) -> bool {
+    let n = a.w.to_u64() * a.h.to_u64() * 4
+    a.w == b.w && a.h == b.h && a.pixels.len() == n && b.pixels.len() == n
+}
+
+/// Sum of squared colour differences when neither picture has transparency, and the largest
+/// single difference. Sixteen bytes a step: absolute differences as bytes, widened to 16 bits
+/// and squared in pairs. Both alphas are 255, so the alpha lanes add nothing.
+priv fn squared_error_opaque(e: [u8], a: [u8]) -> (u64, u8) {
+    let n = e.len()
+    let total: u64 = 0
+    let worst_lanes = std.simd.u8x16.splat(0)
+    let sums = std.simd.i32x8.splat(0)
+    let pending: u64 = 0
+    let at: u64 = 0
+    while at + 16 <= n {
+        let x = std.simd.u8x16.load(e, at)
+        let y = std.simd.u8x16.load(a, at)
+        let d = x.sat_sub(y) | y.sat_sub(x)
+        worst_lanes = worst_lanes.max(d)
+        let wide = std.simd.i16x16.widen_u8(d)
+        sums = sums.wrapping_add(std.simd.i16x16.madd(wide, wide))
+        pending += 1
+        // A lane gains at most 2 * 255 * 255 a step: empty it long before 31 bits fill.
+        if pending == 8192 {
+            for lane in sums.to_array() { total += lane.to_u64() }
+            sums = std.simd.i32x8.splat(0)
+            pending = 0
+        }
+        at += 16
+    }
+    for lane in sums.to_array() { total += lane.to_u64() }
+    let worst: u8 = 0
+    for lane in worst_lanes.to_array() {
+        if lane > worst { worst = lane }
+    }
+    while at + 4 <= n {
+        for c in 0..3u64 {
+            let d = if e[at + c] > a[at + c] { e[at + c] - a[at + c] } else { a[at + c] - e[at + c] }
+            total += d.to_u64() * d.to_u64()
+            if d > worst { worst = d }
+        }
+        at += 4
+    }
+    (total, worst)
+}
+
+/// Sum of squared differences of premultiplied colour (scaled by 255 * 255) and of alpha.
+priv fn squared_error_alpha(e: [u8], a: [u8]) -> (u64, u64, u8) {
+    let colour: u64 = 0
+    let alpha: u64 = 0
+    let worst: i64 = 0
+    let n = e.len()
+    let at: u64 = 0
+    while at + 4 <= n {
+        let ea = e[at + 3].to_i64()
+        let aa = a[at + 3].to_i64()
+        let da = ea - aa
+        alpha += (da * da).to_u64()
+        if da.abs() > worst { worst = da.abs() }
+        for c in 0..3u64 {
+            let d = e[at + c].to_i64() * ea - a[at + c].to_i64() * aa
+            colour += (d * d).to_u64()
+            // In units of one channel step, rounded up, so a visible change never reads as 0.
+            let step = (d.abs() + 254) / 255
+            if step > worst { worst = step }
+        }
+        at += 4
+    }
+    (colour, alpha, worst.to_u8())
+}
+
+priv fn psnr_of(mse: f64) -> f64 {
+    if mse <= 0.0 { return PSNR_IDENTICAL }
+    std.num.min(PSNR_IDENTICAL, 10.0 * std.f64.log10(65025.0 / mse))
+}
+
+/// Luma of each pixel, with colour weighted by alpha.
+priv fn luma_plane(px: [u8], opaque: bool) -> Vec<u8> {
+    let n = px.len() / 4
+    let out: Vec<u8> = Vec.filled(n, 0)
+    let dst = out.view_of_mut()
+    for i in 0..n {
+        let at = i * 4
+        let y = (px[at].to_u32() * 77 + px[at + 1].to_u32() * 150 + px[at + 2].to_u32() * 29 + 128) >> 8
+        dst[i] = if opaque { y.to_u8() } else { ((y * px[at + 3].to_u32() + 127) / 255).to_u8() }
+    }
+    out
+}
+
+priv fn alpha_plane(px: [u8]) -> Vec<u8> {
+    let n = px.len() / 4
+    let out: Vec<u8> = Vec.filled(n, 0)
+    let dst = out.view_of_mut()
+    for i in 0..n { dst[i] = px[i * 4 + 3] }
+    out
+}
+
+/// SSIM of one window from its sums, and its contrast-and-structure part alone (SSIM without
+/// the luminance term). `s1` and `s2` are the sums of each plane, `ss` the sum of both planes'
+/// squares, `s12` the sum of products, over `count` samples.
+priv fn ssim_window(s1: u64, s2: u64, ss: u64, s12: u64, count: u64) -> (f64, f64) {
+    let n = count.to_f64()
+    let c1 = 6.5025 * n * n
+    let c2 = 58.5225 * n * (n - 1.0)
+    let a = s1.to_f64()
+    let b = s2.to_f64()
+    let vars = ss.to_f64() * n - a * a - b * b
+    let covar = s12.to_f64() * n - a * b
+    let structure = (2.0 * covar + c2) / (vars + c2)
+    (structure * (2.0 * a * b + c1) / (a * a + b * b + c1), structure)
+}
+
+/// Mean SSIM of two planes of the same size, and the mean of its contrast-and-structure part.
+/// Pictures under 8 pixels on a side are one window.
+priv fn ssim_planes(x: [u8], y: [u8], w: u64, h: u64) -> (f64, f64) {
+    if w == 0 || h == 0 { return (1.0, 1.0) }
+    if w < 8 || h < 8 {
+        let s1: u64 = 0
+        let s2: u64 = 0
+        let ss: u64 = 0
+        let s12: u64 = 0
+        for i in 0..w * h {
+            let p = x[i].to_u64()
+            let q = y[i].to_u64()
+            s1 += p
+            s2 += q
+            ss += p * p + q * q
+            s12 += p * q
+        }
+        if w * h < 2 { return if s1 == s2 { (1.0, 1.0) } else { (0.0, 0.0) } }
+        return ssim_window(s1, s2, ss, s12, w * h)
+    }
+    let bw = w / 4
+    let bh = h / 4
+    // Four sums per 4x4 block: s1, s2, ss, s12.
+    let sums: Vec<u32> = Vec.filled(bw * bh * 4, 0)
+    let cells = sums.view_of_mut()
+    for by in 0..bh {
+        for bx in 0..bw {
+            let s1: u32 = 0
+            let s2: u32 = 0
+            let ss: u32 = 0
+            let s12: u32 = 0
+            for dy in 0..4u64 {
+                let row = (by * 4 + dy) * w + bx * 4
+                for dx in 0..4u64 {
+                    let p = x[row + dx].to_u32()
+                    let q = y[row + dx].to_u32()
+                    s1 += p
+                    s2 += q
+                    ss += p * p + q * q
+                    s12 += p * q
+                }
+            }
+            let at = (by * bw + bx) * 4
+            cells[at] = s1
+            cells[at + 1] = s2
+            cells[at + 2] = ss
+            cells[at + 3] = s12
+        }
+    }
+    let total: f64 = 0.0
+    let structure: f64 = 0.0
+    let windows: u64 = 0
+    for by in 0..bh - 1 {
+        for bx in 0..bw - 1 {
+            let a = (by * bw + bx) * 4
+            let b = a + 4
+            let c = a + bw * 4
+            let d = c + 4
+            let s1 = cells[a].to_u64() + cells[b].to_u64() + cells[c].to_u64() + cells[d].to_u64()
+            let s2 = cells[a + 1].to_u64() + cells[b + 1].to_u64() + cells[c + 1].to_u64() + cells[d + 1].to_u64()
+            let ss = cells[a + 2].to_u64() + cells[b + 2].to_u64() + cells[c + 2].to_u64() + cells[d + 2].to_u64()
+            let s12 = cells[a + 3].to_u64() + cells[b + 3].to_u64() + cells[c + 3].to_u64() + cells[d + 3].to_u64()
+            let (whole, part) = ssim_window(s1, s2, ss, s12, 64)
+            total += whole
+            structure += part
+            windows += 1
+        }
+    }
+    (total / windows.to_f64(), structure / windows.to_f64())
+}
+
+/// A plane at half the size each way: every sample the rounded mean of a 2x2 block.
+priv fn halved(x: [u8], w: u64, h: u64) -> Vec<u8> {
+    let hw = w / 2
+    let hh = h / 2
+    let out: Vec<u8> = Vec.filled(hw * hh, 0)
+    let dst = out.view_of_mut()
+    for y in 0..hh {
+        let top = y * 2 * w
+        let bottom = top + w
+        for i in 0..hw {
+            let sum = x[top + i * 2].to_u32() + x[top + i * 2 + 1].to_u32() + x[bottom + i * 2].to_u32() + x[bottom + i * 2 + 1].to_u32()
+            dst[y * hw + i] = ((sum + 2) / 4).to_u8()
+        }
+    }
+    out
+}
+
+/// The weight of each scale in multi-scale SSIM, finest first (Wang, Simoncelli and Bovik, 2003).
+priv const SCALE_WEIGHTS: [f64; 5] = [0.0448, 0.2856, 0.3001, 0.2363, 0.1333]
+
+/// Plain SSIM and multi-scale SSIM of two planes. Multi-scale compares contrast and structure
+/// at up to five scales, each half the one before, and luminance at the coarsest; its finest
+/// scale is the plain SSIM pass, so both come from the same work. A picture too small for
+/// five scales uses as many as leave 8 pixels a side, with their weights scaled up to sum
+/// to one.
+priv fn structural_planes(x: [u8], y: [u8], w: u64, h: u64) -> (f64, f64) {
+    let scales: u64 = 1
+    while scales < 5 && (w >> scales) >= 8 && (h >> scales) >= 8 { scales += 1 }
+    let weight_sum: f64 = 0.0
+    for k in 0..scales { weight_sum += SCALE_WEIGHTS[k] }
+    let (single, first_part) = ssim_planes(x, y, w, h)
+    if scales == 1 { return (single, std.num.max(single, 0.0)) }
+    // A window can score below zero; a power of that has no meaning, so it floors at 0.
+    let multi = std.f64.pow(std.num.max(first_part, 0.0), SCALE_WEIGHTS[0] / weight_sum)
+    let a = halved(x, w, h)
+    let b = halved(y, w, h)
+    let cw = w / 2
+    let ch = h / 2
+    for k in 1..scales {
+        let (whole, part) = ssim_planes(a, b, cw, ch)
+        let term = if k + 1 == scales { whole } else { part }
+        multi *= std.f64.pow(std.num.max(term, 0.0), SCALE_WEIGHTS[k] / weight_sum)
+        if k + 1 < scales {
+            let next_a = halved(a, cw, ch)
+            let next_b = halved(b, cw, ch)
+            a = next_a
+            b = next_b
+            cw /= 2
+            ch /= 2
+        }
+    }
+    (single, multi)
+}
+
+/// Plain and multi-scale SSIM of two pictures already known to be the same shape. With
+/// transparency, each is the lower of its value on colour and on the alpha plane.
+priv fn structural(expected: view image.Image, actual: view image.Image) -> (f64, f64) {
+    let opaque = is_opaque(expected) && is_opaque(actual)
+    let w = expected.w.to_u64()
+    let h = expected.h.to_u64()
+    let (single, multi) = structural_planes(luma_plane(expected.pixels, opaque), luma_plane(actual.pixels, opaque), w, h)
+    if opaque { return (single, multi) }
+    let (alpha_single, alpha_multi) = structural_planes(alpha_plane(expected.pixels), alpha_plane(actual.pixels), w, h)
+    (std.num.min(single, alpha_single), std.num.min(multi, alpha_multi))
+}
+
+/// Structural similarity of two pictures of the same size, 1.0 for identical ones.
+/// Fails `Unsupported` when the sizes differ and `Malformed` when a buffer is the wrong length.
+pub fn ssim(expected: view image.Image, actual: view image.Image) -> f64 fails { image.Error } {
+    if expected.w != actual.w || expected.h != actual.h { fail image.Error.Unsupported }
+    if !same_shape(expected, actual) { fail image.Error.Malformed }
+    let opaque = is_opaque(expected) && is_opaque(actual)
+    let w = expected.w.to_u64()
+    let h = expected.h.to_u64()
+    let (colour, _) = ssim_planes(luma_plane(expected.pixels, opaque), luma_plane(actual.pixels, opaque), w, h)
+    if opaque { return colour }
+    let (alpha, _) = ssim_planes(alpha_plane(expected.pixels), alpha_plane(actual.pixels), w, h)
+    std.num.min(colour, alpha)
+}
+
+/// Multi-scale structural similarity of two pictures of the same size, 1.0 for identical
+/// ones. Closer to what an eye makes of a picture than `ssim` or `psnr`: fine grain that a
+/// codec smooths away costs little, blocks and bands cost a lot. Fails like `ssim`.
+pub fn ms_ssim(expected: view image.Image, actual: view image.Image) -> f64 fails { image.Error } {
+    if expected.w != actual.w || expected.h != actual.h { fail image.Error.Unsupported }
+    if !same_shape(expected, actual) { fail image.Error.Malformed }
+    let (_, multi) = structural(expected, actual)
+    multi
+}
+
+/// Peak signal-to-noise ratio of two pictures of the same size, and the largest channel
+/// difference. Fails like `ssim`.
+pub fn psnr(expected: view image.Image, actual: view image.Image) -> (f64, u8) fails { image.Error } {
+    if expected.w != actual.w || expected.h != actual.h { fail image.Error.Unsupported }
+    if !same_shape(expected, actual) { fail image.Error.Malformed }
+    let pixels = (expected.w.to_u64() * expected.h.to_u64()).to_f64()
+    if pixels == 0.0 { return (PSNR_IDENTICAL, 0) }
+    if is_opaque(expected) && is_opaque(actual) {
+        let (sum, worst) = squared_error_opaque(expected.pixels, actual.pixels)
+        return (psnr_of(sum.to_f64() / (pixels * 3.0)), worst)
+    }
+    let (colour, alpha, worst) = squared_error_alpha(expected.pixels, actual.pixels)
+    (psnr_of((colour.to_f64() / 65025.0 + alpha.to_f64()) / (pixels * 4.0)), worst)
+}
+
+/// Every measure of how close `actual` is to `expected`.
+pub fn measure(expected: view image.Image, actual: view image.Image) -> Quality fails { image.Error } {
+    let (psnr_db, max_delta) = psnr(expected, actual)?
+    if max_delta == 0 { return Quality.identical() }
+    let (single, multi) = structural(expected, actual)
+    Quality { psnr_db, ssim: single, ms_ssim: multi, max_delta }
+}

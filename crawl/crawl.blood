@@ -1,0 +1,223 @@
+/// The crawl: what to ask of one, what it reports for each page, and `run`, which does it.
+///
+/// A crawl is a handful of threads. Each owns one `http.ClientReactorCore`: a poller, a pool of
+/// kept-alive connections and nothing shared, so no lock is held while bytes move. The threads
+/// meet only at the frontier (`frontier.blood`), behind one mutex, to pick up addresses and hand
+/// back the links they found; pages are scanned on the thread that fetched them. What a page
+/// held leaves in batches through a bounded channel to the caller's `on_page`, so a slow reader
+/// slows the crawl down instead of filling memory.
+namespace crawl
+
+/// The name this crawler gives to servers. No personal detail belongs in it.
+pub const USER_AGENT: str = "blood-vn-crawl/0.1"
+
+/// What a crawl is asked to do. The defaults are gentle enough for a site that is not yours.
+pub struct Config {
+    /// Where to start. Their hosts are the hosts the crawl stays on.
+    pub seeds: Vec<str>
+    /// More hosts to stay on. `.example.com` takes in every host under `example.com`.
+    pub allow: Vec<str> = []
+    /// Follow links to any host at all.
+    pub any_host: bool = false
+    /// Stop after this many pages.
+    pub max_pages: u64 = 100
+    /// How many links away from a seed to go. 0 fetches only the seeds.
+    pub max_depth: u64 = 3
+    /// The most of one page's body that is read, in bytes. A longer page is cut there.
+    pub max_body: u64 = 4194304
+    /// Requests in flight at once, over all hosts.
+    pub concurrency: u64 = 16
+    /// Requests in flight at once to one host. Only counts when `delay_ms` is 0.
+    pub per_host: u64 = 2
+    /// Milliseconds between the starts of two requests to one host. Above 0, a host also gets
+    /// one request at a time. A longer `Crawl-delay` in the host's `robots.txt` wins.
+    pub delay_ms: u64 = 250
+    /// Milliseconds to wait for a connection, TLS included.
+    pub connect_ms: u64 = 10000
+    /// Milliseconds one request may take in all.
+    pub timeout_ms: u64 = 30000
+    /// Redirects followed in a row.
+    pub max_redirects: u64 = 5
+    /// Ask each host's `robots.txt` what may be fetched, and do as it says.
+    pub obey_robots: bool = true
+    /// Connect to private and loopback addresses. Off unless asked, so that a page on the
+    /// internet cannot send the crawler into the network it runs in.
+    pub allow_private: bool = false
+    pub user_agent: str = USER_AGENT
+    /// Threads to fetch on. 0 picks: one for every 32 requests in flight, at most one per core.
+    pub threads: u64 = 0
+    /// Keep the body of each page in `Page.body`, and read bodies that are not HTML too.
+    pub keep_body: bool = false
+}
+
+/// What the crawl learned from one address.
+pub struct Page {
+    /// The address as it was asked for: a seed, or a link found on another page.
+    pub url: str
+    /// Where the page really was, after redirects. The same as `url` when there were none.
+    pub final_url: str
+    /// The HTTP status. 0 when no answer came.
+    pub status: u16 = 0
+    pub content_type: str = ""
+    /// Body bytes received, before any decompression.
+    pub bytes: u64 = 0
+    /// Milliseconds from sending the request to having the body.
+    pub fetch_ms: u64 = 0
+    /// Links followed from a seed to get here.
+    pub depth: u64 = 0
+    pub title: str = ""
+    pub links: Vec<str> = []
+    pub media: Vec<Media> = []
+    pub hints: Vec<Hint> = []
+    /// Why there is no page, or less of one than there should be. Empty when all went well.
+    pub error: str = ""
+    /// The body was longer than `Config.max_body` and was cut there.
+    pub truncated: bool = false
+    /// The body, when `Config.keep_body` asked for it.
+    pub body: Vec<u8> = []
+}
+
+/// What a whole crawl came to.
+@derive(Eq, Show)
+pub struct Summary {
+    /// Addresses reported: every `Page` handed to `on_page`.
+    pub pages: u64 = 0
+    /// Pages whose HTML was read for links and media.
+    pub parsed: u64 = 0
+    /// Addresses that gave no usable answer: no connection, a timeout, a refusal.
+    pub failed: u64 = 0
+    /// Body bytes received.
+    pub bytes: u64 = 0
+    pub elapsed_ms: u64 = 0
+    /// Connections opened, and requests that went over one already open.
+    pub dials: u64 = 0
+    pub reuses: u64 = 0
+    /// `robots.txt` files fetched.
+    pub robots_fetched: u64 = 0
+    /// Threads that fetched.
+    pub threads: u64 = 0
+    pub skips: Skips = Skips {}
+}
+
+/// What the threads of a crawl share.
+priv struct Desk {
+    frontier: Frontier
+    totals: Summary
+    /// How many threads the crawl was started with, and how many of them could not fetch.
+    planned: u64
+    unable: u64 = 0
+}
+
+/// How many threads a crawl of `config` runs on, given `width` cores.
+pub fn thread_count(config: Config, width: u64) -> u64 {
+    let wanted: u64 = if config.threads > 0 { config.threads } else { (config.concurrency + 31) / 32 }
+    std.num.clamp(wanted, 1, std.num.max(std.num.min(width, config.concurrency), 1))
+}
+
+/// Runs the crawl's threads and returns when they are all done.
+priv fn run_shards(threads: u64, config: Config, share: u64, desk: Mutex<Desk>, out: std.sync.Channel<Vec<Page>>, stop: Atomic<bool>, cancel: std.tasks.CancelToken)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..threads {
+            tasks.push_linear(fork { shard(config, share, desk, out, stop, cancel) })
+        }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => t.join_ok() }
+    }
+}
+
+/// Crawls as `config` says, handing each page to `on_page` as soon as it is known, in no
+/// particular order, on the calling thread. Returns when there is nothing left to fetch, or
+/// soon after `on_page` returns false, which stops the crawl.
+///
+/// A seed that is not a URL is reported as a page with an error, like any other failure.
+pub fn run(config: Config, on_page: (move Page) -> bool) -> Summary
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let started = std.sys.Clock.now()
+    let limits = Limits {
+        max_pages: config.max_pages
+        max_depth: config.max_depth
+        per_host: std.num.max(config.per_host, 1)
+        delay_ms: config.delay_ms
+        max_redirects: config.max_redirects
+        obey_robots: config.obey_robots
+        any_host: config.any_host
+    }
+    let frontier = Frontier.new(limits, config.allow)
+    let pages: u64 = 0
+    // A user agent that cannot be a header value would fail every request the same way.
+    let agent = http.ClientHeaders.new()
+    let sendable = (try agent.set("User-Agent", config.user_agent)).is_ok()
+    for seed in config.seeds {
+        let trouble: str = if !sendable {
+            "the user agent cannot be sent as a header"
+        } else if frontier.add_seed(seed) == Admit.Bad {
+            "not an http or https URL"
+        } else {
+            ""
+        }
+        if !trouble.is_empty() {
+            pages += 1
+            let _ = on_page(Page { url: seed.clone(), final_url: seed.clone(), error: trouble })
+        }
+    }
+    let threads = thread_count(config, std.tasks.Tasks.width())
+    let share = std.num.max((std.num.max(config.concurrency, 1) + threads - 1) / threads, 1)
+    let desk: Mutex<Desk> = Mutex.new(Desk { frontier, totals: Summary {}, planned: threads })
+    let out: std.sync.Channel<Vec<Page>> = std.sync.Channel.new(64)
+    let stop: Atomic<bool> = Atomic.new(false)
+    scope {
+        let cancel = std.tasks.scope_token()
+        let workers = fork {
+            run_shards(threads, config, share, desk, out, stop, cancel)
+            std.sync.Channel.close(out)
+        }
+        let going = true
+        while (try out.recv()) is .Ok(batch) {
+            for page in move batch {
+                // After a stop, what the threads still had in hand is let go unseen.
+                if !going { continue }
+                pages += 1
+                going = on_page(move page)
+                if !going { stop.store(true, .Release) }
+            }
+        }
+        workers.join_ok()
+    }
+    let _ = Atomic.into_inner(move stop)
+    std.sync.Channel.release(move out)
+    let done = Mutex.into_inner(move desk)
+    let summary = done.totals
+    summary.pages = pages
+    summary.skips = done.frontier.skips
+    summary.elapsed_ms = (std.sys.Clock.now() - started) / 1000000
+    summary
+}
+
+/// Crawls as `config` says and returns every page, once the crawl is over.
+pub fn collect(config: Config) -> (Vec<Page>, Summary)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let pages: Vec<Page> = []
+    let summary = run(config) { move page =>
+        pages.push(move page)
+        true
+    }
+    (pages, summary)
+}
+
+/// Fetches the one address `url`, following its redirects, and returns it with its body, up to
+/// `config.max_body` bytes, whatever kind of file it is. The limits of `config` other than
+/// those on pages and depth apply; its seeds do not.
+pub fn fetch(url: str, config: Config) -> Page
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let one = Config { seeds: [url.clone()], max_pages: 1, max_depth: 0, concurrency: 1, threads: 1, keep_body: true, ..config.clone() }
+    let (pages, _) = collect(one)
+    for page in move pages {
+        return page
+    }
+    Page { url: url.clone(), final_url: url.clone(), error: "nothing was fetched" }
+}

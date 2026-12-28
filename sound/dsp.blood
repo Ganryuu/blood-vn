@@ -1,0 +1,562 @@
+/// What can be done to a sound: gain, trimming, fades, filtering, rate and channel changes,
+/// loops, mixing under a voice, and loudness normalising. No host access.
+///
+/// Filters, the resampler and the true-peak limiter are those of Blood's `audio` package; what
+/// is here decides when to use them and does the plain arithmetic around them.
+namespace sound
+
+priv fn scale(mut s: Vec<f32>, g: f32) {
+    let n = s.len()
+    let x = s.view_of_mut()
+    let vg = std.simd.f32x8.splat(g)
+    let i: u64 = 0
+    while i + 8 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.mul(std.simd.f32x8.load_slice(x, i), vg), mut x, i)
+        i += 8
+    }
+    while i < n {
+        x[i] = x[i] * g
+        i += 1
+    }
+}
+
+/// Turns the sound up (`db > 0`) or down.
+pub fn gain(mut c: Clip, db: f64) {
+    scale(mut c.audio.samples, db_to_gain(db).to_f32())
+}
+
+/// The largest absolute sample, linear.
+priv fn sample_peak(s: [f32]) -> f32 {
+    let v = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= s.len() {
+        v = std.simd.f32x8.max(v, std.simd.f32x8.abs(std.simd.f32x8.load_slice(s, i)))
+        i += 8
+    }
+    let pk = std.simd.f32x8.reduce_max(v)
+    while i < s.len() {
+        pk = std.f32.max(pk, s[i].abs())
+        i += 1
+    }
+    pk
+}
+
+/// A stretch of a sound, in frames: `start` is the first and `end` one past the last.
+@derive(Copy, Eq, Show)
+pub struct Edges {
+    pub start: u64
+    pub end: u64
+}
+
+/// The stretch from the first to the last frame with a sample at or above `threshold` (linear),
+/// or `.None` when the whole sound is below it.
+priv fn edges_above(s: [f32], threshold: f32) -> Option<Edges> {
+    let n = s.len()
+    let vt = std.simd.f32x8.splat(threshold)
+    let first = n
+    let i: u64 = 0
+    while i + 8 <= n {
+        let m = (std.simd.f32x8.abs(std.simd.f32x8.load_slice(s, i)) >= vt).bitmask()
+        if m != 0 {
+            first = i + m.trailing_zeros().to_u64()
+            break
+        }
+        i += 8
+    }
+    if first == n {
+        while i < n {
+            if s[i].abs() >= threshold {
+                first = i
+                break
+            }
+            i += 1
+        }
+    }
+    if first == n { return .None }
+    let last = first
+    let j = n
+    while j >= first + 8 {
+        let m = (std.simd.f32x8.abs(std.simd.f32x8.load_slice(s, j - 8)) >= vt).bitmask()
+        if m != 0 {
+            last = j - 8 + (31 - m.leading_zeros().to_u64())
+            break
+        }
+        j -= 8
+    }
+    if last == first {
+        while j > first {
+            if s[j - 1].abs() >= threshold {
+                last = j - 1
+                break
+            }
+            j -= 1
+        }
+    }
+    .Some(Edges { start: first / 2, end: last / 2 + 1 })
+}
+
+/// Where the sound first and last reaches `threshold_db` dBFS on either channel, or `.None`
+/// when it never does.
+pub fn find_edges(c: Clip, threshold_db: f64) -> Option<Edges> {
+    edges_above(c.audio.samples, db_to_gain(threshold_db).to_f32())
+}
+
+/// How silence at the ends of a sound is found and cut.
+@derive(Copy, Show)
+pub struct Trim {
+    /// Anything quieter than this counts as silence, in decibels.
+    pub threshold_db: f64 = -50.0
+    /// Whether the threshold is counted down from the sound's own loudest sample, so a quiet
+    /// recording is cut like a loud one. Otherwise it is counted from full scale (dBFS).
+    pub from_peak: bool = false
+    /// Sound kept before the first and after the last loud sample, so soft starts and endings
+    /// are not clipped off.
+    pub keep_ms: f64 = 10.0
+}
+
+/// Frames cut from each end of a sound.
+@derive(Copy, Eq, Show)
+pub struct Trimmed {
+    pub head: u64
+    pub tail: u64
+}
+
+/// Keeps frames `[e.start, e.end)` and drops the rest.
+pub fn crop(mut c: Clip, e: Edges) {
+    let end = std.num.min(e.end, c.frames())
+    let start = std.num.min(e.start, end)
+    c.audio.samples.truncate(end * 2)
+    if start > 0 { c.audio.samples.drop_front(start * 2) }
+}
+
+/// Cuts silence from the start and the end. A sound that is silent throughout is left as it
+/// is, since cutting it would leave nothing.
+pub fn trim(mut c: Clip, opts: Trim) -> Trimmed {
+    let frames = c.frames()
+    let peak_db = if opts.from_peak { gain_to_db(sample_peak(c.audio.samples).to_f64()) } else { 0.0 }
+    if peak_db <= FLOOR_DB { return Trimmed { head: 0, tail: 0 } }
+    let .Some(found) = find_edges(c, opts.threshold_db + peak_db) else { return Trimmed { head: 0, tail: 0 } }
+    let keep = c.ms_to_frames(opts.keep_ms)
+    let start = if found.start > keep { found.start - keep } else { 0 }
+    let end = std.num.min(found.end + keep, frames)
+    crop(mut c, Edges { start, end })
+    Trimmed { head: start, tail: frames - end }
+}
+
+/// Fades the sound in over `in_ms` and out over `out_ms`, along a raised cosine: the first and
+/// last frames become exactly zero. Fades longer than the sound are shortened to share it.
+pub fn fade(mut c: Clip, in_ms: f64, out_ms: f64) {
+    let frames = c.frames()
+    let n_in = c.ms_to_frames(in_ms)
+    let n_out = c.ms_to_frames(out_ms)
+    if n_in + n_out > frames {
+        let total = (n_in + n_out).to_f64()
+        n_in = (n_in.to_f64() / total * frames.to_f64()).to_u64()
+        n_out = std.num.min(frames - n_in, n_out)
+    }
+    let s = c.audio.samples.view_of_mut()
+    for i in 0..n_in {
+        let g = (0.5 - 0.5 * std.f64.cos(std.f64.PI * i.to_f64() / n_in.to_f64())).to_f32()
+        s[i * 2] = s[i * 2] * g
+        s[i * 2 + 1] = s[i * 2 + 1] * g
+    }
+    for i in 0..n_out {
+        let g = (0.5 - 0.5 * std.f64.cos(std.f64.PI * i.to_f64() / n_out.to_f64())).to_f32()
+        let at = (frames - 1 - i) * 2
+        s[at] = s[at] * g
+        s[at + 1] = s[at + 1] * g
+    }
+}
+
+/// Removes rumble and hum below `hz` with a fourth-order high-pass (24 dB per octave,
+/// `audio.Hp4`). Voices have nothing useful under about 80 Hz.
+pub fn highpass(mut c: Clip, hz: f64) {
+    if !(hz > 0.0) || c.rate() == 0 { return }
+    let frames = c.frames()
+    let mono = c.channels == 1u8
+    // The filter is only sound well under half the sample rate.
+    let corner = std.f64.min(hz, c.rate().to_f64() * 0.4)
+    let left = audio.Hp4.new_at_sr(corner.to_f32(), c.rate().to_f32())
+    let right = left
+    let s = c.audio.samples.view_of_mut()
+    for i in 0..frames {
+        let l = left.step(s[i * 2])
+        s[i * 2] = l
+        s[i * 2 + 1] = if mono { l } else { right.step(s[i * 2 + 1]) }
+    }
+}
+
+/// Makes the sound one channel: the mean of left and right.
+pub fn to_mono(mut c: Clip) {
+    if c.channels == 1u8 { return }
+    let s = c.audio.samples.view_of_mut()
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        let m = (s[i] + s[i + 1]) * 0.5
+        s[i] = m
+        s[i + 1] = m
+        i += 2
+    }
+    c.channels = 1u8
+}
+
+/// Makes the sound two channels. A one-channel sound plays the same on both sides.
+pub fn to_stereo(mut c: Clip) {
+    c.channels = 2u8
+}
+
+/// Prepares a sound to repeat without a click: the last `ms` are folded into the first with an
+/// equal-power crossfade and cut off, so the new end runs straight on into the new start.
+/// Returns the frames folded, at most half the sound. The loop is shorter by that much.
+pub fn loop_crossfade(mut c: Clip, ms: f64) -> u64 {
+    let frames = c.frames()
+    let n = std.num.min(c.ms_to_frames(ms), frames / 2)
+    if n == 0 { return 0 }
+    let tail = (frames - n) * 2
+    let s = c.audio.samples.view_of_mut()
+    for i in 0..n {
+        // The head rises as the tail falls; their powers always sum to one.
+        let (rise, fall) = std.f64.sin_cos(std.f64.PI * 0.5 * i.to_f64() / n.to_f64())
+        s[i * 2] = (s[i * 2].to_f64() * rise + s[tail + i * 2].to_f64() * fall).to_f32()
+        s[i * 2 + 1] = (s[i * 2 + 1].to_f64() * rise + s[tail + i * 2 + 1].to_f64() * fall).to_f32()
+    }
+    c.audio.samples.truncate(tail)
+    n
+}
+
+/// Crude vocal reduction: half the difference of left and right, which cancels whatever is
+/// the same on both sides. A singer mixed to the centre drops, and so do the bass, the kick
+/// and anything else in the centre; reverb on the voice stays. The result is one channel. It
+/// is not source separation.
+pub fn vocal_cut(mut c: Clip) fails { Error } {
+    if c.channels == 1u8 { fail Error { message: "a one-channel sound has no sides to subtract" } }
+    let s = c.audio.samples.view_of_mut()
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        let side = (s[i] - s[i + 1]) * 0.5
+        s[i] = side
+        s[i + 1] = side
+        i += 2
+    }
+    c.channels = 1u8
+}
+
+/// How a music bed is turned down under a voice.
+@derive(Copy, Show)
+pub struct Duck {
+    /// How far the bed drops while the voice plays, in decibels.
+    pub depth_db: f64 = -12.0
+    /// The voice counts as playing while it is above this, in dBFS.
+    pub threshold_db: f64 = -45.0
+    /// Time for the bed to settle at its lower level. It starts down this long before the
+    /// voice, so the first word is not covered.
+    pub attack_ms: f64 = 80.0
+    /// How long the bed stays down after the voice stops, so it does not pump between words.
+    pub hold_ms: f64 = 300.0
+    /// Time for the bed to come back up.
+    pub release_ms: f64 = 600.0
+    /// Where in the bed the voice begins.
+    pub at_ms: f64 = 0.0
+    /// Gain on the voice and on the bed before they are mixed.
+    pub voice_db: f64 = 0.0
+    pub bed_db: f64 = 0.0
+}
+
+/// The gain the bed gets at each of `total` frames, with the voice beginning at frame `at`:
+/// 1.0 when the voice is quiet and `depth_db` while it plays, moving between the two in
+/// `attack_ms` and `release_ms` (to within 1%).
+pub fn duck_gains(voice: Clip, total: u64, at: u64, opts: Duck) -> Vec<f32> {
+    let rate = voice.rate().to_f32()
+    let v: [f32] = voice.audio.samples
+    let threshold = db_to_gain(opts.threshold_db).to_f32()
+    let low = db_to_gain(std.f64.min(opts.depth_db, 0.0)).to_f32()
+    let down = audio.tau_ms_coeff(audio.settle_s_to_tau_ms((opts.attack_ms * 0.001).to_f32()), rate)
+    let up = audio.tau_ms_coeff(audio.settle_s_to_tau_ms((opts.release_ms * 0.001).to_f32()), rate)
+    let ahead = voice.ms_to_frames(opts.attack_ms)
+    let hold = voice.ms_to_frames(opts.hold_ms) + ahead
+    let frames = voice.frames()
+    let out: Vec<f32> = Vec.with_capacity(total)
+    let g: f32 = 1.0
+    let held: u64 = 0
+    for t in 0..total {
+        // Look at the voice `ahead` frames from now.
+        let seen = t + ahead
+        if seen >= at && seen - at < frames {
+            let i = (seen - at) * 2
+            if std.f32.max(v[i].abs(), v[i + 1].abs()) >= threshold { held = hold + 1 }
+        }
+        let goal = if held > 0 { low } else { 1.0f32 }
+        if held > 0 { held -= 1 }
+        g += (if goal < g { down } else { up }) * (goal - g)
+        out.push(g)
+    }
+    out
+}
+
+/// A voice laid over a bed.
+pub struct Mixed {
+    pub clip: Clip
+    /// Frames in which the bed was down by more than a decibel.
+    pub ducked_frames: u64
+}
+
+/// Mixes a voice over a music bed, with the bed turned down while the voice plays (sidechain
+/// ducking). Both must be at the same sample rate. The result is as long as whichever ends
+/// last, is stereo if either is, and may peak above full scale: [[normalize]] or [[gain]] it
+/// before writing.
+pub fn mix(bed: Clip, voice: Clip, opts: Duck) -> Mixed fails { Error } {
+    if bed.rate() != voice.rate() {
+        fail Error { message: "the bed is at ${bed.rate()} Hz and the voice at ${voice.rate()} Hz; resample one first" }
+    }
+    let at = bed.ms_to_frames(opts.at_ms)
+    let total = std.num.max(bed.frames(), at + voice.frames())
+    let gains = duck_gains(voice, total, at, opts)
+    let b: [f32] = bed.audio.samples
+    let v: [f32] = voice.audio.samples
+    let bed_gain = db_to_gain(opts.bed_db).to_f32()
+    let voice_gain = db_to_gain(opts.voice_db).to_f32()
+    let out: Vec<f32> = Vec.filled(total * 2, 0.0f32)
+    for t in 0..bed.frames() {
+        let g = gains[t] * bed_gain
+        out[t * 2] = b[t * 2] * g
+        out[t * 2 + 1] = b[t * 2 + 1] * g
+    }
+    for t in 0..voice.frames() {
+        let o = (at + t) * 2
+        out[o] = out[o] + v[t * 2] * voice_gain
+        out[o + 1] = out[o + 1] + v[t * 2 + 1] * voice_gain
+    }
+    let ducked: u64 = 0
+    for g in gains {
+        if g < 0.891 { ducked += 1 }
+    }
+    Mixed {
+        clip: Clip {
+            audio: audio.Buffer { sample_rate: bed.rate(), samples: move out }
+            channels: std.num.max(bed.channels, voice.channels)
+            depth: bed.depth
+        }
+        ducked_frames: ducked
+    }
+}
+
+/// A loudness to reach and a peak not to pass.
+@derive(Copy, Show)
+pub struct Normalize {
+    /// Integrated loudness to reach, in LUFS.
+    pub target_lufs: f64 = -16.0
+    /// True peak not to pass, in dBTP.
+    pub ceiling_db: f64 = -1.0
+    /// When the gain alone would pass the ceiling: with a limiter the peaks are held under it
+    /// and the target is still reached, unless the sound is so dense that the limiter would
+    /// be holding all of it down; without, the sound is only turned up as far as the ceiling
+    /// allows and stays quieter than the target.
+    pub limiter: bool = true
+    /// Whether the sound repeats, so the limiter must treat its end as leading into its start.
+    pub looped: bool = false
+    /// The most the sound may be turned up, so a recording of near silence is not made into
+    /// loud hiss.
+    pub max_gain_db: f64 = 40.0
+}
+
+/// What normalising did.
+@derive(Copy, Show)
+pub struct Normalized {
+    /// The change in loudness, in decibels.
+    pub gain_db: f64
+    /// Whether the limiter was used.
+    pub limited: bool
+    /// Whether the sound is within 0.1 LU of the target.
+    pub on_target: bool
+    /// The levels afterwards.
+    pub levels: Levels
+}
+
+/// How far under the ceiling the limiter aims: its smoothed gain lets a little through.
+priv const LIMIT_MARGIN_DB: f64 = 0.1
+/// Frames the limiter looks ahead (`audio.LIM_LA`), rounded up.
+priv const LIMIT_AHEAD: u64 = 256
+/// Seconds in each piece that is limited on its own. The size is fixed, so the samples are
+/// the same however many threads share the work.
+priv const LIMIT_PIECE_S: u64 = 8
+/// Seconds of run-in before a piece. The limiter's gain recovers with a 90 ms time constant,
+/// so after a second it is within a part in 60,000 of where one pass over the whole sound
+/// would have had it: far below one step of a 16-bit sample.
+priv const LIMIT_WARM_S: u64 = 1
+/// How close to the target the limiter's drive is searched, in LU.
+priv const LIMIT_CLOSE_LU: f64 = 0.05
+/// When a decibel more drive adds less loudness than this, the limiter is no longer catching
+/// peaks but holding the whole sound down, and more drive would only flatten it.
+priv const LIMIT_FLAT: f64 = 0.1
+
+/// Runs `audio.apply_true_peak_limiter` at gain `mul` over frames `[from, to)` of `src` into
+/// `out`. The limiter is given the sound around the piece as well, so pieces join as if done
+/// in one pass; for a sound that repeats, what is around its ends is its other end.
+priv fn limit_span(src: [f32], rate: u32, looped: bool, from: u64, to: u64, mul: f64, ceiling: f64, mut out: [f32]) {
+    let n = src.len() / 2
+    if n == 0 || to <= from { return }
+    let warm = LIMIT_WARM_S * rate.to_u64()
+    let pre = if looped { warm } else { std.num.min(warm, from) }
+    let post = if looped { LIMIT_AHEAD } else { std.num.min(LIMIT_AHEAD, n - to) }
+    let count = pre + (to - from) + post
+    let limited: Vec<f32> = Vec.filled(count * 2, 0.0f32)
+    if looped {
+        // Start `pre` frames before `from`, going round the loop as often as that takes.
+        let round: Vec<f32> = Vec.with_capacity(count * 2)
+        let at = (from + n - pre % n) % n
+        for _ in 0..count {
+            round.push(src[at * 2])
+            round.push(src[at * 2 + 1])
+            at = if at + 1 == n { 0 } else { at + 1 }
+        }
+        audio.apply_true_peak_limiter(round, mut limited, rate, mul, ceiling)
+    } else {
+        audio.apply_true_peak_limiter(src[(from - pre) * 2..(to + post) * 2], mut limited, rate, mul, ceiling)
+    }
+    let part: [f32] = limited
+    let _ = std.slice.copy_from(mut out, part[pre * 2..pre * 2 + out.len()])
+}
+
+/// Limits the whole of `src` at gain `mul` into `out`, piece by piece on the calling thread.
+priv fn limit_alone(src: [f32], rate: u32, looped: bool, mul: f64, ceiling: f64, mut out: Vec<f32>) {
+    let n = src.len() / 2
+    let piece = LIMIT_PIECE_S * rate.to_u64()
+    let from: u64 = 0
+    while from < n {
+        let to = std.num.min(from + piece, n)
+        let part = out.slice_mut(from * 2, to * 2)
+        limit_span(src, rate, looped, from, to, mul, ceiling, mut part)
+        from = to
+    }
+}
+
+/// [[limit_alone]] with the pieces on every thread the scheduler has.
+priv fn limit_into(src: [f32], rate: u32, looped: bool, mul: f64, ceiling: f64, mut out: Vec<f32>) needs { std.tasks.Tasks } {
+    let piece = LIMIT_PIECE_S * rate.to_u64()
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), piece * 2, { (k: u64, mut part: [f32]) -> () =>
+        limit_span(src, rate, looped, k * piece, k * piece + part.len() / 2, mul, ceiling, mut part)
+    })
+}
+
+/// Raises a sound into `audio`'s true-peak limiter until its loudness is on the target. The
+/// harder the limiter works the less each decibel of drive adds, so the drive is searched:
+/// limit, measure, correct by the slope seen so far, up to eight times. When more drive stops
+/// adding loudness the search steps back and ends: a sound that dense stays quieter than the
+/// target.
+///
+/// `limit` runs the limiter at a gain into the buffer it is given, and `meter` measures that
+/// buffer; the caller decides whether they use one thread or many. Returns the limited samples.
+priv fn limit_search(
+    start: Levels,
+    first_db: f64,
+    opts: Normalize,
+    samples: u64,
+    limit: (f64, mut Vec<f32>) -> (),
+    meter: Vec<f32> -> Levels,
+) -> (Vec<f32>, Normalized) {
+    let out: Vec<f32> = Vec.filled(samples, 0.0f32)
+    let drive = std.f64.min(first_db, opts.max_gain_db)
+    let last_drive = drive
+    let last_lufs = start.lufs
+    let levels = start
+    for round in 0..8 {
+        limit(db_to_gain(drive), mut out)
+        levels = meter(out)
+        let miss = opts.target_lufs - levels.lufs
+        if miss.abs() <= LIMIT_CLOSE_LU || levels.is_silent() { break }
+        // Loudness gained per decibel of drive since the last round; one at first.
+        let slope = if round == 0 || (drive - last_drive).abs() < 1.0e-6 { 1.0 } else { (levels.lufs - last_lufs) / (drive - last_drive) }
+        if slope < LIMIT_FLAT && drive > last_drive {
+            limit(db_to_gain(last_drive), mut out)
+            levels = meter(out)
+            break
+        }
+        let next = std.f64.min(drive + std.f64.clamp(miss / std.f64.clamp(slope, 0.2, 1.0), -12.0, 12.0), opts.max_gain_db)
+        if (next - drive).abs() < 1.0e-4 { break }
+        last_drive = drive
+        last_lufs = levels.lufs
+        drive = next
+    }
+    // What the smoothing let through, if anything, comes off the whole sound.
+    let over = levels.true_peak_db - opts.ceiling_db
+    if over > 0.0 {
+        scale(mut out, db_to_gain(-over - 0.01).to_f32())
+        levels = meter(out)
+    }
+    let done = Normalized { gain_db: levels.lufs - start.lufs, limited: true, on_target: (levels.lufs - opts.target_lufs).abs() <= 0.1, levels }
+    (out, done)
+}
+
+/// What normalising a measured sound comes to.
+@derive(Copy)
+priv enum Plan {
+    /// Nothing to measure: leave it.
+    Leave
+    /// One gain does it, or is all that is allowed.
+    Gain { db: f64 }
+    /// The gain would pass the ceiling: limit, starting from this drive.
+    Limit { first_db: f64 }
+}
+
+priv fn plan(before: Loudness, opts: Normalize) -> Plan {
+    let .Some(wanted) = before.gain_for(opts.target_lufs) else { return .Leave }
+    let headroom = opts.ceiling_db - before.levels().true_peak_db
+    if wanted <= headroom || !opts.limiter {
+        return .Gain { db: std.f64.min(std.f64.min(wanted, headroom), opts.max_gain_db) }
+    }
+    .Limit { first_db: wanted }
+}
+
+priv fn gained(mut c: Clip, before: Loudness, db: f64, opts: Normalize) -> Normalized {
+    scale(mut c.audio.samples, db_to_gain(db).to_f32())
+    let levels = before.at(db)
+    Normalized { gain_db: db, limited: false, on_target: (levels.lufs - opts.target_lufs).abs() <= 0.1, levels }
+}
+
+priv fn limit_ceiling(opts: Normalize) -> f64 {
+    std.f64.min(db_to_gain(opts.ceiling_db - LIMIT_MARGIN_DB), 0.995)
+}
+
+/// [[normalize]], limiting and measuring on every thread the scheduler has. The samples and
+/// the figures are the same as on one thread.
+pub fn normalize_par(mut c: Clip, before: Loudness, opts: Normalize) -> Normalized needs { std.tasks.Tasks } {
+    match plan(before, opts) {
+        .Leave => Normalized { gain_db: 0.0, limited: false, on_target: false, levels: before.levels() }
+        .Gain { db } => gained(mut c, before, db, opts)
+        .Limit { first_db } => {
+            let rate = if c.rate() == 0 { 48000 } else { c.rate() }
+            let mono = c.channels == 1u8
+            let src: [f32] = c.audio.samples
+            let (out, done) = limit_search(before.levels(), first_db, opts, src.len(),
+                { (mul: f64, mut out: Vec<f32>) -> () => limit_into(src, rate, opts.looped, mul, limit_ceiling(opts), mut out) },
+                { (out: Vec<f32>) -> Levels => loudness_of(out, rate, mono).levels() })
+            c.audio.samples = move out
+            done
+        }
+    }
+}
+
+/// Brings a sound to `opts.target_lufs` without its true peak passing `opts.ceiling_db`, on
+/// the calling thread. `before` is the sound's loudness as just measured by [[loudness]] or
+/// [[loudness_par]]: it is what decides the gain, so the sound is not measured twice.
+///
+/// If turning the sound up or down by the difference keeps the peak under the ceiling, that
+/// gain is all that is applied, and the levels afterwards follow from the measurement.
+/// Otherwise `audio`'s look-ahead true-peak limiter holds the peaks down while the level is
+/// raised until the loudness is on the target. A silent sound is left alone.
+pub fn normalize(mut c: Clip, before: Loudness, opts: Normalize) -> Normalized {
+    match plan(before, opts) {
+        .Leave => Normalized { gain_db: 0.0, limited: false, on_target: false, levels: before.levels() }
+        .Gain { db } => gained(mut c, before, db, opts)
+        .Limit { first_db } => {
+            let rate = if c.rate() == 0 { 48000 } else { c.rate() }
+            let mono = c.channels == 1u8
+            let src: [f32] = c.audio.samples
+            let (out, done) = limit_search(before.levels(), first_db, opts, src.len(),
+                { (mul: f64, mut out: Vec<f32>) -> () => limit_alone(src, rate, opts.looped, mul, limit_ceiling(opts), mut out) },
+                { (out: Vec<f32>) -> Levels => loudness_alone(out, rate, mono).levels() })
+            c.audio.samples = move out
+            done
+        }
+    }
+}

@@ -1,0 +1,50 @@
+namespace measure
+
+// The expected values are from an independent implementation of the same generator, the one
+// the first harness drew its inputs from, given the same seeds and the same calls.
+
+test "the first words after seed 20261228" {
+    let t = Twister.seeded(20261228)
+    assert t.next_u32() == 1764933022
+    assert t.next_u32() == 1627072758
+    assert t.next_u32() == 2222861855
+    assert t.next_u32() == 2651639740
+}
+
+test "seeds 0 and 7" {
+    let zero = Twister.seeded(0)
+    assert zero.next_u32() == 3626764237
+    assert zero.next_u32() == 1654615998
+    assert zero.next_u32() == 3255389356
+    let seven = Twister.seeded(7)
+    assert seven.next_u32() == 1390851128
+    assert seven.next_u32() == 4071050724
+    assert seven.next_u32() == 647892279
+}
+
+test "fractions, ranges and picks are drawn as the first harness drew them" {
+    let t = Twister.seeded(20261228)
+    assert t.unit() == 0.41093048735583115
+    assert t.uniform(-26.0, -2.0) == -13.57879150795049
+    assert t.between(4, 13) == 5
+    assert t.below(256) == 250
+    let levels: Vec<i64> = [0, 0, 3, 8]
+    assert levels[t.below(levels.len())] == 8
+    assert t.between(1, 12) == 7
+    assert t.below(200000) == 36451
+}
+
+test "shuffle with Random(7)" {
+    let t = Twister.seeded(7)
+    let items: Vec<u64> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    t.shuffle(mut items)
+    let expected: Vec<u64> = [8, 3, 1, 4, 7, 0, 9, 6, 2, 5]
+    assert items == expected
+}
+
+test "the generator survives a refill" {
+    let t = Twister.seeded(7)
+    let last: u32 = 0
+    for _ in 0..2000 { last = t.next_u32() }
+    assert last == 2803521222
+}

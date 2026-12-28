@@ -10,12 +10,12 @@
     {"id": "haru", "name": "ハル{隊長|たいちょう}", "name_en": "Captain Haru", "color": "#e5c07b"}
   ],
   "assets": [
-    {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
-    {"id": "bg_workshop", "kind": "background", "path": "assets/bg/workshop.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
-    {"id": "bg_briefing", "kind": "background", "path": "assets/bg/briefing.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
-    {"id": "bg_sky", "kind": "background", "path": "assets/bg/sky.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
-    {"id": "bg_hill", "kind": "background", "path": "assets/bg/hill.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
-    {"id": "bg_town", "kind": "background", "path": "assets/bg/town.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"}
+    {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
+    {"id": "bg_workshop", "kind": "background", "path": "assets/bg/workshop.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
+    {"id": "bg_briefing", "kind": "background", "path": "assets/bg/briefing.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
+    {"id": "bg_sky", "kind": "background", "path": "assets/bg/sky.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
+    {"id": "bg_hill", "kind": "background", "path": "assets/bg/hill.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
+    {"id": "bg_town", "kind": "background", "path": "assets/bg/town.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"}
   ],
   "starts": [
     {"id": "rin", "title": "リンの{夜|よる}", "scene": "hangar_night"},

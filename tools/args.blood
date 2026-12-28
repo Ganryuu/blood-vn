@@ -1,0 +1,317 @@
+/// What each tool takes, as it arrives from the agent, and what the call is held to once the
+/// defaults are filled in and the limits applied. Nothing here touches the host.
+///
+/// Every optional argument is an `Option`, so an agent may leave it out or send `null`; a name
+/// the tool does not have is refused instead of being ignored, so a misspelling is noticed.
+namespace tools
+
+// ---- crawl ----
+
+/// Pages a crawl fetches when nothing is said.
+pub const PAGES_DEFAULT: u64 = 10
+/// The most pages a crawl may be asked for.
+pub const PAGES_MAX: u64 = 200
+/// Links followed away from the first page when nothing is said.
+pub const DEPTH_DEFAULT: u64 = 1
+/// The most links away from the first page a crawl may go.
+pub const DEPTH_MAX: u64 = 16
+/// Milliseconds between two requests to one site when nothing is said.
+pub const DELAY_DEFAULT_MS: u64 = 500
+/// The shortest wait between two requests to one site: a shorter one is raised to this.
+pub const DELAY_MIN_MS: u64 = 250
+/// The longest wait between two requests to one site.
+pub const DELAY_MAX_MS: u64 = 10000
+/// Media listed for one page when nothing is said.
+pub const MEDIA_DEFAULT: u64 = 20
+/// The most media listed for one page.
+pub const MEDIA_MAX: u64 = 100
+/// Licence hints listed for one page.
+pub const HINTS_MAX: u64 = 10
+/// Seconds a crawl may take before it is stopped with what it has, when nothing is said.
+pub const SECONDS_DEFAULT: u64 = 120
+/// The shortest time a crawl may be given, in seconds.
+pub const SECONDS_MIN: u64 = 5
+/// The longest time a crawl may be given, in seconds.
+pub const SECONDS_MAX: u64 = 900
+
+/// Arguments of `crawl_site`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct CrawlArgs {
+    pub url: str
+    pub max_pages: Option<u64>
+    pub max_depth: Option<u64>
+    pub delay_ms: Option<u64>
+    pub max_media: Option<u64>
+    pub max_seconds: Option<u64>
+}
+
+/// A crawl as it will be run.
+@derive(Eq, Show)
+pub struct CrawlPlan {
+    pub url: str
+    pub max_pages: u64
+    pub max_depth: u64
+    pub delay_ms: u64
+    pub max_media: u64
+    pub max_seconds: u64
+}
+
+priv fn url_fault(why: crawl.UrlFault) -> str {
+    match why {
+        .Empty => "it is empty"
+        .Scheme => "it must start with http:// or https://"
+        .Host => "its host is not one"
+        .Port => "its port is not one"
+        .TooLong => "it is too long"
+    }
+}
+
+/// `url` trimmed, or why it is not an address the crawler fetches.
+pub fn checked_url(url: str) -> str fails { Fault } {
+    let text = url.trim()
+    let _ = crawl.Url.parse(text) catch {
+        crawl.BadUrl { why } => fail Fault { message: "`$text` is not a URL to fetch: ${url_fault(why)}" }
+    }
+    text
+}
+
+/// The crawl `a` asks for: defaults filled in, and every number brought inside its limits.
+pub fn CrawlArgs.plan(a: CrawlArgs) -> CrawlPlan fails { Fault } {
+    CrawlPlan {
+        url: checked_url(a.url)?
+        max_pages: std.num.clamp(a.max_pages ?? PAGES_DEFAULT, 1, PAGES_MAX)
+        max_depth: std.num.min(a.max_depth ?? DEPTH_DEFAULT, DEPTH_MAX)
+        delay_ms: std.num.clamp(a.delay_ms ?? DELAY_DEFAULT_MS, DELAY_MIN_MS, DELAY_MAX_MS)
+        max_media: std.num.min(a.max_media ?? MEDIA_DEFAULT, MEDIA_MAX)
+        max_seconds: std.num.clamp(a.max_seconds ?? SECONDS_DEFAULT, SECONDS_MIN, SECONDS_MAX)
+    }
+}
+
+/// The crawler's own settings for `p`. `robots.txt` is always obeyed and the crawl stays on
+/// the first page's site; `allow_private` is the server's setting, never the agent's.
+pub fn CrawlPlan.config(p: CrawlPlan, allow_private: bool) -> crawl.Config {
+    crawl.Config {
+        seeds: [p.url.clone()]
+        max_pages: p.max_pages
+        max_depth: p.max_depth
+        delay_ms: p.delay_ms
+        // One site, one request at a time: a handful of connections is all it can use.
+        concurrency: 4
+        threads: 1
+        allow_private
+    }
+}
+
+/// Bytes `download_file` takes when nothing is said.
+pub const DOWNLOAD_DEFAULT: u64 = 20_000_000
+/// The most bytes `download_file` may be asked to take. The file is held in memory first.
+pub const DOWNLOAD_MAX: u64 = 200_000_000
+
+/// Arguments of `download_file`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct DownloadArgs {
+    pub url: str
+    pub path: str
+    pub max_bytes: Option<u64>
+}
+
+/// The most bytes the download `a` may bring in.
+pub fn DownloadArgs.limit(a: DownloadArgs) -> u64 {
+    std.num.clamp(a.max_bytes ?? DOWNLOAD_DEFAULT, 1, DOWNLOAD_MAX)
+}
+
+/// The crawler's settings for one download of at most `max_bytes`.
+pub fn download_config(max_bytes: u64, allow_private: bool) -> crawl.Config {
+    // A large file on a slow line needs longer than a page does.
+    crawl.Config { seeds: [], max_body: max_bytes, timeout_ms: 120000, allow_private }
+}
+
+// ---- pictures ----
+
+/// Arguments of `image_info` and `audio_info`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct FileArgs {
+    pub path: str
+}
+
+/// The largest picture file the picture tools read, in bytes.
+pub const PICTURE_MAX: u64 = 268_435_456
+
+/// The longest side a picture may be asked to fit.
+pub const SIDE_MAX: u64 = 16384
+
+/// Arguments of `compress_image`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct CompressArgs {
+    pub input: str
+    pub output: str
+    pub max_width: Option<u64>
+    pub max_height: Option<u64>
+    pub format: Option<str>
+    pub quality: Option<u64>
+}
+
+/// The formats `compress_image` writes.
+pub const FORMATS: [str; 5] = ["auto", "jpeg", "png", "png8", "webp"]
+
+/// The compressor's options for `a`: no size limit, format `auto` and a searched quality
+/// unless said otherwise.
+pub fn CompressArgs.options(a: CompressArgs) -> pix.Options fails { Fault } {
+    let name: str = (a.format ?? "auto").trim()
+    let known = false
+    for f in FORMATS {
+        if f == name { known = true }
+    }
+    if !known { fail Fault { message: "format is `$name`; it must be one of auto, jpeg, png, png8, webp" } }
+    let .Some(target) = pix.Target.parse(name) else {
+        fail Fault { message: "format is `$name`; it must be one of auto, jpeg, png, png8, webp" }
+    }
+    let quality = a.quality ?? 0
+    if quality > 100 { fail Fault { message: "quality is $quality; it goes from 1 to 100, or 0 to have it chosen" } }
+    let width = a.max_width ?? 0
+    let height = a.max_height ?? 0
+    if width > SIDE_MAX || height > SIDE_MAX {
+        fail Fault { message: "max_width and max_height go up to $SIDE_MAX; 0 means no limit" }
+    }
+    pix.Options { max_width: width.to_u32(), max_height: height.to_u32(), target, quality: quality.to_u32() }
+}
+
+// ---- sound ----
+
+/// The largest sound file the sound tools read, in bytes. A sound is held whole in memory, at
+/// several times its size on disk.
+pub const SOUND_MAX: u64 = 1_073_741_824
+
+/// Arguments of `prepare_voice`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct VoiceArgs {
+    pub input: str
+    pub output: str
+}
+
+/// The longest crossfade a looping soundtrack may be given, in milliseconds.
+pub const LOOP_MAX_MS: u64 = 30000
+
+/// Arguments of `prepare_soundtrack`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct SoundtrackArgs {
+    pub input: str
+    pub output: str
+    pub loop_ms: Option<u64>
+}
+
+/// The music preset for `a`: it plays once with faded ends unless a loop is asked for.
+pub fn SoundtrackArgs.preset(a: SoundtrackArgs) -> sound.Soundtrack fails { Fault } {
+    let ms = a.loop_ms ?? 0
+    if ms > LOOP_MAX_MS { fail Fault { message: "loop_ms is $ms; the crossfade of a loop is at most $LOOP_MAX_MS ms" } }
+    sound.Soundtrack { loop_ms: ms.to_f64() }
+}
+
+/// The latest a voice may begin in a bed, in milliseconds: an hour.
+pub const AT_MAX_MS: u64 = 3600000
+
+/// Arguments of `mix_voice_over_music`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct MixArgs {
+    pub music: str
+    pub voice: str
+    pub output: str
+    pub at_ms: Option<u64>
+}
+
+/// The mix `a` asks for: the voice at the start of the music unless said otherwise.
+pub fn MixArgs.job(a: MixArgs) -> sound.MixJob fails { Fault } {
+    let at = a.at_ms ?? 0
+    if at > AT_MAX_MS { fail Fault { message: "at_ms is $at; the voice may begin at most $AT_MAX_MS ms in" } }
+    sound.MixJob { duck: sound.Duck { at_ms: at.to_f64() } }
+}
+
+// ---- words ----
+
+/// Entries a lookup returns when nothing is said.
+pub const LOOKUP_DEFAULT: u64 = 5
+/// The most entries a lookup returns.
+pub const LOOKUP_MAX: u64 = 50
+/// Entries a scan's hits carry between them when nothing is said.
+pub const SCAN_DEFAULT: u64 = 8
+/// The most entries a scan's hits carry between them: what `words.Dict.scan` gives.
+pub const SCAN_MAX: u64 = 32
+/// The longest text a scan takes, in bytes.
+pub const TEXT_MAX: u64 = 4000
+/// Saved words listed when nothing is said.
+pub const SAVED_DEFAULT: u64 = 50
+/// The most saved words listed in one answer.
+pub const SAVED_MAX: u64 = 500
+/// Hardest words returned when nothing is said.
+pub const HARDEST_DEFAULT: u64 = 10
+/// The most hardest words returned.
+pub const HARDEST_MAX: u64 = 100
+
+/// Arguments of `lookup_word`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct LookupArgs {
+    pub term: str
+    pub limit: Option<u64>
+}
+
+/// How many entries the lookup `a` returns.
+pub fn LookupArgs.count(a: LookupArgs) -> u64 {
+    std.num.clamp(a.limit ?? LOOKUP_DEFAULT, 1, LOOKUP_MAX)
+}
+
+/// Arguments of `scan_text`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct ScanArgs {
+    pub text: str
+    pub at: Option<u64>
+    pub limit: Option<u64>
+}
+
+/// How many entries the hits of the scan `a` carry between them.
+pub fn ScanArgs.count(a: ScanArgs) -> u64 {
+    std.num.clamp(a.limit ?? SCAN_DEFAULT, 1, SCAN_MAX)
+}
+
+/// Arguments of `save_word`.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct SaveArgs {
+    pub word: str
+    pub reading: Option<str>
+    pub meaning: Option<str>
+    pub sentence: Option<str>
+    pub story: Option<str>
+}
+
+/// Arguments of `saved_words`.
+@derive(Copy, std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct SavedArgs {
+    pub limit: Option<u64>
+}
+
+/// How many saved words the listing `a` returns.
+pub fn SavedArgs.count(a: SavedArgs) -> u64 {
+    std.num.clamp(a.limit ?? SAVED_DEFAULT, 1, SAVED_MAX)
+}
+
+/// Arguments of `hardest_words`.
+@derive(Copy, std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct HardestArgs {
+    pub n: Option<u64>
+}
+
+/// How many words the request `a` returns.
+pub fn HardestArgs.count(a: HardestArgs) -> u64 {
+    std.num.clamp(a.n ?? HARDEST_DEFAULT, 1, HARDEST_MAX)
+}

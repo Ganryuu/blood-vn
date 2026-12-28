@@ -1,0 +1,212 @@
+/// The words a reader saves: kept on disk, counted each time they are looked up or missed, and
+/// handed back as the list the next story should practise.
+///
+/// The table is a `kv` database under `saved/` in the data folder, one word to a key. Ranking
+/// and the export formats below are plain functions over the rows, with no host access.
+namespace words
+
+/// A word the reader chose to keep.
+@derive(std.Json, Eq, Show)
+pub struct SavedWord {
+    pub word: str
+    pub reading: str = ""
+    pub meaning: str = ""
+    /// The sentence it was met in.
+    pub sentence: str = ""
+    /// The story it came from: its folder name or title.
+    pub story: str = ""
+    /// When it was saved, in seconds since 1970.
+    pub saved_at: u64 = 0
+    /// How often the reader looked it up again after saving it.
+    pub lookups: u64 = 0
+    /// How often the reader got it wrong when asked.
+    pub misses: u64 = 0
+    /// When it was last looked up or missed, in seconds since 1970. 0 for never.
+    pub last_seen: u64 = 0
+}
+
+/// How much trouble a word gives: a miss counts three times a lookup.
+pub fn SavedWord.struggle(w: SavedWord) -> u64 {
+    w.misses * 3 + w.lookups
+}
+
+/// Orders words for practice: most trouble first, then the one seen most recently, then the
+/// one saved most recently.
+pub fn by_struggle(mut words: Vec<SavedWord>) {
+    words.sort_by({ a, b =>
+        let trouble = b.struggle().cmp(a.struggle())
+        if !(trouble is .Equal) { return trouble }
+        let seen = b.last_seen.cmp(a.last_seen)
+        if !(seen is .Equal) { return seen }
+        b.saved_at.cmp(a.saved_at)
+    })
+}
+
+/// The `n` words that give the most trouble.
+pub fn hardest(words: Vec<SavedWord>, n: u64) -> Vec<SavedWord> {
+    let all = words.clone()
+    by_struggle(mut all)
+    all.truncate(n)
+    all
+}
+
+/// The words as a JSON array.
+pub fn to_json(words: Vec<SavedWord>) -> str {
+    let compact = std.json.encode(words)
+    std.json.format_pretty(compact) ?? compact
+}
+
+/// A field for a tab-separated file: no tabs and no line breaks.
+priv fn one_line(text: str) -> str {
+    text.replace("\t", " ").replace("\r\n", " / ").replace("\n", " / ").replace("\r", " ")
+}
+
+/// The words as a tab-separated file Anki imports: word, reading, meaning, sentence, story. The
+/// lines that start with `#` tell Anki 2.1.54 and later how to read it; older versions skip them.
+pub fn to_anki(words: Vec<SavedWord>) -> str {
+    let out: str = "#separator:tab\n#html:false\n#columns:Word\tReading\tMeaning\tSentence\tStory\n"
+    for w in words {
+        out.push(one_line(w.word))
+        out.push("\t")
+        out.push(one_line(w.reading))
+        out.push("\t")
+        out.push(one_line(w.meaning))
+        out.push("\t")
+        out.push(one_line(w.sentence))
+        out.push("\t")
+        out.push(one_line(w.story))
+        out.push("\n")
+    }
+    out
+}
+
+/// A field for the practise list, where commas part the words and colons part the fields.
+priv fn list_field(text: str) -> str {
+    one_line(text).replace(",", ";").replace("、", ";").replace("，", ";").replace(":", " -").replace("：", " -").trim()
+}
+
+/// The words as the list the app's "Words to practise" box takes:
+/// `word:reading:meaning,word:reading:meaning`. Only the first line of a meaning is used.
+pub fn to_practise(words: Vec<SavedWord>) -> str {
+    let items: Vec<str> = []
+    for w in words {
+        let word = list_field(w.word)
+        if word.is_empty() { continue }
+        let reading = list_field(w.reading)
+        let first = std.bytes.find_byte(w.meaning, 0, w.meaning.len(), '\n')
+        let meaning = list_field(w.meaning[0..first])
+        let item: str = word
+        if !reading.is_empty() || !meaning.is_empty() { item.push(":$reading") }
+        if !meaning.is_empty() { item.push(":$meaning") }
+        items.push(item)
+    }
+    std.text.join(items, ",")
+}
+
+/// The saved words, open for reading and writing. Close it exactly once with `close`. One
+/// program can hold it at a time.
+pub linear struct Saved {
+    priv db: kv.KvDb
+}
+
+priv fn saved_dir(dir: str) -> str {
+    std.path.join(dir, "saved")
+}
+
+/// Opens the table under the data folder `dir`, creating it the first time. `.None` when another
+/// program has it open: try again shortly.
+pub fn Saved.try_open(dir: str) -> Option<Saved> needs { std.sys.Fs } fails { Problem } {
+    let folder = saved_dir(dir)
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail problem("cannot create $folder") }
+    let db = kv.KvDb.open(folder) catch {
+        kv.Error.Locked => return .None
+        e => fail problem("cannot open the saved words in $folder: $e")
+    }
+    .Some(Saved { db })
+}
+
+/// Opens the table, failing when another program has it open.
+pub fn Saved.open(dir: str) -> Saved needs { std.sys.Fs } fails { Problem } {
+    let .Some(s) = Saved.try_open(dir)? else {
+        fail problem("the saved words are open in another program: try again in a moment")
+    }
+    s
+}
+
+/// Closes the table. What was written is on disk before this returns.
+pub fn Saved.close(move s: Saved) needs { std.sys.Fs } fails { Problem } {
+    let Saved { db } = move s
+    db.close() catch { e => fail problem("the saved words did not close cleanly: $e") }
+}
+
+priv fn Saved.put(mut s: Saved, w: SavedWord) needs { std.sys.Fs } fails { Problem } {
+    s.db.put(w.word, std.json.encode(w)) catch { e => fail problem("cannot save ${w.word}: $e") }
+}
+
+/// The saved word spelled `word`, if there is one.
+pub fn Saved.get(mut s: Saved, word: str) -> Option<SavedWord> needs { std.sys.Fs } fails { Problem } {
+    let found = s.db.get(word) catch { e => fail problem("cannot read the saved words: $e") }
+    let .Some(bytes) = found else { return .None }
+    let w: SavedWord = std.json.decode_bytes(bytes) catch { e => fail problem("the saved word $word is damaged: ${e.format()}") }
+    .Some(w)
+}
+
+/// Saves a word, or updates one saved before: what `w` leaves empty keeps its old value, and
+/// the counts and the day it was first saved are kept. Returns the word as stored.
+pub fn Saved.save(mut s: Saved, w: SavedWord) -> SavedWord needs { std.sys.Fs } fails { Problem } {
+    let word = w.word.trim()
+    if word.is_empty() { fail problem("a word to save needs its spelling") }
+    let row = match s.get(word)? {
+        .Some(old) => SavedWord {
+            word,
+            reading: if w.reading.is_empty() { old.reading } else { w.reading.clone() },
+            meaning: if w.meaning.is_empty() { old.meaning } else { w.meaning.clone() },
+            sentence: if w.sentence.is_empty() { old.sentence } else { w.sentence.clone() },
+            story: if w.story.is_empty() { old.story } else { w.story.clone() },
+            saved_at: old.saved_at, lookups: old.lookups, misses: old.misses, last_seen: old.last_seen,
+        }
+        .None => SavedWord { word, ..w.clone() }
+    }
+    s.put(row)?
+    row
+}
+
+/// Forgets a word. False when it was not saved.
+pub fn Saved.remove(mut s: Saved, word: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    if s.get(word)? is .None { return false }
+    s.db.delete(word) catch { e => fail problem("cannot forget $word: $e") }
+    true
+}
+
+/// Counts one more lookup of a saved word at time `now`. `.None` when the word is not saved.
+pub fn Saved.looked_up(mut s: Saved, word: str, now: u64) -> Option<SavedWord> needs { std.sys.Fs } fails { Problem } {
+    let .Some(w) = s.get(word)? else { return .None }
+    let row = SavedWord { lookups: w.lookups + 1, last_seen: now, ..w }
+    s.put(row)?
+    .Some(row)
+}
+
+/// Counts one more miss of a saved word at time `now`. `.None` when the word is not saved.
+pub fn Saved.missed(mut s: Saved, word: str, now: u64) -> Option<SavedWord> needs { std.sys.Fs } fails { Problem } {
+    let .Some(w) = s.get(word)? else { return .None }
+    let row = SavedWord { misses: w.misses + 1, last_seen: now, ..w }
+    s.put(row)?
+    .Some(row)
+}
+
+/// Every saved word, the most recently saved first.
+pub fn Saved.list(s: Saved) -> Vec<SavedWord> needs { std.sys.Fs } fails { Problem } {
+    let rows = s.db.scan(.None, .None) catch { e => fail problem("cannot read the saved words: $e") }
+    let out: Vec<SavedWord> = []
+    for r in rows {
+        let w: SavedWord = std.json.decode_bytes(r.value) catch { e => fail problem("a saved word is damaged: ${e.format()}") }
+        out.push(w)
+    }
+    out.sort_by({ a, b => b.saved_at.cmp(a.saved_at) })
+    out
+}
+
+/// The `n` words the reader struggles with most, for the next story.
+pub fn Saved.top(s: Saved, n: u64) -> Vec<SavedWord> needs { std.sys.Fs } fails { Problem } {
+    hardest(s.list()?, n)
+}

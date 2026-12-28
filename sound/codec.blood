@@ -1,0 +1,508 @@
+/// Sound files as bytes: WAV and FLAC in, WAV and FLAC out. No host access; `files.blood`
+/// does the reading and writing.
+///
+/// WAV is decoded by Blood's `audio` package and FLAC by its `flac` package. Writing turns
+/// floats back into integers here, because a sound that was only read, or only cut, has to come
+/// back bit for bit: `audio`'s own WAV writers dither and rescale every sample.
+namespace sound
+
+/// A file format this reads and writes.
+@derive(Copy, Eq, Show)
+pub enum Container {
+    Wav
+    Flac
+}
+
+/// The usual file extension, without the dot.
+pub fn Container.extension(k: Container) -> str {
+    match k {
+        .Wav => "wav"
+        .Flac => "flac"
+    }
+}
+
+priv fn lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+/// Whether `path` ends with `suffix`, ignoring ASCII case. `suffix` is given in lower case.
+priv fn ends_with_ci(path: str, suffix: str) -> bool {
+    if path.len() < suffix.len() { return false }
+    let from = path.len() - suffix.len()
+    for i in 0..suffix.len() {
+        if lower(path.byte(from + i)) != suffix.byte(i) { return false }
+    }
+    true
+}
+
+/// The format a file name asks for: `.wav`, `.wave` or `.flac`, in any case.
+pub fn Container.of_path(path: str) -> Option<Container> {
+    if ends_with_ci(path, ".wav") || ends_with_ci(path, ".wave") { return .Some(.Wav) }
+    if ends_with_ci(path, ".flac") { return .Some(.Flac) }
+    .None
+}
+
+priv fn tag_at(data: [u8], at: u64, tag: str) -> bool {
+    if at + tag.len() > data.len() { return false }
+    for i in 0..tag.len() {
+        if data[at + i] != tag.byte(i) { return false }
+    }
+    true
+}
+
+/// The format the first bytes of a file are in, whatever it is called.
+pub fn Container.of_bytes(data: [u8]) -> Option<Container> {
+    if tag_at(data, 0, "RIFF") && tag_at(data, 8, "WAVE") { return .Some(.Wav) }
+    if tag_at(data, 0, "fLaC") { return .Some(.Flac) }
+    .None
+}
+
+/// What a WAV file's `fmt ` chunk says. `audio.decode_wav` gives stereo floats whatever went
+/// in, so the channel count and sample format are read here.
+@derive(Copy)
+priv struct WavShape {
+    priv channels: u16
+    priv bits: u16
+    priv float: bool
+}
+
+priv fn wav_shape(data: [u8]) -> WavShape fails { Error } {
+    let at: u64 = 12
+    while at + 8 <= data.len() {
+        let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+        let body = at + 8
+        if tag_at(data, at, "fmt ") {
+            if size < 16 || body + size > data.len() { fail Error { message: "the WAV format chunk is cut short" } }
+            let code = std.bytes.load_u16_le(data, body)
+            // WAVE_FORMAT_EXTENSIBLE keeps the real code in the first two bytes of its GUID.
+            if code == 0xFFFEu16 && size >= 40 { code = std.bytes.load_u16_le(data, body + 24) }
+            return WavShape {
+                channels: std.bytes.load_u16_le(data, body + 2)
+                bits: std.bytes.load_u16_le(data, body + 14)
+                float: code == 3u16
+            }
+        }
+        at = body + size + (size & 1)
+    }
+    fail Error { message: "the WAV file has no format chunk" }
+}
+
+priv fn decode_wav(data: [u8]) -> Clip fails { Error } {
+    let shape = wav_shape(data)?
+    if shape.channels != 1u16 && shape.channels != 2u16 {
+        fail Error { message: "the WAV file has ${shape.channels} channels; one or two are supported" }
+    }
+    let buf = audio.decode_wav(data) catch { e => fail Error { message: "cannot read the WAV file: ${e.detail}" } }
+    let depth: Depth = if shape.float { .Float32 } else if shape.bits <= 16u16 { .Pcm16 } else { .Pcm24 }
+    Clip { audio: move buf, channels: shape.channels.to_u8(), depth, file_bits: shape.bits.to_u8() }
+}
+
+/// The most decoded PCM a FLAC file may hold: 3 GiB, about four and a half hours of CD audio.
+priv const FLAC_MAX_PCM: u64 = 3_221_225_472
+
+@inline
+priv fn pcm_sample(pcm: [u8], at: u64, width: u64) -> i32 {
+    if width == 2 {
+        std.bytes.load_i16_le(pcm, at).to_i32()
+    } else if width == 3 {
+        std.bytes.load_i24_le(pcm, at)
+    } else if width == 4 {
+        std.bytes.load_i32_le(pcm, at)
+    } else {
+        let b = pcm[at].to_i32()
+        if b >= 128 { b - 256 } else { b }
+    }
+}
+
+priv fn decode_flac(data: [u8]) -> Clip fails { Error } {
+    let sound = flac.decode(data, FLAC_MAX_PCM) catch { e => fail Error { message: "cannot read the FLAC file: $e" } }
+    let format = sound.format
+    if format.channels != 1u8 && format.channels != 2u8 {
+        fail Error { message: "the FLAC file has ${format.channels} channels; one or two are supported" }
+    }
+    let width = (format.bits_per_sample.to_u64() + 7) / 8
+    let channels = format.channels.to_u64()
+    let pcm: [u8] = sound.pcm_le
+    let frames = pcm.len() / (width * channels)
+    let scale = (1.0 / std.f64.pow(2.0, (format.bits_per_sample - 1u8).to_f64())).to_f32()
+    let samples: Vec<f32> = Vec.with_capacity(frames * channels)
+    for i in 0..(frames * channels) {
+        samples.push(pcm_sample(pcm, i * width, width).to_f32() * scale)
+    }
+    let c = if channels == 2 { Clip.from_stereo(format.sample_rate, move samples) } else { Clip.from_mono(format.sample_rate, samples) }
+    c.depth = if format.bits_per_sample <= 16u8 { .Pcm16 } else { .Pcm24 }
+    c.file_bits = format.bits_per_sample
+    c
+}
+
+/// Reads a WAV or FLAC file from its bytes, on the calling thread. WAV may be 8, 16, 24 or
+/// 32-bit PCM or 32-bit float; FLAC may be any depth it allows. One or two channels.
+pub fn decode(data: [u8]) -> Clip fails { Error } {
+    match Container.of_bytes(data) {
+        .Some(.Wav) => decode_wav(data)?
+        .Some(.Flac) => decode_flac(data)?
+        .None => fail Error { message: "not a WAV or FLAC file" }
+    }
+}
+
+/// Where a plain WAV file keeps its samples.
+@derive(Copy)
+priv struct WavData {
+    priv shape: WavShape
+    priv rate: u32
+    /// The first byte of the samples, and how many frames follow.
+    priv at: u64
+    priv frames: u64
+}
+
+/// The layout of a WAV file whose samples can be unpacked here, a piece per thread: 16 or
+/// 24-bit integers or 32-bit floats, one or two channels, an ordinary header. `.None` for
+/// anything else, which `audio.decode_wav` reads or refuses. The chunks are walked by the
+/// same rules `audio` uses, so both find the same samples.
+priv fn wav_data(data: [u8]) -> Option<WavData> {
+    if data.len() < 44 || !tag_at(data, 0, "RIFF") || !tag_at(data, 8, "WAVE") { return .None }
+    let end = 8 + std.bytes.load_u32_le(data, 4).to_u64()
+    if end < 44 || end > data.len() { return .None }
+    let shape: Option<WavShape> = .None
+    let rate: u32 = 0
+    let samples: Option<(u64, u64)> = .None
+    let at: u64 = 12
+    while at < end {
+        if end - at < 8 { return .None }
+        let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+        let body = at + 8
+        let room = end - body
+        if size + (size & 1) > room { return .None }
+        if tag_at(data, at, "fmt ") {
+            if size < 16 { return .None }
+            let code = std.bytes.load_u16_le(data, body)
+            if code != 1u16 && code != 3u16 { return .None }
+            shape = .Some(WavShape { channels: std.bytes.load_u16_le(data, body + 2), bits: std.bytes.load_u16_le(data, body + 14), float: code == 3u16 })
+            rate = std.bytes.load_u32_le(data, body + 4)
+        } else if tag_at(data, at, "data") {
+            samples = .Some((body, size))
+        }
+        at = body + size + (size & 1)
+    }
+    let .Some(sh) = shape else { return .None }
+    let .Some(found) = samples else { return .None }
+    let (start, len) = found
+    let plain = if sh.float { sh.bits == 32u16 } else { sh.bits == 16u16 || sh.bits == 24u16 }
+    if !plain || rate == 0 || (sh.channels != 1u16 && sh.channels != 2u16) { return .None }
+    let frame = sh.channels.to_u64() * sh.bits.to_u64() / 8
+    if len % frame != 0 { return .None }
+    .Some(WavData { shape: sh, rate, at: start, frames: len / frame })
+}
+
+/// Unpacks the frames in `bytes` into stereo floats, with `audio.decode_wav`'s arithmetic.
+/// Returns false if a float in the file is not a number.
+priv fn unpack_piece(bytes: [u8], shape: WavShape, mut dst: [f32]) -> bool {
+    let width = shape.bits.to_u64() / 8
+    let two = shape.channels == 2u16
+    let frame = if two { width * 2 } else { width }
+    let ok = true
+    for i in 0..(dst.len() / 2) {
+        let at = i * frame
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        if shape.float {
+            l = std.f32.from_bits(std.bytes.load_u32_le(bytes, at))
+            r = if two { std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 4)) } else { l }
+            if !std.f32.is_finite(l) || !std.f32.is_finite(r) { ok = false }
+        } else if width == 2 {
+            l = std.bytes.load_i16_le(bytes, at).to_f32() / 32768.0
+            r = if two { std.bytes.load_i16_le(bytes, at + 2).to_f32() / 32768.0 } else { l }
+        } else {
+            l = std.bytes.load_i24_le(bytes, at).to_f32() / 8388608.0
+            r = if two { std.bytes.load_i24_le(bytes, at + 3).to_f32() / 8388608.0 } else { l }
+        }
+        dst[i * 2] = l
+        dst[i * 2 + 1] = r
+    }
+    ok
+}
+
+/// [[decode]] with the samples of a WAV file unpacked on every thread the scheduler has. The
+/// result is the same. FLAC, and WAV files in less common layouts, are decoded on one thread.
+pub fn decode_par(data: [u8]) -> Clip needs { std.tasks.Tasks } fails { Error } {
+    let .Some(w) = wav_data(data) else { return decode(data)? }
+    let frame = w.shape.channels.to_u64() * w.shape.bits.to_u64() / 8
+    let samples: Vec<f32> = Vec.filled(w.frames * 2, 0.0f32)
+    let bad = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut samples.view_of_mut(), PIECE, { (k: u64, mut dst: [f32]) -> () =>
+        let from = w.at + k * (PIECE / 2) * frame
+        if !unpack_piece(data[from..from + dst.len() / 2 * frame], w.shape, mut dst) { bad.store(true, .Relaxed) }
+    })
+    if bad.load(.Relaxed) { fail Error { message: "cannot read the WAV file: non-finite WAV sample" } }
+    let depth: Depth = if w.shape.float { .Float32 } else if w.shape.bits == 16u16 { .Pcm16 } else { .Pcm24 }
+    Clip { audio: audio.Buffer { sample_rate: w.rate, samples }, channels: w.shape.channels.to_u8(), depth, file_bits: w.shape.bits.to_u8() }
+}
+
+/// Source samples in each piece that is settled or packed on its own. The size is fixed, so
+/// the dither is the same however many threads share the work.
+priv const PIECE: u64 = 65536
+
+/// The seed of the dither, fixed so the same sound always gives the same file.
+priv const DITHER_SEED: u64 = 0x5EED_0F50_D17E_0012u64
+/// One over 2^24: a 24-bit draw as a fraction of one step.
+priv const DITHER_UNIT: f64 = 5.9604644775390625e-8
+
+/// Steps of the integer grid per unit of amplitude: 2^15 or 2^23.
+priv fn grid(depth: Depth) -> f64 {
+    if depth == Depth.Pcm24 { 8388608.0 } else { 32768.0 }
+}
+
+/// Whether the samples of `s` that will be written are already what a file of `depth` holds:
+/// whole steps of its grid and inside its range, or for floats, numbers at all.
+priv fn piece_settled(s: [f32], step: u64, depth: Depth) -> bool {
+    let i: u64 = 0
+    if depth == Depth.Float32 {
+        while i < s.len() {
+            if !std.f32.is_finite(s[i]) { return false }
+            i += step
+        }
+        return true
+    }
+    let scale = grid(depth).to_f32()
+    while i < s.len() {
+        let v = s[i] * scale
+        if !(std.f32.floor(v) == v && v >= -scale && v < scale) { return false }
+        i += step
+    }
+    true
+}
+
+/// Rounds piece `k` of a sound to the grid of `scale`, in place, with triangular dither of one
+/// step when `dither`. Samples over full scale clip to the largest integer. Returns false if
+/// it met a sample that is not a number.
+priv fn settle_piece(mut s: [f32], k: u64, mono: bool, scale: f64, dither: bool) -> bool {
+    // A xorshift generator, started from the piece's own seed. Each draw is 64 bits: the
+    // difference of its two halves, each a fraction of one, is the triangular dither.
+    let rng = audio.hash_event_seed(DITHER_SEED, k.to_u32(), 0u32) | 1
+    let step: u64 = if mono { 2 } else { 1 }
+    let ok = true
+    let i: u64 = 0
+    while i < s.len() {
+        let x = s[i]
+        if !std.f32.is_finite(x) {
+            ok = false
+            x = 0.0
+        }
+        let v = x.to_f64() * scale
+        if dither {
+            rng = rng ^ (rng << 13)
+            rng = rng ^ (rng >> 7)
+            rng = rng ^ (rng << 17)
+            v = v + ((rng >> 40).to_f64() - ((rng >> 8) & 0xFF_FFFF).to_f64()) * DITHER_UNIT
+        }
+        let q = std.f64.floor(v + 0.5)
+        if q > scale - 1.0 { q = scale - 1.0 }
+        if q < -scale { q = -scale }
+        let y = (q / scale).to_f32()
+        s[i] = y
+        if mono { s[i + 1] = y }
+        i += step
+    }
+    ok
+}
+
+priv fn step_of(c: Clip) -> u64 {
+    if c.channels == 1u8 { 2 } else { 1 }
+}
+
+priv fn not_a_number() -> Error {
+    Error { message: "the sound has a sample that is not a number" }
+}
+
+/// Rounds the samples in memory to exactly what a file of `depth` will hold, on the calling
+/// thread. After this the sound can be measured as it will be written, and [[encode]] packs
+/// it without changing a sample.
+///
+/// Samples already on the grid are left alone, so a sound that was only read or cut is
+/// written back bit for bit. Otherwise 24-bit is rounded, and 16-bit is rounded with
+/// triangular dither of one step, from a fixed seed so the same sound always gives the same
+/// file. Floats are only checked.
+pub fn settle(mut c: Clip, depth: Depth) fails { Error } {
+    if piece_settled(c.audio.samples, step_of(c), depth) { return }
+    if depth == Depth.Float32 { fail not_a_number() }
+    let mono = c.channels == 1u8
+    let len = c.audio.samples.len()
+    let ok = true
+    let at: u64 = 0
+    while at < len {
+        let end = std.num.min(at + PIECE, len)
+        let part = c.audio.samples.slice_mut(at, end)
+        if !settle_piece(mut part, at / PIECE, mono, grid(depth), depth == Depth.Pcm16) { ok = false }
+        at = end
+    }
+    if !ok { fail not_a_number() }
+}
+
+/// Whether every piece is settled, looked at on every thread the scheduler has.
+priv fn settled_par(c: Clip, depth: Depth) -> bool needs { std.tasks.Tasks } {
+    let s: [f32] = c.audio.samples
+    let step = step_of(c)
+    let off = std.sync.Atomic.new(false)
+    let ks: Vec<u64> = [k for k in 0..((s.len() + PIECE - 1) / PIECE)]
+    std.tasks.par_for(ks, { (k: u64) -> () =>
+        let part: [f32] = s[k * PIECE..std.num.min((k + 1) * PIECE, s.len())]
+        if !piece_settled(part, step, depth) { off.store(true, .Relaxed) }
+    })
+    !off.load(.Relaxed)
+}
+
+/// [[settle]] on every thread the scheduler has, with the same result.
+pub fn settle_par(mut c: Clip, depth: Depth) needs { std.tasks.Tasks } fails { Error } {
+    if settled_par(c, depth) { return }
+    if depth == Depth.Float32 { fail not_a_number() }
+    let mono = c.channels == 1u8
+    let scale = grid(depth)
+    let dither = depth == Depth.Pcm16
+    let bad = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut c.audio.samples.view_of_mut(), PIECE, { (k: u64, mut part: [f32]) -> () =>
+        if !settle_piece(mut part, k, mono, scale, dither) { bad.store(true, .Relaxed) }
+    })
+    if bad.load(.Relaxed) { fail not_a_number() }
+}
+
+/// Packs a piece of settled samples into the little-endian bytes of a file.
+priv fn pack_piece(s: [f32], step: u64, depth: Depth, mut dst: [u8]) {
+    let n = s.len() / step
+    match depth {
+        .Pcm16 => {
+            for j in 0..n {
+                std.bytes.store_u16_le_slice(mut dst, j * 2, ((s[j * step] * 32768.0).to_i32() & 0xFFFF).to_u16())
+            }
+        }
+        .Pcm24 => {
+            for j in 0..n {
+                let bits = (s[j * step] * 8388608.0).to_i32()
+                dst[j * 3] = (bits & 0xFF).to_u8()
+                dst[j * 3 + 1] = ((bits >> 8) & 0xFF).to_u8()
+                dst[j * 3 + 2] = ((bits >> 16) & 0xFF).to_u8()
+            }
+        }
+        .Float32 => {
+            for j in 0..n {
+                std.bytes.store_u32_le_slice(mut dst, j * 4, std.f32.to_bits(s[j * step]))
+            }
+        }
+    }
+}
+
+/// The bytes the clip's samples take in a file at `depth`.
+priv fn data_len(c: Clip, depth: Depth) -> u64 {
+    c.frames() * c.channels.to_u64() * depth.bits() / 8
+}
+
+/// Bytes of a file that come before the samples: the WAV header. FLAC is packed from the start.
+priv fn head_len(container: Container) -> u64 {
+    if container == Container.Wav { 44 } else { 0 }
+}
+
+priv fn check_writable(c: Clip, container: Container, depth: Depth) fails { Error } {
+    if c.rate() == 0 { fail Error { message: "the sound has no sample rate" } }
+    if container == Container.Flac {
+        if depth == Depth.Float32 { fail Error { message: "FLAC holds integers: write 16 or 24 bits, or a WAV file" } }
+        if c.frames() == 0 { fail Error { message: "a FLAC file cannot be empty" } }
+    } else if data_len(c, depth) + 37 > std.u32.MAX.to_u64() {
+        fail Error { message: "the sound is too long for a WAV file (4 GiB); write FLAC instead" }
+    }
+}
+
+/// Room for the file: the header's bytes, the samples, and RIFF's padding to an even length.
+priv fn file_buffer(c: Clip, container: Container, depth: Depth) -> Vec<u8> {
+    let len = data_len(c, depth)
+    Vec.zeroed_u8(head_len(container) + len + (if container == Container.Wav { len & 1 } else { 0 }))
+}
+
+priv fn put_tag(mut out: Vec<u8>, at: u64, tag: str) {
+    for i in 0..tag.len() { out[at + i] = tag.byte(i) }
+}
+
+/// Turns packed samples into the finished file: the RIFF/WAVE header is filled in, or the
+/// samples are handed to the FLAC encoder.
+priv fn finish_file(c: Clip, container: Container, depth: Depth, move out: Vec<u8>) -> Vec<u8> fails { Error } {
+    if container == Container.Flac {
+        let format = flac.Format { sample_rate: c.rate(), channels: c.channels, bits_per_sample: depth.bits().to_u8() }
+        return flac.encode(format, out) catch { e => fail Error { message: "cannot write FLAC: $e" } }
+    }
+    let len = data_len(c, depth)
+    let align = c.channels.to_u64() * depth.bits() / 8
+    put_tag(mut out, 0, "RIFF")
+    out.put_u32_le(4, (out.len() - 8).to_u32())
+    put_tag(mut out, 8, "WAVE")
+    put_tag(mut out, 12, "fmt ")
+    out.put_u32_le(16, 16u32)
+    out.put_u16_le(20, if depth == Depth.Float32 { 3u16 } else { 1u16 })
+    out.put_u16_le(22, c.channels.to_u16())
+    out.put_u32_le(24, c.rate())
+    out.put_u32_le(28, (c.rate().to_u64() * align).to_u32())
+    out.put_u16_le(32, align.to_u16())
+    out.put_u16_le(34, depth.bits().to_u16())
+    put_tag(mut out, 36, "data")
+    out.put_u32_le(40, len.to_u32())
+    out
+}
+
+/// Bytes one piece of the source takes in the file.
+priv fn piece_bytes(c: Clip, depth: Depth) -> u64 {
+    PIECE / step_of(c) * depth.bits() / 8
+}
+
+/// Packs a settled clip, on the calling thread.
+priv fn encode_settled(c: Clip, container: Container, depth: Depth) -> Vec<u8> fails { Error } {
+    let out = file_buffer(c, container, depth)
+    let s: [f32] = c.audio.samples
+    let head = head_len(container)
+    let each = piece_bytes(c, depth)
+    let len = data_len(c, depth)
+    let k: u64 = 0
+    while k * each < len {
+        let dst = out.slice_mut(head + k * each, head + std.num.min((k + 1) * each, len))
+        pack_piece(s[k * PIECE..std.num.min((k + 1) * PIECE, s.len())], step_of(c), depth, mut dst)
+        k += 1
+    }
+    finish_file(c, container, depth, move out)?
+}
+
+priv fn copy_of(c: Clip) -> Clip {
+    Clip { audio: audio.Buffer { sample_rate: c.rate(), samples: c.audio.samples.clone() }, channels: c.channels, depth: c.depth }
+}
+
+/// Writes the clip as a file's bytes, on the calling thread. A clip that is not yet settled is
+/// settled on the way, on a copy: see [[settle]] for what that does to the samples. FLAC holds
+/// integers, so `Depth.Float32` with `Container.Flac` is refused; [[Depth.for_container]]
+/// picks a depth that fits.
+pub fn encode(c: Clip, container: Container, depth: Depth) -> Vec<u8> fails { Error } {
+    check_writable(c, container, depth)?
+    if piece_settled(c.audio.samples, step_of(c), depth) { return encode_settled(c, container, depth)? }
+    let rounded = copy_of(c)
+    settle(mut rounded, depth)?
+    encode_settled(rounded, container, depth)?
+}
+
+/// [[encode]] with the samples packed on every thread the scheduler has. FLAC's own
+/// compression still runs on one.
+pub fn encode_par(c: Clip, container: Container, depth: Depth) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
+    check_writable(c, container, depth)?
+    if !settled_par(c, depth) {
+        let rounded = copy_of(c)
+        settle_par(mut rounded, depth)?
+        return encode_par(rounded, container, depth)?
+    }
+    let out = file_buffer(c, container, depth)
+    let s: [f32] = c.audio.samples
+    let step = step_of(c)
+    let head = head_len(container)
+    let body = out.slice_mut(head, head + data_len(c, depth))
+    std.tasks.par_for_chunks_mut(mut body, piece_bytes(c, depth), { (k: u64, mut dst: [u8]) -> () =>
+        pack_piece(s[k * PIECE..std.num.min((k + 1) * PIECE, s.len())], step, depth, mut dst)
+    })
+    finish_file(c, container, depth, move out)?
+}
+
+/// `d` if `container` can hold it, otherwise the nearest it can: floats become 24-bit in FLAC.
+pub fn Depth.for_container(d: Depth, container: Container) -> Depth {
+    if container == Container.Flac && d == Depth.Float32 { .Pcm24 } else { d }
+}

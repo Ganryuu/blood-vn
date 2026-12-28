@@ -1,0 +1,117 @@
+namespace words
+
+/// Runs one command line against the data folder `dir` and returns what it printed.
+priv fn cli(dir: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError, std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    let args: Vec<str> = ["--data", dir.clone()]
+    for w in words { args.push(w.clone()) }
+    let status = run(args)?
+    if status != 0 { fail Problem { message: "exit status $status" } }
+    std.sys.Stdio.Capture.stdout_text()?
+}
+
+/// What stops a command line, in a word: "misuse", "problem" or "none".
+priv fn refusal(dir: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock } {
+    try {
+        let _ = cli(dir, words)?
+        "none"
+    } catch {
+        Misuse { .. } => "misuse"
+        Problem { .. } => "problem"
+        std.sys.IoError { .. } => "io"
+        std.Malformed { .. } => "malformed"
+    }
+}
+
+test "flags may come anywhere, and their values are not operands" {
+    let args: Vec<str> = ["--data", "/tmp/x", "scan", "猫が好き", "--at", "2", "--all", "--limit", "5"]
+    assert plain_args(args) == ["scan", "猫が好き"]
+    assert operands(args) == ["猫が好き"]
+    assert flag_value(args, "--at") == .Some("2") && flag_value(args, "--top") == .None
+    assert has_flag(args, "--all") && !has_flag(args, "--pretty")
+    assert flag_number(args, "--limit", 32)? == 5 && flag_number(args, "--rounds", 7)? == 7
+    assert (try flag_number(["scan", "--at", "two"], "--at", 0)).is_err()
+    assert (try operand(["lookup"], "one term")).is_err()
+    assert (try operand(["lookup", "a", "b"], "one term")).is_err()
+    assert operand(["lookup", "猫", "--limit", "3"], "one term")? == "猫"
+}
+
+test "the program imports, looks up, scans, saves and exports" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = tmp.join("data")?
+        let archive = tmp.join("tiny.zip")?
+        std.sys.Fs.write(archive, tiny_zip()?)?
+
+        // Before anything is installed.
+        assert cli(dir, ["dicts"])? == "[]\n"
+        assert refusal(dir, ["lookup", "猫"]) == "problem"
+
+        let imported: Imported = std.json.decode(cli(dir, ["import", archive.clone()])?)?
+        assert imported.dict.name == "tiny-test" && imported.dict.entries == 23 && imported.zip_bytes > 0
+        assert refusal(dir, ["import", archive.clone()]) == "problem"
+        let _ = cli(dir, ["import", archive.clone(), "--replace", "--compress"])?
+        let dicts: Vec<DictInfo> = std.json.decode(cli(dir, ["dicts"])?)?
+        assert dicts.len() == 1 && dicts[0].compressed && dicts[0].imported_at > 1_700_000_000
+        let tags: Vec<Tag> = std.json.decode(cli(dir, ["tags", "Tiny Test"])?)?
+        assert tags.len() == 2
+
+        let looked: Looked = std.json.decode(cli(dir, ["lookup", "はし"])?)?
+        assert looked.query == "はし" && looked.found == 3 && looked.entries[0].term == "端"
+        let one: Looked = std.json.decode(cli(dir, ["lookup", "はし", "--limit", "1"])?)?
+        assert one.found == 1 && one.entries[0].term == "端"
+        let none: Looked = std.json.decode(cli(dir, ["lookup", "zebra"])?)?
+        assert none.found == 0 && none.entries.len() == 0
+
+        // Markup is removed first; --at counts characters of what is left.
+        let scanned: Scanned = std.json.decode(cli(dir, ["scan", "{猫|ねこ}は{日本語|にほんご}を{書|か}きました。", "--at", "6"])?)?
+        assert scanned.text == "猫は日本語を書きました。" && scanned.at == 6 && scanned.byte == 18
+        assert scanned.hits.len() == 1 && scanned.hits[0].base == "書く" && scanned.hits[0].chain == ["polite past"]
+        let by_byte: Scanned = std.json.decode(cli(dir, ["scan", "猫は日本語", "--at-byte", "7"])?)?
+        assert by_byte.at == 2 && by_byte.byte == 6 && by_byte.hits[0].text == "日本語"
+        let sentence: Sentence = std.json.decode(cli(dir, ["scan", "猫は日本語を書きました。", "--all"])?)?
+        assert [w.base.clone() for w in sentence.words] == ["猫", "は", "日本語", "を", "書く"]
+
+        // A saved word takes its reading and meaning from the dictionary when they are not given.
+        let saved: SavedWord = std.json.decode(cli(dir, ["save", "食べる", "--sentence", "ご飯を食べる。", "--story", "last-sky"])?)?
+        assert saved.reading == "たべる" && saved.meaning == "to eat; to devour" && saved.story == "last-sky"
+        assert saved.saved_at > 1_700_000_000
+        let own: SavedWord = std.json.decode(cli(dir, ["save", "約束", "--reading", "やくそく", "--meaning", "promise"])?)?
+        assert own.meaning == "promise"
+        let _ = cli(dir, ["missed", "約束"])?
+        let counted: SavedWord = std.json.decode(cli(dir, ["looked", "約束"])?)?
+        assert counted.lookups == 1 && counted.misses == 1 && counted.last_seen > 1_700_000_000
+        assert refusal(dir, ["looked", "知らない"]) == "problem"
+
+        let all: Vec<SavedWord> = std.json.decode(cli(dir, ["saved"])?)?
+        assert all.len() == 2
+        let shown: SavedWord = std.json.decode(cli(dir, ["saved", "食べる"])?)?
+        assert shown == saved
+        let top: Vec<SavedWord> = std.json.decode(cli(dir, ["top", "1"])?)?
+        assert top.len() == 1 && top[0].word == "約束"
+
+        assert cli(dir, ["export", "--format", "practise"])?.contains("約束:やくそく:promise")
+        assert cli(dir, ["export", "--format", "practise", "--top", "1"])? == "約束:やくそく:promise\n"
+        assert cli(dir, ["export", "--format", "anki"])?.contains("食べる\tたべる\tto eat; to devour\tご飯を食べる。\tlast-sky\n")
+        let exported: Vec<SavedWord> = std.json.decode(cli(dir, ["export", "--format", "json"])?)?
+        assert exported.len() == 2
+        let file = tmp.join("words.tsv")?
+        let _ = cli(dir, ["export", "--format", "anki", "--out", file.clone()])?
+        assert std.sys.Fs.read_text(file)?.starts_with("#separator:tab\n")
+        assert refusal(dir, ["export", "--format", "csv"]) == "misuse"
+
+        let _ = cli(dir, ["forget", "約束"])?
+        assert refusal(dir, ["forget", "約束"]) == "problem"
+        assert refusal(dir, ["saved", "約束"]) == "problem"
+
+        let _ = cli(dir, ["remove-dict", "tiny-test"])?
+        assert refusal(dir, ["remove-dict", "tiny-test"]) == "problem"
+        assert cli(dir, ["dicts"])? == "[]\n"
+
+        assert refusal(dir, []) == "misuse"
+        assert refusal(dir, ["frobnicate"]) == "misuse"
+        assert refusal(dir, ["top", "many"]) == "misuse"
+        assert cli(dir, ["--help"])?.starts_with("usage: blood-vn-words")
+    }
+}

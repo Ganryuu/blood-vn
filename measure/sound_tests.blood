@@ -1,0 +1,40 @@
+namespace measure
+
+test "a WAV file written here reads back to the same samples" {
+    let samples: Vec<i16> = [0, 1, -1, 32767, -32768, 1234]
+    let bytes = wav_bytes(samples)
+    assert bytes.len() == 44 + 12
+    assert wav_samples(bytes) == Option.Some(samples)
+}
+
+test "a WAV file at another rate, or one that is not a WAV file, is refused" {
+    let bytes = wav_bytes([1, 2, 3])
+    bytes[24] = 0x44
+    bytes[25] = 0xac
+    assert wav_samples(bytes).is_none()
+    assert wav_samples(b"RIFF").is_none()
+    assert wav_samples(b"not a sound file at all").is_none()
+}
+
+test "loudnorm's measurement is the object at the end of what ffmpeg prints" {
+    let printed = "[Parsed_loudnorm_0 @ 0x55] \n{\n\t\"input_i\" : \"-15.78\",\n\t\"input_tp\" : \"-4.82\"\n}\n"
+    let found = last_object(printed)?
+    assert text_in(found, "input_i")? == "-15.78"
+    assert finite(text_in(found, "input_tp")?) == Option.Some(-4.82)
+    assert (try last_object("no braces here")).is_err()
+}
+
+test "frame metadata gives the last value printed for a key" {
+    let printed = "frame:0 pts:0\nlavfi.r128.I=-70.000\nlavfi.r128.LRA=0.000\nframe:1 pts:4800\nlavfi.r128.I=-20.123\nlavfi.r128.LRA.low=-22.0\nlavfi.r128.LRA=5.300\n"
+    assert last_metadata(printed, "lavfi.r128.I") == Option.Some(-20.123)
+    assert last_metadata(printed, "lavfi.r128.LRA") == Option.Some(5.3)
+    assert last_metadata(printed, "lavfi.r128.M").is_none()
+}
+
+test "numbers are found in a tool's report" {
+    let report = "{\"ok\":true,\"files\":48,\"input\":{\"lufs\":-34.63},\"phases_ms\":{\"steps\":1.20}}"
+    assert number_in(report, "", "files")? == 48.0
+    assert number_in(report, "input", "lufs")? == -34.63
+    assert number_in(report, "phases_ms", "steps")? == 1.2
+    assert (try number_in(report, "input", "seconds")).is_err()
+}

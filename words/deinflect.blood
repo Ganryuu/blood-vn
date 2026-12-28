@@ -1,0 +1,414 @@
+/// Undoing Japanese inflection: from 食べさせられなかった back to 食べる, with the steps named.
+///
+/// The table is a list of suffix rewrites, each tagged with the word class the rewritten form must
+/// have and the class the result then has. A dictionary entry confirms a candidate only when its
+/// own rule identifiers (`v1`, `v5`, `vs`, `vk`, `adj-i`) include that class, which is what keeps
+/// 高い from being read as the imperative of 集る. No host access: this is all tables and strings.
+namespace words
+
+/// Ichidan verbs (食べる). The class bits below are the rule identifiers a Yomitan dictionary uses.
+pub const V1: u8 = 1
+/// Godan verbs (書く).
+pub const V5: u8 = 2
+/// する and verbs built on it.
+pub const VS: u8 = 4
+/// 来る and verbs built on it.
+pub const VK: u8 = 8
+/// ずる verbs (信ずる). Matched in dictionary form only.
+pub const VZ: u8 = 16
+/// い adjectives (高い).
+pub const ADJ_I: u8 = 32
+/// A て form on its way to a dictionary form. No dictionary entry has this class.
+priv const TE: u8 = 64
+
+/// Every class a dictionary entry can have.
+priv const IN_DICTIONARY: u8 = 63
+
+/// The class bits of a Yomitan rule-identifier string such as `"v5"` or `"v1 vk"`.
+pub fn classes(rules: [u8]) -> u8 {
+    let mask: u8 = 0
+    let n = rules.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && rules[i] == ' ' { i += 1 }
+        let from = i
+        while i < n && rules[i] != ' ' { i += 1 }
+        mask = mask | class_of(rules[from..i])
+    }
+    mask
+}
+
+priv fn class_of(id: [u8]) -> u8 {
+    if id.len() < 2 { return 0 }
+    if id[0] == 'v' {
+        // Yomitan also writes finer classes such as `v5k` or `v1d`; the second letter decides.
+        return match id[1] {
+            '1' => V1
+            '5' => V5
+            's' => VS
+            'k' => VK
+            'z' => VZ
+            _ => 0
+        }
+    }
+    if std.bytes.cmp(id, "adj-i") is .Equal { return ADJ_I }
+    0
+}
+
+/// One step of inflection, named as Yomitan names them.
+@derive(Copy, Eq, Show)
+pub enum Inflection {
+    Polite
+    PoliteNegative
+    PolitePast
+    PolitePastNegative
+    PoliteVolitional
+    Te
+    Past
+    Negative
+    Potential
+    PotentialOrPassive
+    Passive
+    Causative
+    CausativePassive
+    Volitional
+    Tai
+    Ba
+    Tara
+    Tari
+    Progressive
+    Adverb
+    Noun
+    Stem
+    Imperative
+    ImperativeNegative
+    Zu
+    Nu
+    Sou
+    Sugiru
+    Nasai
+    Chau
+    Toku
+    Shimau
+}
+
+/// The name a reader is shown, as Yomitan writes it: "-te", "past", "potential or passive".
+pub fn Inflection.name(i: Inflection) -> str {
+    match i {
+        .Polite => "polite"
+        .PoliteNegative => "polite negative"
+        .PolitePast => "polite past"
+        .PolitePastNegative => "polite past negative"
+        .PoliteVolitional => "polite volitional"
+        .Te => "-te"
+        .Past => "past"
+        .Negative => "negative"
+        .Potential => "potential"
+        .PotentialOrPassive => "potential or passive"
+        .Passive => "passive"
+        .Causative => "causative"
+        .CausativePassive => "causative passive"
+        .Volitional => "volitional"
+        .Tai => "-tai"
+        .Ba => "-ba"
+        .Tara => "-tara"
+        .Tari => "-tari"
+        .Progressive => "progressive or perfect"
+        .Adverb => "adverb"
+        .Noun => "noun"
+        .Stem => "masu stem"
+        .Imperative => "imperative"
+        .ImperativeNegative => "imperative negative"
+        .Zu => "-zu"
+        .Nu => "-nu"
+        .Sou => "-sou"
+        .Sugiru => "-sugiru"
+        .Nasai => "-nasai"
+        .Chau => "-chau"
+        .Toku => "-toku"
+        .Shimau => "-shimau"
+    }
+}
+
+/// A form that would explain the text if the dictionary has it.
+@derive(Eq, Show)
+pub struct Form {
+    /// The dictionary form to look up.
+    pub text: str
+    /// The classes an entry may have, as bits: it stands for `text` only when its rule
+    /// identifiers include one of them. 0 for the text as written, which any entry matches.
+    pub class: u8
+    /// The steps from the dictionary form to the text, first applied first.
+    pub chain: Vec<Inflection>
+}
+
+/// The steps as names: `["causative", "past"]`.
+pub fn Form.steps(f: Form) -> Vec<str> {
+    [i.name() for i in f.chain]
+}
+
+/// Whether any dictionary entry could match. False for a bare て form mid-chain.
+pub fn Form.findable(f: Form) -> bool {
+    f.class == 0 || (f.class & IN_DICTIONARY) != 0
+}
+
+priv struct Rule {
+    /// The ending of the inflected form.
+    from: str
+    /// What replaces it.
+    to: str
+    /// The classes the inflected form must have, as bits. 0 means the rule applies only to the
+    /// text as written, never on top of another rule.
+    on: u8
+    /// The class of the result.
+    gives: u8
+    why: Inflection
+}
+
+/// The rule table, indexed by the last character of each ending.
+pub struct Deinflector {
+    priv rules: Vec<Rule>
+    /// Rule numbers by the last character of `from`.
+    priv ending_in: Map<u32, Vec<u64>>
+}
+
+// The nine godan endings and their stems, in step: 買う 書く 泳ぐ 話す 待つ 死ぬ 遊ぶ 読む 取る.
+priv const U: [str; 9] = ["う", "く", "ぐ", "す", "つ", "ぬ", "ぶ", "む", "る"]
+priv const A: [str; 9] = ["わ", "か", "が", "さ", "た", "な", "ば", "ま", "ら"]
+priv const I: [str; 9] = ["い", "き", "ぎ", "し", "ち", "に", "び", "み", "り"]
+priv const E: [str; 9] = ["え", "け", "げ", "せ", "て", "ね", "べ", "め", "れ"]
+priv const O: [str; 9] = ["お", "こ", "ご", "そ", "と", "の", "ぼ", "も", "ろ"]
+/// What the stem becomes before て and た: 買って 書いて 泳いで 話して 待って 死んで.
+priv const SOUND: [str; 9] = ["っ", "い", "い", "し", "っ", "ん", "ん", "ん", "っ"]
+/// Whether て and た turn into で and だ after that stem.
+priv const VOICES: [bool; 9] = [false, false, true, false, false, true, true, true, false]
+/// The kana an ichidan stem can end in: the い and え rows.
+priv const ICHIDAN_ENDS: [str; 24] = [
+    "い", "き", "ぎ", "し", "じ", "ち", "に", "ひ", "び", "ぴ", "み", "り",
+    "え", "け", "げ", "せ", "ぜ", "て", "で", "ね", "へ", "べ", "め", "れ",
+]
+
+priv fn add(mut t: Vec<Rule>, why: Inflection, from: str, to: str, on: u8, gives: u8) {
+    t.push(Rule { from: from.clone(), to: to.clone(), on, gives, why })
+}
+
+/// Endings that follow the masu stem: 食べ+ます, 書き+ます, し+ます, 来+ます.
+priv fn after_stem(mut t: Vec<Rule>, why: Inflection, ending: str, on: u8) {
+    add(mut t, why, ending, "る", on, V1)
+    for k in 0..9 { add(mut t, why, "${I[k]}$ending", U[k], on, V5) }
+    add(mut t, why, "し$ending", "する", on, VS)
+    add(mut t, why, "き$ending", "くる", on, VK)
+    add(mut t, why, "来$ending", "来る", on, VK)
+}
+
+/// Endings that follow the negative stem: 食べ+ない, 書か+ない, し+ない, 来+ない. Godan verbs take
+/// `godan` and the others `other`, which differ for the passive and the causative.
+priv fn after_negative_stem(mut t: Vec<Rule>, why: Inflection, godan: str, other: str, suru: str, on: u8) {
+    add(mut t, why, other, "る", on, V1)
+    for k in 0..9 { add(mut t, why, "${A[k]}$godan", U[k], on, V5) }
+    add(mut t, why, suru, "する", on, VS)
+    add(mut t, why, "こ$other", "くる", on, VK)
+    add(mut t, why, "来$other", "来る", on, VK)
+}
+
+/// Endings that follow the て stem and voice with it: て/で, た/だ, たら/だら, たり/だり.
+priv fn after_te_stem(mut t: Vec<Rule>, why: Inflection, plain: str, voiced: str, on: u8) {
+    add(mut t, why, plain, "る", on, V1)
+    for k in 0..9 {
+        let ending = if VOICES[k] { voiced } else { plain }
+        add(mut t, why, "${SOUND[k]}$ending", U[k], on, V5)
+    }
+    // 行く is the one godan verb in く that takes って.
+    add(mut t, why, "行っ$plain", "行く", on, V5)
+    add(mut t, why, "いっ$plain", "いく", on, V5)
+    add(mut t, why, "し$plain", "する", on, VS)
+    add(mut t, why, "き$plain", "くる", on, VK)
+    add(mut t, why, "来$plain", "来る", on, VK)
+}
+
+priv fn table() -> Vec<Rule> {
+    let t: Vec<Rule> = []
+
+    // Polite forms. Nothing inflects further on top of them.
+    after_stem(mut t, .Polite, "ます", 0)
+    after_stem(mut t, .PoliteNegative, "ません", 0)
+    after_stem(mut t, .PolitePast, "ました", 0)
+    after_stem(mut t, .PolitePastNegative, "ませんでした", 0)
+    after_stem(mut t, .PoliteVolitional, "ましょう", 0)
+    // くださる, なさる, いらっしゃる and おっしゃる take い before ます, and as a command.
+    let polite: [(Inflection, str); 5] = [
+        (.Polite, "ます"), (.PoliteNegative, "ません"), (.PolitePast, "ました"),
+        (.PolitePastNegative, "ませんでした"), (.PoliteVolitional, "ましょう"),
+    ]
+    for p in polite {
+        add(mut t, p.0, "さい${p.1}", "さる", 0, V5)
+        add(mut t, p.0, "ゃい${p.1}", "ゃる", 0, V5)
+    }
+    add(mut t, .Imperative, "さい", "さる", 0, V5)
+    add(mut t, .Imperative, "ゃい", "ゃる", 0, V5)
+    add(mut t, .PoliteNegative, "くありません", "い", 0, ADJ_I)
+    add(mut t, .PolitePastNegative, "くありませんでした", "い", 0, ADJ_I)
+
+    // て and た, with the sound changes. A て form also turns up under ている and friends.
+    after_te_stem(mut t, .Te, "て", "で", TE)
+    after_te_stem(mut t, .Past, "た", "だ", 0)
+    after_te_stem(mut t, .Tara, "たら", "だら", 0)
+    after_te_stem(mut t, .Tari, "たり", "だり", 0)
+    // An adjective's て form takes nothing after it: 怖くている is not a word, so 怖くてい in
+    // 怖くていい must not be read as one.
+    add(mut t, .Te, "くて", "い", 0, ADJ_I)
+    add(mut t, .Te, "ないで", "ない", TE, ADJ_I)
+    add(mut t, .Past, "かった", "い", 0, ADJ_I)
+    add(mut t, .Tara, "かったら", "い", 0, ADJ_I)
+    add(mut t, .Tari, "かったり", "い", 0, ADJ_I)
+
+    // What is built on a て form. The result is the て form again, for the rules above.
+    add(mut t, .Progressive, "ている", "て", V1, TE)
+    add(mut t, .Progressive, "でいる", "で", V1, TE)
+    add(mut t, .Progressive, "てる", "て", V1, TE)
+    add(mut t, .Progressive, "でる", "で", V1, TE)
+    add(mut t, .Progressive, "ておる", "て", V5, TE)
+    add(mut t, .Progressive, "でおる", "で", V5, TE)
+    add(mut t, .Progressive, "とる", "て", V5, TE)
+    add(mut t, .Progressive, "どる", "で", V5, TE)
+    add(mut t, .Chau, "ちゃう", "て", V5, TE)
+    add(mut t, .Chau, "じゃう", "で", V5, TE)
+    add(mut t, .Toku, "とく", "て", V5, TE)
+    add(mut t, .Toku, "どく", "で", V5, TE)
+    add(mut t, .Shimau, "てしまう", "て", V5, TE)
+    add(mut t, .Shimau, "でしまう", "で", V5, TE)
+
+    // ない is itself an い adjective, so なかった and なくて come apart in two steps.
+    after_negative_stem(mut t, .Negative, "ない", "ない", "しない", ADJ_I)
+    add(mut t, .Negative, "くない", "い", ADJ_I, ADJ_I)
+    // Speech shortens なければ to なきゃ or なけりゃ, and なくては to なくちゃ.
+    add(mut t, .Ba, "なきゃ", "ない", 0, ADJ_I)
+    add(mut t, .Ba, "なけりゃ", "ない", 0, ADJ_I)
+    add(mut t, .Te, "なくちゃ", "ない", 0, ADJ_I)
+    after_negative_stem(mut t, .Zu, "ず", "ず", "せず", 0)
+    after_negative_stem(mut t, .Nu, "ぬ", "ぬ", "せぬ", 0)
+
+    // Passive and causative make ichidan verbs: 書かれる, 食べさせる.
+    add(mut t, .PotentialOrPassive, "られる", "る", V1, V1)
+    add(mut t, .PotentialOrPassive, "こられる", "くる", V1, VK)
+    add(mut t, .PotentialOrPassive, "来られる", "来る", V1, VK)
+    for k in 0..9 { add(mut t, .Passive, "${A[k]}れる", U[k], V1, V5) }
+    add(mut t, .Passive, "される", "する", V1, VS)
+    after_negative_stem(mut t, .Causative, "せる", "させる", "させる", V1)
+    // 書かされる. Verbs in す say 話させられる instead, which the two rules above already undo.
+    for k in 0..9 {
+        if k != 3 { add(mut t, .CausativePassive, "${A[k]}される", U[k], V1, V5) }
+    }
+
+    // Potential: 書ける. Ichidan verbs drop ら in speech: 食べれる.
+    for k in 0..9 { add(mut t, .Potential, "${E[k]}る", U[k], V1, V5) }
+    add(mut t, .Potential, "れる", "る", V1, V1)
+    add(mut t, .Potential, "これる", "くる", V1, VK)
+    add(mut t, .Potential, "来れる", "来る", V1, VK)
+
+    add(mut t, .Volitional, "よう", "る", 0, V1)
+    for k in 0..9 { add(mut t, .Volitional, "${O[k]}う", U[k], 0, V5) }
+    add(mut t, .Volitional, "しよう", "する", 0, VS)
+    add(mut t, .Volitional, "こよう", "くる", 0, VK)
+    add(mut t, .Volitional, "来よう", "来る", 0, VK)
+
+    add(mut t, .Ba, "れば", "る", 0, V1)
+    for k in 0..9 { add(mut t, .Ba, "${E[k]}ば", U[k], 0, V5) }
+    add(mut t, .Ba, "すれば", "する", 0, VS)
+    add(mut t, .Ba, "くれば", "くる", 0, VK)
+    add(mut t, .Ba, "来れば", "来る", 0, VK)
+    add(mut t, .Ba, "ければ", "い", 0, ADJ_I)
+
+    add(mut t, .Imperative, "ろ", "る", 0, V1)
+    add(mut t, .Imperative, "よ", "る", 0, V1)
+    for k in 0..9 { add(mut t, .Imperative, E[k], U[k], 0, V5) }
+    add(mut t, .Imperative, "しろ", "する", 0, VS)
+    add(mut t, .Imperative, "せよ", "する", 0, VS)
+    add(mut t, .Imperative, "こい", "くる", 0, VK)
+    add(mut t, .Imperative, "来い", "来る", 0, VK)
+    for k in 0..9 { add(mut t, .ImperativeNegative, "${U[k]}な", U[k], 0, V5) }
+    add(mut t, .ImperativeNegative, "るな", "る", 0, V1 | VS | VK | VZ)
+
+    // たい is an い adjective; すぎる is an ichidan verb.
+    after_stem(mut t, .Tai, "たい", ADJ_I)
+    after_stem(mut t, .Sou, "そう", 0)
+    after_stem(mut t, .Sugiru, "すぎる", V1)
+    after_stem(mut t, .Sugiru, "過ぎる", V1)
+    after_stem(mut t, .Nasai, "なさい", 0)
+    add(mut t, .Sou, "そう", "い", 0, ADJ_I)
+    add(mut t, .Sugiru, "すぎる", "い", V1, ADJ_I)
+    add(mut t, .Sugiru, "過ぎる", "い", V1, ADJ_I)
+
+    // The bare stem: 書き, 食べ. An ichidan stem is the verb without る, so it must end the way
+    // ichidan stems do.
+    for k in 0..9 { add(mut t, .Stem, I[k], U[k], 0, V5) }
+    for e in ICHIDAN_ENDS { add(mut t, .Stem, e, "${e}る", 0, V1) }
+    add(mut t, .Stem, "し", "する", 0, VS)
+    add(mut t, .Stem, "き", "くる", 0, VK)
+    add(mut t, .Stem, "来", "来る", 0, VK)
+
+    add(mut t, .Adverb, "く", "い", 0, ADJ_I)
+    add(mut t, .Noun, "さ", "い", 0, ADJ_I)
+    t
+}
+
+/// The bytes of the last character of `text` packed into one number, or 0 for empty text.
+priv fn last_char(text: [u8]) -> u32 {
+    let n = text.len()
+    if n == 0 { return 0 }
+    let i = n - 1
+    while i > 0 && (text[i] & 0xC0) == 0x80 { i -= 1 }
+    let key: u32 = 0
+    for j in i..n { key = (key << 8) | text[j].to_u32() }
+    key
+}
+
+/// Builds the rule table. Build one and keep it: it takes a few microseconds, and `forms`
+/// only reads it.
+pub fn Deinflector.new() -> Deinflector {
+    let rules = table()
+    let ending_in: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..rules.len() { ending_in.push_entry(last_char(rules[i].from), i) }
+    Deinflector { rules, ending_in }
+}
+
+/// The most forms one text is taken apart into. Real text stays far below it.
+priv const MAX_FORMS: u64 = 96
+
+/// Every dictionary form `text` could be an inflection of. The text as written comes first, then
+/// forms in the order they are found, each with the steps that lead from it back to `text`.
+/// None of them is checked against a dictionary: that is the caller's part.
+pub fn Deinflector.forms(d: Deinflector, text: str) -> Vec<Form> {
+    let out: Vec<Form> = [Form { text: text.clone(), class: 0, chain: [] }]
+    let i: u64 = 0
+    while i < out.len() && out.len() < MAX_FORMS {
+        let found: Vec<Form> = []
+        d.step(out[i], mut found)
+        for f in move found {
+            if !out.any({ have => have.class == f.class && have.text == f.text }) { out.push(f) }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Applies every rule that fits `cur` once.
+priv fn Deinflector.step(d: Deinflector, cur: Form, mut found: Vec<Form>) {
+    let .Some(list) = d.ending_in.get_view(last_char(cur.text)) else { return }
+    for r in list {
+        let rule = d.rules[r]
+        if cur.class == 0 {
+            // The text as written takes any rule.
+        } else if (cur.class & rule.on) == 0 {
+            continue
+        }
+        if !cur.text.ends_with(rule.from) { continue }
+        let stem_len = cur.text.len() - rule.from.len()
+        if stem_len + rule.to.len() == 0 { continue }
+        let text: str = cur.text[0..stem_len].clone()
+        text.push(rule.to)
+        let chain: Vec<Inflection> = [rule.why]
+        for step in cur.chain { chain.push(step) }
+        found.push(Form { text, class: rule.gives, chain })
+    }
+}

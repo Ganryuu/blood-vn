@@ -1,0 +1,160 @@
+namespace crawl
+
+/// A fresh scan of `page`.
+priv fn scan(page: [u8]) -> Scan {
+    let out = Scan.new()
+    scan_into(page, mut out)
+    out
+}
+
+/// The finds of `page` as lines of `kind via url [alt] [licence]`, for comparing in one go.
+priv fn finds(page: str) -> str {
+    let s = scan(page)
+    let out: str = ""
+    for it in s.items {
+        out.push("${it.kind.name()} ${it.via.name()} ${text_of(page, it.url)}")
+        if it.alt.len > 0 { out.push(" [${text_of(page, it.alt)}]") }
+        if it.licence { out.push(" licence") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn text_of(page: str, s: std.bytes.Span) -> str {
+    std.text.from_utf8_lossy(span_bytes(page, s))
+}
+
+priv fn title_of(page: str) -> str {
+    text_of(page, scan(page).title)
+}
+
+/// The licence words `scan` saw in the visible text of `page`, joined with `|`.
+priv fn markers_of(page: str) -> str {
+    let s = scan(page)
+    let out: Vec<str> = []
+    for m in s.markers { out.push(text_of(page, m)) }
+    std.text.join(out, "|")
+}
+
+test "links are read from a and area, whatever the case or quoting" {
+    let page = r#"<p><a href="/one">1</a> <A HREF='two.html'>2</A> <a class=x href=three>3</a>
+<map><area shape="rect" href="/four"></map> <a name="anchor">no href</a> <a href="">empty</a>"#
+    assert finds(page) == "link a /one\nlink a two.html\nlink a three\nlink a /four\n"
+}
+
+test "a > inside a quoted attribute does not end the tag" {
+    let page = r#"<div title="a > b"><a title="x > y" href="/ok">ok</a><span data-x='>'></span><a href="/two">2</a>"#
+    assert finds(page) == "link a /ok\nlink a /two\n"
+}
+
+test "a stray quote in a tag does not swallow what follows" {
+    let page = r#"<p class=it's><a href="/after">after</a> <b title=don't>x</b> <a href="/last">y</a>"#
+    assert finds(page) == "link a /after\nlink a /last\n"
+}
+
+test "pictures carry their alt text, their srcset and a late-loading address" {
+    let page = r#"<img src="a.png" alt="A cat"><img alt='late' data-src="real.jpg" src="blank.gif">
+<img srcset="s.jpg 480w, m.jpg 800w,l.jpg 2x" alt=wide>"#
+    assert finds(page) == "image img a.png [A cat]\nimage img blank.gif [late]\nimage data-src real.jpg [late]\nimage srcset s.jpg [wide]\nimage srcset m.jpg [wide]\nimage srcset l.jpg [wide]\n"
+}
+
+test "a srcset address may hold commas, and stray commas are skipped" {
+    let page = r#"<img srcset=", a,b.jpg 1x ,, c.jpg, d.jpg">"#
+    assert finds(page) == "image srcset a,b.jpg\nimage srcset c.jpg\nimage srcset d.jpg\n"
+}
+
+test "sound and film are read from audio, video and their sources" {
+    let page = r#"<audio src="theme.mp3"></audio>
+<audio controls><source src="a.ogg" type="audio/ogg"><source src="a.mp3"></audio>
+<video poster="still.jpg" src="clip.webm"><source src="clip.mp4" type="video/mp4"></video>
+<picture><source srcset="wide.avif 2x" type="image/avif"><img src="wide.jpg" alt="w"></picture>
+<source src="loose.ogg" type="audio/ogg"><source src="loose.bin">"#
+    let want = "audio audio theme.mp3\naudio source a.ogg\naudio source a.mp3\nvideo video clip.webm\nimage poster still.jpg\nvideo source clip.mp4\nimage srcset wide.avif\nimage img wide.jpg [w]\naudio source loose.ogg\nvideo source loose.bin\n"
+    assert finds(page) == want
+}
+
+test "the title is the first one, and base is the first base href" {
+    let page = "<html><head><title> Free  pictures\n of Kyoto </title><base href=\"/root/\"><base href=\"/other/\"></head><svg><title>icon</title></svg>"
+    let s = scan(page)
+    assert text_of(page, s.title) == " Free  pictures\n of Kyoto "
+    assert text_of(page, s.base) == "/root/"
+    assert title_of("<p>no title here</p>") == ""
+    assert title_of("<TITLE>Shout</TITLE>") == "Shout"
+    assert title_of("<title>never closed") == "never closed"
+}
+
+test "markup inside a title is text, not links" {
+    let page = "<title>a <a href=\"/no\">b</a></title><a href=\"/yes\">c</a>"
+    assert finds(page) == "link a /yes\n"
+    assert title_of(page) == "a <a href=\"/no\">b</a>"
+}
+
+test "scripts, styles, textareas and comments are stepped over" {
+    let page = r#"<script>document.write('<a href="/s1">x</a>'); if (a < b) {}</script>
+<SCRIPT type="text/x">var s = "</scr" + "ipt>"; '<a href="/s2">'</SCRIPT>
+<style>a[href="/css"]::after { content: "<a href='/s3'>" }</style>
+<textarea><a href="/s4">t</a></textarea>
+<!-- <a href="/s5">old</a> --> <!--> <a href="/kept">k</a>
+<!DOCTYPE html><?xml version="1.0"?><a href="/also">a</a>"#
+    assert finds(page) == "link a /kept\nlink a /also\n"
+}
+
+test "an unclosed comment or script hides the rest and does not run off the page" {
+    assert finds("<a href=\"/a\">a</a><!-- <a href=\"/b\">") == "link a /a\n"
+    assert finds("<a href=\"/a\">a</a><script><a href=\"/b\">") == "link a /a\n"
+    assert finds("<a href=\"/a") == "link a /a\n"
+    assert finds("<a href=") == ""
+    assert finds("<a href") == ""
+    assert finds("<a") == ""
+    assert finds("<") == ""
+    assert finds("") == ""
+    assert finds("a < b and c > d <a href=x>") == "link a x\n"
+}
+
+test "rel license marks a link, and a license link tag is found" {
+    let page = r#"<link rel="stylesheet" href="s.css"><link rel="license" href="/terms">
+<a rel="nofollow License" href="https://creativecommons.org/licenses/by/4.0/">CC BY</a><a rel="next" href="/2">2</a>"#
+    assert finds(page) == "link link /terms licence\nlink a https://creativecommons.org/licenses/by/4.0/ licence\nlink a /2\n"
+}
+
+test "licence words count only where a reader sees them" {
+    let page = r#"<meta name="description" content="CC0 pictures"><script>var x = "public domain"</script>
+<p>All pictures are CC0. Music is in the Public Domain, some under CC BY-SA 4.0 or CC-BY-NC 3.0.</p>
+<!-- CC0 --><p title="CC0">ACC0 CC01 CC BYE</p>"#
+    assert markers_of(page) == "CC0|Public Domain|CC BY-SA 4.0|CC-BY-NC 3.0|CC BY"
+}
+
+test "a Creative Commons name is taken with the words that follow it" {
+    assert markers_of("<p>Licensed under Creative Commons Attribution-ShareAlike 4.0 (see below)</p>") == "Creative Commons Attribution-ShareAlike 4.0"
+    assert markers_of("<p>Creative Commons.</p>") == "Creative Commons"
+}
+
+test "Japanese licence words are found" {
+    let page = "<p>この写真はパブリックドメインです。商用利用も可能なフリー素材。</p>"
+    assert markers_of(page) == "パブリックドメイン|商用利用|フリー素材"
+}
+
+test "one Scan can be reused and holds nothing of the page before" {
+    let s = Scan.new()
+    scan_into("<title>one</title><a href=\"/1\">1</a><p>CC0</p>", mut s)
+    assert s.items.len() == 1 && s.markers.len() == 1 && s.title.len == 3
+    scan_into("<img src=x>", mut s)
+    assert s.items.len() == 1 && s.items[0].kind == Kind.Image && s.markers.len() == 0 && s.title.len == 0
+}
+
+test "bytes that are not UTF-8 do not stop the scan" {
+    let page: Vec<u8> = b"<title>\x93\xfa\x96\x7b</title><a href=\"/sjis\">\x83\x8a\x83\x93\x83\x4e</a><img src=p.png alt=\"\xff\xfe\">"
+    let s = scan(page)
+    assert s.items.len() == 2 && s.title.len == 4
+    assert span_bytes(page, s.items[0].url) == b"/sjis"
+}
+
+test "scanning into a Scan that has been used allocates nothing" {
+    let page = "<title>t</title><a href=\"/a\">a</a><img src=\"i.png\" srcset=\"a.png 1x, b.png 2x\" alt=\"x\"><p>CC0 and public domain</p><script>var x = '<a href=1>'</script><a rel=\"license\" href=\"/l\">l</a>"
+    let s = Scan.new()
+    scan_into(page, mut s)
+    let before = std.perf.heap_allocs()
+    scan_into(page, mut s)
+    let after = std.perf.heap_allocs()
+    assert after == before && s.items.len() == 5 && s.markers.len() == 2
+}

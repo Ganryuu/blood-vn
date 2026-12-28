@@ -1,0 +1,137 @@
+namespace words
+
+priv fn word(text: str, reading: str, meaning: str) -> SavedWord {
+    SavedWord { word: text.clone(), reading: reading.clone(), meaning: meaning.clone() }
+}
+
+test "trouble ranks misses above lookups, then the word seen last" {
+    let quiet = SavedWord { word: "猫", saved_at: 50 }
+    let looked = SavedWord { word: "約束", lookups: 4, last_seen: 10, saved_at: 1 }
+    let missed = SavedWord { word: "守る", misses: 2, last_seen: 5, saved_at: 2 }
+    let tied_old = SavedWord { word: "敵", lookups: 1, misses: 1, last_seen: 3, saved_at: 3 }
+    let tied_new = SavedWord { word: "空", lookups: 4, last_seen: 20, saved_at: 4 }
+    let newer_quiet = SavedWord { word: "犬", saved_at: 60 }
+    assert quiet.struggle() == 0 && looked.struggle() == 4 && missed.struggle() == 6 && tied_old.struggle() == 4
+
+    let all: Vec<SavedWord> = [quiet, looked, missed, tied_old, tied_new, newer_quiet]
+    let order = hardest(all, 10)
+    assert [w.word.clone() for w in order] == ["守る", "空", "約束", "敵", "犬", "猫"]
+    assert [w.word.clone() for w in hardest(all, 2)] == ["守る", "空"]
+    assert hardest(all, 0).len() == 0
+    assert hardest([], 5).len() == 0
+}
+
+test "the practise list is what the app's box reads back" {
+    let words: Vec<SavedWord> = [
+        word("約束", "やくそく", "promise"),
+        word("守る", "まもる", "to protect, to keep: a promise\nsecond line"),
+        word("怖い", "", ""),
+        word("空", "", "sky"),
+        word("  ", "x", "y"),
+    ]
+    assert to_practise(words) == "約束:やくそく:promise,守る:まもる:to protect; to keep - a promise,怖い,空::sky"
+    assert to_practise([]) == ""
+}
+
+test "the Anki file has one line a word and no stray tabs" {
+    let w = SavedWord { word: "約束", reading: "やくそく", meaning: "promise\nvow", sentence: "約束を\t守る。", story: "last-sky" }
+    let file = to_anki([w, word("猫", "ねこ", "cat")])
+    let lines = file.lines()
+    assert lines.len() == 5
+    assert lines[0] == "#separator:tab" && lines[1] == "#html:false"
+    assert lines[2] == "#columns:Word\tReading\tMeaning\tSentence\tStory"
+    assert lines[3] == "約束\tやくそく\tpromise / vow\t約束を 守る。\tlast-sky"
+    assert lines[4] == "猫\tねこ\tcat\t\t"
+    for line in lines {
+        if !line.starts_with("#") { assert line.split("\t").len() == 5 }
+    }
+}
+
+test "the JSON export reads back" {
+    let words: Vec<SavedWord> = [SavedWord { word: "約束", reading: "やくそく", meaning: "promise", lookups: 2, misses: 1, saved_at: 9, last_seen: 12 }]
+    let back: Vec<SavedWord> = std.json.decode(to_json(words))?
+    assert back == words
+    let none: Vec<SavedWord> = std.json.decode(to_json([]))?
+    assert none.len() == 0
+}
+
+test "a word is saved, found, counted, updated and forgotten" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let s = Saved.open(tmp.path())?
+        defer s.close()?
+        assert s.list()?.len() == 0 && s.get("約束")? is .None
+
+        let first = s.save(SavedWord {
+            word: " 約束 ", reading: "やくそく", meaning: "promise", sentence: "約束を守る。", story: "last-sky", saved_at: 100,
+        })?
+        assert first.word == "約束" && first.saved_at == 100
+        let _ = s.save(SavedWord { word: "守る", reading: "まもる", meaning: "to protect", saved_at: 200 })?
+        let _ = s.save(SavedWord { word: "空", saved_at: 150 })?
+        assert s.list()?.len() == 3
+        // Newest first.
+        assert [w.word.clone() for w in s.list()?] == ["守る", "空", "約束"]
+        assert s.get("約束")? == .Some(first)
+
+        // Counting.
+        assert s.looked_up("約束", 300)?.is_some()
+        assert s.looked_up("約束", 310)?.is_some()
+        let missed = s.missed("空", 320)?
+        assert missed is .Some(w) && w.misses == 1 && w.last_seen == 320
+        assert s.looked_up("知らない", 330)? is .None && s.missed("知らない", 330)? is .None
+        let counted = s.get("約束")?
+        assert counted is .Some(w) && w.lookups == 2 && w.misses == 0 && w.last_seen == 310 && w.saved_at == 100
+
+        // 空 was missed once (3), 約束 looked up twice (2), 守る never.
+        assert [w.word.clone() for w in s.top(2)?] == ["空", "約束"]
+        assert [w.word.clone() for w in s.top(10)?] == ["空", "約束", "守る"]
+
+        // Saving again fills in what is new and keeps the counts and the first day.
+        let again = s.save(SavedWord { word: "約束", meaning: "promise; appointment", story: "second-story", saved_at: 999 })?
+        assert again.reading == "やくそく" && again.meaning == "promise; appointment"
+        assert again.sentence == "約束を守る。" && again.story == "second-story"
+        assert again.saved_at == 100 && again.lookups == 2 && again.last_seen == 310
+        assert s.list()?.len() == 3
+
+        assert s.remove("守る")?
+        assert !s.remove("守る")?
+        assert s.get("守る")? is .None && s.list()?.len() == 2
+
+        let empty = try s.save(SavedWord { word: "   " })
+        assert empty is .Err(p) && p.message.contains("spelling")
+    }
+}
+
+/// Whether the table under `dir` cannot be opened because another handle has it.
+priv fn held(dir: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    match Saved.try_open(dir)? {
+        .Some(other) => {
+            other.close()?
+            false
+        }
+        .None => true
+    }
+}
+
+test "saved words are still there when the table is opened again, and one program holds it at a time" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        {
+            let s = Saved.open(tmp.path())?
+            defer s.close()?
+            let _ = s.save(SavedWord { word: "約束", reading: "やくそく", meaning: "promise", saved_at: 1 })?
+            let _ = s.missed("約束", 2)?
+            // A second handle is refused while the first is open.
+            assert held(tmp.path())?
+        }
+        assert !held(tmp.path())?
+
+        let again = Saved.open(tmp.path())?
+        defer again.close()?
+        let w = again.get("約束")?
+        assert w is .Some(row) && row.misses == 1 && row.last_seen == 2 && row.meaning == "promise"
+        assert to_practise(again.top(5)?) == "約束:やくそく:promise"
+    }
+}

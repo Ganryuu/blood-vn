@@ -1,0 +1,54 @@
+namespace tools
+
+priv fn sample_launch() -> Launch {
+    Launch { program: "/opt/blood vn/bin/blood-vn-tools", args: ["--root", "/home/me/my story's files", "--data", "/data/words"] }
+}
+
+test "a word is quoted for a shell only when it needs to be" {
+    assert shell_word("/usr/bin/blood-vn-tools") == "/usr/bin/blood-vn-tools"
+    assert shell_word("--root") == "--root"
+    assert shell_word("/a b/c") == "'/a b/c'"
+    assert shell_word("it's") == "'it'\\''s'"
+    assert shell_word("") == "''"
+    assert shell_word("$$HOME") == "'$$HOME'"
+}
+
+test "Claude Code gets a command and a .mcp.json that parses" {
+    let text = for_claude(sample_launch())
+    let lines = text.lines()
+    assert lines[1] == "claude mcp add blood-vn -- '/opt/blood vn/bin/blood-vn-tools' --root '/home/me/my story'\\''s files' --data /data/words"
+    let v = std.json.Value.parse(lines[3])?
+    let .Some(servers) = v.get_view("mcpServers") else { assert false; return }
+    let .Some(server) = servers.get_view("blood-vn") else { assert false; return }
+    assert server.get_view("command") is .Some(c) && c.as_str() == .Some("/opt/blood vn/bin/blood-vn-tools")
+    let .Some(args) = server.get_view("args") else { assert false; return }
+    assert args.len() == 4 && args.at_view(1) is .Some(root) && root.as_str() == .Some("/home/me/my story's files")
+}
+
+test "Codex gets a command and the lines for its config.toml" {
+    let lines = for_codex(sample_launch()).lines()
+    assert lines[1].starts_with("codex mcp add blood-vn -- '/opt/blood vn/bin/blood-vn-tools' --root ")
+    assert lines[3] == "[mcp_servers.blood-vn]"
+    assert lines[4] == "command = \"/opt/blood vn/bin/blood-vn-tools\""
+    assert lines[5] == "args = [\"--root\",\"/home/me/my story's files\",\"--data\",\"/data/words\"]"
+}
+
+test "OpenCode gets an opencode.json entry with the whole command in one list" {
+    let lines = for_opencode(sample_launch()).lines()
+    let v = std.json.Value.parse(lines[1])?
+    assert v.get_view("$$schema") is .Some(s) && s.as_str() == .Some("https://opencode.ai/config.json")
+    let .Some(servers) = v.get_view("mcp") else { assert false; return }
+    let .Some(server) = servers.get_view("blood-vn") else { assert false; return }
+    assert server.get_view("type") is .Some(t) && t.as_str() == .Some("local")
+    let .Some(command) = server.get_view("command") else { assert false; return }
+    assert command.len() == 5 && command.at_view(0) is .Some(p) && p.as_str() == .Some("/opt/blood vn/bin/blood-vn-tools")
+}
+
+test "config prints for one agent, for all, and not for one it does not know" {
+    let l = sample_launch()
+    assert config_text("codex", l) == .Some(for_codex(l))
+    let .Some(all) = config_text("", l) else { assert false; return }
+    assert all.contains("# Claude Code") && all.contains("# Codex") && all.contains("# OpenCode")
+    assert config_text("vim", l) is .None
+    for a in AGENTS { assert config_text(a, l).is_some() }
+}

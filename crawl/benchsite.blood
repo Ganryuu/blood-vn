@@ -1,0 +1,199 @@
+/// A test site for measuring the crawler: `gen` writes a folder of small interlinked pages, and
+/// `serve` answers for that folder on 127.0.0.1 from memory, so the server is not what the
+/// benchmark measures. Built as `blood build crawl.benchsite.main -o bin/blood-vn-crawl-benchsite`.
+namespace crawl.benchsite
+
+priv const USAGE: str = "usage: blood-vn-crawl-benchsite <command>
+  gen DIR [--pages 5000] [--links 12]   write DIR/index.html and DIR/p/N.html, each linking to others
+  serve DIR [--port 8930] [--threads 4]  serve DIR on 127.0.0.1 from memory until killed
+"
+
+/// A small deterministic generator, so the same arguments always give the same site.
+@overflow(wrap)
+priv fn next_rand(mut state: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    (state >> 33) ^ (state >> 17)
+}
+
+/// The path of page `n` relative to the site root.
+pub fn page_path(n: u64) -> str {
+    if n == 0 { "index.html" } else { "p/$n.html" }
+}
+
+/// Page `n` of a site of `pages` pages: a title, `links` links to other pages, two pictures, a
+/// sound, a licence link and some text.
+pub fn page_html(n: u64, pages: u64, links: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048)
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Page ")
+    out.push_u64(n)
+    out.push_str(" of the test site</title>\n<link rel=\"stylesheet\" href=\"/site.css\">\n</head>\n<body>\n<h1>Page ")
+    out.push_u64(n)
+    out.push_str("</h1>\n<nav>\n")
+    let state: u64 = n * 7919 + 17
+    for i in 0..links {
+        // The first link walks the whole site in order, so every page is reachable.
+        let to: u64 = if i == 0 { (n + 1) % pages } else { next_rand(mut state) % pages }
+        out.push_str("<a class=\"nav\" href=\"/")
+        out.push_str(page_path(to))
+        out.push_str("\">page ")
+        out.push_u64(to)
+        out.push_str("</a>\n")
+    }
+    out.push_str("</nav>\n<p>A quiet street at dusk, the kind of background a story about a small town needs. ")
+    out.push_str("Lanterns, a river, a bridge, and the last train leaving the station.</p>\n")
+    out.push_str("<img src=\"/img/bg-")
+    out.push_u64(n % 97)
+    out.push_str(".jpg\" alt=\"street at dusk ")
+    out.push_u64(n % 97)
+    out.push_str("\" width=\"1280\" height=\"720\">\n<img src=\"/img/thumb-")
+    out.push_u64(n % 31)
+    out.push_str(".png\" srcset=\"/img/thumb-")
+    out.push_u64(n % 31)
+    out.push_str("@2x.png 2x\" alt=\"thumbnail\">\n<audio controls><source src=\"/audio/theme-")
+    out.push_u64(n % 13)
+    out.push_str(".ogg\" type=\"audio/ogg\"></audio>\n")
+    out.push_str("<p class=\"licence\">Pictures and music on this page are released under ")
+    out.push_str("<a rel=\"license\" href=\"https://creativecommons.org/publicdomain/zero/1.0/\">CC0</a>.</p>\n")
+    out.push_str("<script>var page = ")
+    out.push_u64(n)
+    out.push_str("; if (page < 0) { document.write('<a href=\"/nowhere\">no</a>') }</script>\n</body>\n</html>\n")
+    out.to_str() ?? ""
+}
+
+priv fn flag_u64(args: Vec<str>, flag: str, fallback: u64) -> u64 {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return std.num.parse_u64(args[i + 1]) ?? fallback }
+    }
+    fallback
+}
+
+priv fn cmd_gen(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let dir = args[1].clone()
+    let pages = std.num.max(flag_u64(args, "--pages", 5000), 1)
+    let links = flag_u64(args, "--links", 12)
+    std.sys.Fs.make_dir_all(std.path.join(dir, "p"))?
+    let bytes: u64 = 0
+    for n in 0..pages {
+        let html = page_html(n, pages, links)
+        bytes += html.len()
+        // No fsync per page: a test site that is lost with the power is written again.
+        std.sys.Fs.write_atomic(std.path.join(dir, page_path(n)), html)?
+    }
+    std.sys.write_text(std.path.join(dir, "robots.txt"), "User-agent: *\nDisallow: /private/\n")?
+    std.sys.write_text(std.path.join(dir, "site.css"), "body { font-family: sans-serif }\n")?
+    std.sys.Stdio.eprintln("wrote $pages pages, $bytes bytes, under $dir")
+    0
+}
+
+/// The files of a site, by request path.
+pub struct Site {
+    pub files: Map<Vec<u8>, Vec<u8>>
+}
+
+priv fn load_dir(mut site: Site, dir: str, prefix: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, entry.name)
+        let url = "$prefix/${entry.name}"
+        if entry.kind is .Dir {
+            load_dir(mut site, path, url)?
+        } else {
+            let body = std.sys.Fs.read(path)?
+            if entry.name == "index.html" {
+                site.files.insert(std.bytes.of_str("$prefix/"), body.clone())
+            }
+            site.files.insert(std.bytes.of_str(url), move body)
+        }
+    }
+}
+
+/// Reads every file under `dir` into memory.
+pub fn Site.load(dir: str) -> Site needs { std.sys.Fs } fails { std.sys.IoError } {
+    let site = Site { files: Map.new() }
+    load_dir(mut site, dir, "")?
+    site
+}
+
+priv fn content_type(path: [u8]) -> str {
+    if path.ends_with(".html") || path.ends_with("/") { return "text/html; charset=utf-8" }
+    if path.ends_with(".txt") { return "text/plain; charset=utf-8" }
+    if path.ends_with(".css") { return "text/css" }
+    "application/octet-stream"
+}
+
+/// Writes the answer to a request for `path`.
+pub fn Site.answer(site: Site, path: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+    match site.files.index_of_slice_opt(path) {
+        .Some(i) => http.write_bytes_response(mut tx, 200, content_type(path), site.files.values_view()[i], date, close)
+        .None => http.write_bytes_response(mut tx, 404, "text/plain", b"not found\n", date, close)
+    }
+}
+
+/// One server thread's hold on the site, which all the threads share.
+priv linear struct Server {
+    site: Shared<Site>
+}
+
+impl http.Handler for Server {
+    fn check_head(mut _server: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool { true }
+
+    fn handle(mut server: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let from = req.head.target.off.to_u64()
+        let path: [u8] = rx[from..from + req.head.path_len.to_u64()]
+        Shared.with(server.site) { site => site.answer(path, date, close, mut tx) }
+    }
+}
+
+priv fn close_server(move server: Server) {
+    let Server { site } = move server
+    Shared.release(move site)
+}
+
+priv fn cmd_serve(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let port = flag_u64(args, "--port", 8930).to_u16()
+    let threads = std.num.clamp(flag_u64(args, "--threads", 4), 1, 64)
+    let site = Shared.new(Site.load(args[1])?)
+    defer Shared.release(move site)
+    let paths = Shared.with(site) { s => s.files.len() }
+    let listeners = http.listen_shards(http.LOOPBACK, port, threads)?
+    let borrowed = listeners.borrowed()
+    let stop: Atomic<bool> = Atomic.new(false)
+    std.sys.Stdio.eprintln("serving $paths paths on http://127.0.0.1:${listeners.port()}/ with $threads threads")
+    let served = try http.serve_sharded_until<Server>(borrowed, stop, 100, { _ => Server { site: Shared.share(site) } }, { move s => close_server(move s) })
+    listeners.close()
+    let _ = Atomic.into_inner(move stop)
+    served?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    provide { std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let cmd: str = if args.len() > 0 { args[0].clone() } else { "" }
+        try {
+            match cmd {
+                "gen" => cmd_gen(args)?
+                "serve" => cmd_serve(args)?
+                _ => {
+                    std.sys.Stdio.eprintln(USAGE)
+                    2
+                }
+            }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("benchsite: $path: ${std.text.show(kind)}")
+                1
+            }
+        }
+    }
+}

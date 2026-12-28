@@ -1,0 +1,179 @@
+/// How entries are packed into bytes for the store, and unpacked again.
+///
+/// Everything is a run of fields with no padding: a number is a base-128 varint, a signed number
+/// is zigzagged first, and text is its byte length then its UTF-8. No host access.
+namespace words
+
+/// Stored bytes that do not parse. `at` is the byte offset where reading stopped.
+@derive(Copy, Eq, Show)
+priv struct Corrupt {
+    at: u64
+}
+
+/// Appends `x` as a varint: seven bits a byte, low bits first.
+priv fn put_varint(mut out: std.bytes.Bytes, x: u64) {
+    let v = x
+    while v >= 0x80 {
+        out.push_byte((v & 0x7F).to_u8() | 0x80)
+        v = v >> 7
+    }
+    out.push_byte(v.to_u8())
+}
+
+/// Appends a signed number, zigzagged so small negatives stay short.
+priv fn put_signed(mut out: std.bytes.Bytes, x: i64) {
+    let z: u64 = if x < 0 { ((-(x + 1)).to_u64() << 1) | 1 } else { x.to_u64() << 1 }
+    put_varint(mut out, z)
+}
+
+/// Appends text as its length and its bytes.
+priv fn put_text(mut out: std.bytes.Bytes, text: [u8]) {
+    put_varint(mut out, text.len())
+    out.push_bytes(text)
+}
+
+/// Reads a varint at `src[at..]` and moves `at` past it.
+priv fn get_varint(src: [u8], mut at: u64) -> u64 fails { Corrupt } {
+    let x: u64 = 0
+    let shift: u64 = 0
+    loop {
+        if at >= src.len() || shift > 63 { fail Corrupt { at } }
+        let b = src[at]
+        at += 1
+        x = x | ((b & 0x7F).to_u64() << shift)
+        if b < 0x80 { break }
+        shift += 7
+    }
+    x
+}
+
+/// Reads a signed number written by `put_signed` and moves `at` past it.
+priv fn get_signed(src: [u8], mut at: u64) -> i64 fails { Corrupt } {
+    let z = get_varint(src, mut at)?
+    if (z & 1) == 1 { -((z >> 1).to_i64()) - 1 } else { (z >> 1).to_i64() }
+}
+
+/// The bytes of one text field, borrowed from `src`.
+priv fn get_text(src: [u8], mut at: u64) -> [u8] from { src } fails { Corrupt } {
+    let n = get_varint(src, mut at)?
+    if n > src.len() - at { fail Corrupt { at } }
+    let from = at
+    at += n
+    src[from..from + n]
+}
+
+/// One text field as an owned string.
+priv fn get_string(src: [u8], mut at: u64) -> str fails { Corrupt } {
+    let start = at
+    let bytes = get_text(src, mut at)?
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail Corrupt { at: start } }
+}
+
+/// One dictionary entry: a row of a Yomitan term bank, with its definitions flattened to text.
+@derive(std.Json, Eq, Show)
+pub struct Entry {
+    /// The title of the dictionary it comes from.
+    pub dict: str = ""
+    pub term: str
+    /// How it is read, in kana. Empty when the term is kana already or the dictionary gives none.
+    pub reading: str = ""
+    /// Tags of this definition, space separated: part of speech, register, field.
+    pub tags: str = ""
+    /// Yomitan rule identifiers, space separated: `v1`, `v5`, `vs`, `vk`, `vz`, `adj-i`.
+    pub rules: str = ""
+    /// Higher is more common. Each dictionary has its own scale.
+    pub score: i64 = 0
+    /// One string for each definition. A definition with structure has a line for each block.
+    pub glossary: Vec<str>
+    /// Rows with the same sequence number in the same dictionary belong to one word.
+    pub sequence: i64 = 0
+    /// Tags of the term itself, space separated: frequency lists, irregular spellings.
+    pub term_tags: str = ""
+}
+
+/// The first line of the first definition: the short meaning to show or to save.
+pub fn Entry.gist(e: Entry) -> str {
+    if e.glossary.len() == 0 { return "" }
+    let first = e.glossary[0]
+    let end = std.bytes.find_byte(first, 0, first.len(), '\n')
+    first[0..end].clone()
+}
+
+/// What a caller wants out of a group of packed entries.
+priv struct Want {
+    /// Keep only entries with this reading. Empty keeps all.
+    reading: str = ""
+    /// Keep only entries whose rule identifiers include one of these classes. 0 keeps all.
+    class: u8 = 0
+}
+
+/// Reads one packed entry for `term` at `src[at..]` and moves `at` past it. Returns `.None` when
+/// the entry is not what `want` asks for: those are stepped over without building any strings.
+priv fn unpack_entry(src: [u8], mut at: u64, term: str, dict: str, want: Want) -> Option<Entry> fails { Corrupt } {
+    let reading = get_text(src, mut at)?
+    let tags = get_text(src, mut at)?
+    let rules = get_text(src, mut at)?
+    let score = get_signed(src, mut at)?
+    let sequence = get_signed(src, mut at)?
+    let term_tags = get_text(src, mut at)?
+    let n = get_varint(src, mut at)?
+    let keep = (want.reading.is_empty() || std.bytes.cmp(reading, want.reading) is .Equal)
+        && (want.class == 0 || (classes(rules) & want.class) != 0)
+    if !keep {
+        for _ in 0..n {
+            let _ = get_text(src, mut at)?
+        }
+        return .None
+    }
+    let glossary: Vec<str> = []
+    for _ in 0..n { glossary.push(get_string(src, mut at)?) }
+    .Some(Entry {
+        dict: dict.clone(), term: term.clone(), reading: owned(reading)?, tags: owned(tags)?,
+        rules: owned(rules)?, score, glossary, sequence, term_tags: owned(term_tags)?,
+    })
+}
+
+priv fn owned(bytes: [u8]) -> str fails { Corrupt } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail Corrupt { at: 0 } }
+}
+
+/// Adds a packed entry to a group of them: its length, then its bytes. The length lets a
+/// reader step over an entry it does not want without reading through its definitions.
+priv fn put_member(mut group: std.bytes.Bytes, packed: [u8]) {
+    put_varint(mut group, packed.len())
+    group.push_bytes(packed)
+}
+
+/// What filtering and ranking need to know of one entry in a group, read without building any
+/// strings.
+@derive(Copy, Eq, Show)
+priv struct Skim {
+    /// Where the packed entry starts and ends in the group.
+    from: u64
+    to: u64
+    /// Where its reading starts and ends.
+    reading_from: u64
+    reading_to: u64
+    /// The class bits of its rule identifiers.
+    class: u8
+    score: i64
+}
+
+/// Reads the head of the group member at `src[at..]` and moves `at` to the member after it.
+priv fn skim_member(src: [u8], mut at: u64) -> Skim fails { Corrupt } {
+    let len = get_varint(src, mut at)?
+    let from = at
+    if len > src.len() - from { fail Corrupt { at } }
+    let to = from + len
+    let body = src[from..to]
+    let cursor: u64 = 0
+    let reading = get_text(body, mut cursor)?
+    let reading_to = from + cursor
+    let reading_from = reading_to - reading.len()
+    let _ = get_text(body, mut cursor)?
+    let rules = get_text(body, mut cursor)?
+    let score = get_signed(body, mut cursor)?
+    at = to
+    Skim { from, to, reading_from, reading_to, class: classes(rules), score }
+}
+

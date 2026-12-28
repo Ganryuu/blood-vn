@@ -1,0 +1,122 @@
+namespace tools
+
+priv fn fault_of<T>(r: Result<T, Fault>) -> str {
+    match r {
+        .Ok(_) => ""
+        .Err(f) => f.message.clone()
+    }
+}
+
+test "a crawl with only an address is small and polite" {
+    let args: CrawlArgs = std.json.decode(r#"{"url":" https://example.com/ "}"#)?
+    let plan = args.plan()?
+    assert plan == CrawlPlan { url: "https://example.com/", max_pages: 10, max_depth: 1, delay_ms: 500, max_media: 20, max_seconds: 120 }
+    let config = plan.config(false)
+    assert config.seeds == ["https://example.com/"] && config.max_pages == 10 && config.max_depth == 1 && config.delay_ms == 500
+    // What an agent cannot ask for stays as the crawler has it.
+    assert config.obey_robots && !config.allow_private && !config.any_host && config.allow.len() == 0
+    assert !config.keep_body && config.user_agent == crawl.USER_AGENT
+    assert plan.config(true).allow_private
+}
+
+test "a crawl's numbers are brought inside their limits" {
+    let greedy: CrawlArgs = std.json.decode(r#"{"url":"http://a.example","max_pages":100000,"max_depth":99,"delay_ms":0,"max_media":5000,"max_seconds":86400}"#)?
+    let plan = greedy.plan()?
+    assert plan.max_pages == 200 && plan.max_depth == 16 && plan.delay_ms == 250 && plan.max_media == 100 && plan.max_seconds == 900
+    let tiny: CrawlArgs = std.json.decode(r#"{"url":"http://a.example","max_pages":0,"max_depth":0,"delay_ms":999999,"max_media":0,"max_seconds":0}"#)?
+    let small = tiny.plan()?
+    assert small.max_pages == 1 && small.max_depth == 0 && small.delay_ms == 10000 && small.max_media == 0 && small.max_seconds == 5
+    // `null` is the same as leaving an argument out.
+    let nulls: CrawlArgs = std.json.decode(r#"{"url":"http://a.example","max_pages":null,"delay_ms":null}"#)?
+    assert nulls.plan()?.max_pages == 10 && nulls.plan()?.delay_ms == 500
+}
+
+test "only http and https addresses are fetched" {
+    assert checked_url("  https://example.com/a?b=1 ")? == "https://example.com/a?b=1"
+    assert fault_of(try checked_url("file:///etc/passwd")).contains("must start with http:// or https://")
+    assert fault_of(try checked_url("ftp://example.com/a")).contains("must start with http:// or https://")
+    assert fault_of(try checked_url("example.com")).contains("is not a URL to fetch")
+    assert fault_of(try checked_url("")).contains("it is empty")
+    let args: CrawlArgs = std.json.decode(r#"{"url":"javascript:alert(1)"}"#)?
+    assert (try args.plan()).is_err()
+}
+
+test "arguments a tool does not have are refused, not ignored" {
+    assert (try std.json.decode<CrawlArgs>(r#"{"url":"http://a.example","allow_private":true}"#)).is_err()
+    assert (try std.json.decode<CrawlArgs>(r#"{"url":"http://a.example","obey_robots":false}"#)).is_err()
+    assert (try std.json.decode<CrawlArgs>(r#"{"url":"http://a.example","maxPages":3}"#)).is_err()
+    assert (try std.json.decode<CrawlArgs>(r#"{}"#)).is_err()
+    assert (try std.json.decode<CompressArgs>(r#"{"input":"a.png"}"#)).is_err()
+    assert (try std.json.decode<CompressArgs>(r#"{"input":"a.png","output":"b.png","max_width":"wide"}"#)).is_err()
+    assert (try std.json.decode<DownloadArgs>(r#"{"url":"http://a.example/x","path":"x","no_robots":true}"#)).is_err()
+}
+
+test "a download takes twenty megabytes unless told, and never more than the cap" {
+    let plain: DownloadArgs = std.json.decode(r#"{"url":"http://a.example/x.ogg","path":"x.ogg"}"#)?
+    assert plain.limit() == 20_000_000
+    let big: DownloadArgs = std.json.decode(r#"{"url":"http://a.example/x.ogg","path":"x.ogg","max_bytes":99999999999}"#)?
+    assert big.limit() == 200_000_000
+    let none: DownloadArgs = std.json.decode(r#"{"url":"http://a.example/x.ogg","path":"x.ogg","max_bytes":0}"#)?
+    assert none.limit() == 1
+    let config = download_config(plain.limit(), false)
+    assert config.max_body == 20_000_000 && config.obey_robots && !config.allow_private && config.timeout_ms == 120000
+}
+
+test "a picture is compressed to auto with no size limit unless told" {
+    let plain: CompressArgs = std.json.decode(r#"{"input":"a.png","output":"b.png"}"#)?
+    let o = plain.options()?
+    assert o.target == pix.Target.Auto && o.max_width == 0 && o.max_height == 0 && o.quality == 0
+    let full: CompressArgs = std.json.decode(r#"{"input":"a.png","output":"b.jpg","max_width":1280,"max_height":720,"format":"jpeg","quality":82}"#)?
+    let f = full.options()?
+    assert f.target == pix.Target.Jpeg && f.max_width == 1280 && f.max_height == 720 && f.quality == 82
+    let palette: CompressArgs = std.json.decode(r#"{"input":"a.png","output":"b.png","format":" png8 "}"#)?
+    assert palette.options()?.target == pix.Target.Png8
+}
+
+test "a picture's options out of range are refused with the range" {
+    let gif: CompressArgs = std.json.decode(r#"{"input":"a.png","output":"b.gif","format":"gif"}"#)?
+    assert fault_of(try gif.options()) == "format is `gif`; it must be one of auto, jpeg, png, png8, webp"
+    let loud: CompressArgs = std.json.decode(r#"{"input":"a.png","output":"b.jpg","quality":101}"#)?
+    assert fault_of(try loud.options()).contains("from 1 to 100")
+    let wide: CompressArgs = std.json.decode(r#"{"input":"a.png","output":"b.jpg","max_width":16385}"#)?
+    assert fault_of(try wide.options()).contains("16384")
+    let most: CompressArgs = std.json.decode(r#"{"input":"a.png","output":"b.jpg","max_width":16384,"max_height":16384,"quality":100}"#)?
+    assert (try most.options()).is_ok()
+}
+
+test "a soundtrack plays once unless a loop is asked for, and a voice starts at the beginning" {
+    let once: SoundtrackArgs = std.json.decode(r#"{"input":"a.wav","output":"b.flac"}"#)?
+    assert once.preset()?.loop_ms == 0.0 && once.preset()?.target_lufs == -20.0
+    let looped: SoundtrackArgs = std.json.decode(r#"{"input":"a.wav","output":"b.flac","loop_ms":2000}"#)?
+    assert looped.preset()?.loop_ms == 2000.0
+    let long: SoundtrackArgs = std.json.decode(r#"{"input":"a.wav","output":"b.flac","loop_ms":30001}"#)?
+    assert fault_of(try long.preset()).contains("at most 30000 ms")
+
+    let mix: MixArgs = std.json.decode(r#"{"music":"a.flac","voice":"b.flac","output":"c.flac"}"#)?
+    let job = mix.job()?
+    assert job.duck.at_ms == 0.0 && job.duck.depth_db == -12.0 && job.ceiling_db == -1.0 && job.target_lufs is .None
+    let later: MixArgs = std.json.decode(r#"{"music":"a.flac","voice":"b.flac","output":"c.flac","at_ms":1500}"#)?
+    assert later.job()?.duck.at_ms == 1500.0
+    let never: MixArgs = std.json.decode(r#"{"music":"a.flac","voice":"b.flac","output":"c.flac","at_ms":3600001}"#)?
+    assert (try never.job()).is_err()
+}
+
+test "word tools return a few entries unless told, and never more than their caps" {
+    let look: LookupArgs = std.json.decode(r#"{"term":"約束"}"#)?
+    assert look.count() == 5
+    assert std.json.decode<LookupArgs>(r#"{"term":"約束","limit":0}"#)?.count() == 1
+    assert std.json.decode<LookupArgs>(r#"{"term":"約束","limit":9999}"#)?.count() == 50
+
+    let scan: ScanArgs = std.json.decode(r#"{"text":"町は守られた。"}"#)?
+    assert scan.count() == 8 && scan.at is .None
+    assert std.json.decode<ScanArgs>(r#"{"text":"x","at":2,"limit":500}"#)?.count() == 32
+
+    assert std.json.decode<SavedArgs>("{}")?.count() == 50
+    assert std.json.decode<SavedArgs>(r#"{"limit":100000}"#)?.count() == 500
+    assert std.json.decode<HardestArgs>("{}")?.count() == 10
+    assert std.json.decode<HardestArgs>(r#"{"n":0}"#)?.count() == 1
+    assert std.json.decode<HardestArgs>(r#"{"n":101}"#)?.count() == 100
+
+    let save: SaveArgs = std.json.decode(r#"{"word":"約束","story":"last-sky"}"#)?
+    assert save.reading is .None && save.meaning is .None && save.sentence is .None && save.story == .Some("last-sky")
+}

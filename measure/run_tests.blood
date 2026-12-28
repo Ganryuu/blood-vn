@@ -1,0 +1,38 @@
+namespace measure
+
+test "numbers are rounded as printf rounds them, and columns are padded" {
+    assert fixed(0.25, 1) == "0.2"
+    assert fixed(0.35, 1) == "0.3"
+    assert fixed(2.675, 2) == "2.67"
+    assert fixed(6054.4999, 0) == "6054"
+    assert fixed(1.5, 0) == "2"
+    assert signed(0.004, 3) == "+0.004"
+    assert signed(-0.047, 3) == "-0.047"
+    assert left("ab", 5) == "ab   "
+    assert right("ab", 5) == "   ab"
+    assert right("abcdef", 3) == "abcdef"
+    assert left("約束", 4) == "約束  "
+}
+
+test "the median and the percentiles of a row of timings" {
+    let odd: Vec<f64> = [1.0, 2.0, 10.0]
+    assert median(odd) == 2.0
+    let even: Vec<f64> = [1.0, 2.0, 4.0, 10.0]
+    assert median(even) == 3.0
+    let ten: Vec<f64> = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    assert at_part(ten, 0.9) == 9.0
+    assert at_part(ten, 0.95) == 9.0
+    assert at_part(ten, 0.5) == 5.0
+    let one: Vec<f64> = [7.0]
+    assert at_part(one, 0.95) == 7.0
+}
+
+test "counts and readings are read from text, or not at all" {
+    assert whole(" 300 ") == Option.Some(300)
+    assert whole("-3").is_none()
+    assert whole("three").is_none()
+    assert finite("-16.184") == Option.Some(-16.184)
+    assert finite("-inf").is_none()
+    assert finite("nan").is_none()
+    assert finite("").is_none()
+}

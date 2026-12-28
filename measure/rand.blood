@@ -1,0 +1,103 @@
+/// The generator behind the test audio, the damaged files and the shuffled terms: the Mersenne
+/// Twister (MT19937) of Matsumoto and Nishimura, seeded with their `init_by_array` and read as
+/// their reference code reads it. The first measurements were made on inputs drawn from
+/// exactly this sequence, so keeping it keeps every input, and with it every number in the
+/// READMEs, reproducible to the byte. The tests pin the sequence.
+namespace measure
+
+priv const N: u64 = 624
+
+pub struct Twister {
+    priv state: Vec<u32>
+    priv at: u64
+}
+
+/// The generator seeded with a number below 2^32: `init_genrand(19650218)`, then
+/// `init_by_array` over the one-word key.
+@overflow(wrap)
+pub fn Twister.seeded(seed: u32) -> Twister {
+    let mt: Vec<u32> = Vec.filled(N, 0u32)
+    mt[0] = 19650218
+    for i in 1..N {
+        mt[i] = 1812433253u32 * (mt[i - 1] ^ (mt[i - 1] >> 30)) + i.to_u32()
+    }
+    let i: u64 = 1
+    for _ in 0..N {
+        mt[i] = (mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)) * 1664525u32)) + seed
+        i += 1
+        if i >= N {
+            mt[0] = mt[N - 1]
+            i = 1
+        }
+    }
+    for _ in 0..N - 1 {
+        mt[i] = (mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)) * 1566083941u32)) - i.to_u32()
+        i += 1
+        if i >= N {
+            mt[0] = mt[N - 1]
+            i = 1
+        }
+    }
+    mt[0] = 0x80000000u32
+    Twister { state: mt, at: N }
+}
+
+@overflow(wrap)
+priv fn refill(mut t: Twister) {
+    for k in 0..N {
+        let y: u32 = (t.state[k] & 0x80000000u32) | (t.state[(k + 1) % N] & 0x7fffffffu32)
+        let twist: u32 = if y & 1 == 1 { 0x9908b0dfu32 } else { 0u32 }
+        t.state[k] = t.state[(k + 397) % N] ^ (y >> 1) ^ twist
+    }
+    t.at = 0
+}
+
+/// The next 32 bits (`genrand_int32`).
+@overflow(wrap)
+pub fn Twister.next_u32(mut t: Twister) -> u32 {
+    if t.at >= N { refill(mut t) }
+    let y: u32 = t.state[t.at]
+    t.at += 1
+    y = y ^ (y >> 11)
+    y = y ^ ((y << 7) & 0x9d2c5680u32)
+    y = y ^ ((y << 15) & 0xefc60000u32)
+    y ^ (y >> 18)
+}
+
+/// A number in [0, 1) with 53 random bits (`genrand_res53`).
+pub fn Twister.unit(mut t: Twister) -> f64 {
+    let a: f64 = (t.next_u32() >> 5).to_f64()
+    let b: f64 = (t.next_u32() >> 6).to_f64()
+    (a * 67108864.0 + b) * (1.0 / 9007199254740992.0)
+}
+
+/// A number between `lo` and `hi`, evenly spread.
+pub fn Twister.uniform(mut t: Twister, lo: f64, hi: f64) -> f64 {
+    lo + (hi - lo) * t.unit()
+}
+
+/// A whole number below `n`, each as likely as the next: as many of a word's top bits as `n`
+/// has, drawn again until they are below it.
+pub fn Twister.below(mut t: Twister, n: u64) -> u64 requires n >= 1 && n <= 0xffffffff {
+    let bits: u32 = 64 - n.leading_zeros().to_u32()
+    loop {
+        let r: u64 = (t.next_u32() >> (32 - bits)).to_u64()
+        if r < n { break r }
+    }
+}
+
+/// A whole number from `lo` up to, but not, `hi`.
+pub fn Twister.between(mut t: Twister, lo: i64, hi: i64) -> i64 requires lo < hi {
+    lo + t.below((hi - lo).to_u64()).to_i64()
+}
+
+/// Puts `items` in a random order: each place, from the last down, swaps with one at or
+/// before it.
+pub fn Twister.shuffle<T>(mut t: Twister, mut items: Vec<T>) {
+    let i: u64 = items.len()
+    while i > 1 {
+        i -= 1
+        let j = t.below(i + 1)
+        items.swap(i, j)
+    }
+}

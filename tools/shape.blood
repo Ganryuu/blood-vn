@@ -1,0 +1,336 @@
+/// What each tool hands back: the libraries' own reports cut down to what an agent can use, so
+/// an answer costs it few tokens. Nothing here touches the host.
+namespace tools
+
+/// A tool's answer: a sentence for the agent, and the same facts as one JSON object.
+@derive(Eq, Show)
+pub struct Reply {
+    /// One or two sentences that say what happened.
+    pub text: str
+    /// A compact JSON object.
+    pub data: str
+}
+
+/// An answer whose facts are `value`.
+pub fn Reply.of<T: std.Json>(move text: str, value: T) -> Reply {
+    Reply { text, data: std.json.encode(value) }
+}
+
+// ---- crawl ----
+
+/// A picture, sound or film on a page.
+@derive(std.Json, Eq, Show)
+pub struct MediaItem {
+    pub url: str
+    /// "image", "audio" or "video".
+    pub kind: str
+    @std.Json(omit_empty)
+    pub alt: str = ""
+}
+
+/// A sign that a page's content may be free to use.
+@derive(std.Json, Eq, Show)
+pub struct HintItem {
+    /// "rel-license", "cc-link" or "words".
+    pub kind: str
+    pub value: str
+}
+
+/// One page of a crawl.
+@derive(std.Json, Eq, Show)
+pub struct PageItem {
+    pub url: str
+    /// Where the page really was, when a redirect moved it.
+    @std.Json(omit_empty)
+    pub final_url: str = ""
+    /// The HTTP status; 0 when no answer came.
+    pub status: u64
+    @std.Json(omit_empty)
+    pub title: str = ""
+    pub depth: u64
+    /// How many links the page has, and how many media. The links themselves are not listed.
+    pub links: u64
+    pub media_found: u64
+    /// The first of its media, in page order.
+    @std.Json(omit_empty)
+    pub media: Vec<MediaItem> = []
+    @std.Json(omit_empty)
+    pub hints: Vec<HintItem> = []
+    @std.Json(omit_empty)
+    pub error: str = ""
+    /// Present when the page was longer than the crawler reads and was cut.
+    @std.Json(omit_empty)
+    pub truncated: Option<bool> = .None
+}
+
+/// One page as it is reported, with at most `max_media` of its media.
+pub fn page_item(p: crawl.Page, max_media: u64) -> PageItem {
+    let media: Vec<MediaItem> = []
+    for m in p.media {
+        if media.len() >= max_media { break }
+        media.push(MediaItem { url: m.url.clone(), kind: m.kind.name(), alt: m.alt.clone() })
+    }
+    let hints: Vec<HintItem> = []
+    for h in p.hints {
+        if hints.len() >= HINTS_MAX { break }
+        hints.push(HintItem { kind: h.kind.name(), value: h.value.clone() })
+    }
+    PageItem {
+        url: p.url.clone()
+        final_url: if p.final_url == p.url { "" } else { p.final_url.clone() }
+        status: p.status.to_u64()
+        title: p.title.clone()
+        depth: p.depth
+        links: p.links.len()
+        media_found: p.media.len()
+        media
+        hints
+        error: p.error.clone()
+        truncated: if p.truncated { .Some(true) } else { .None }
+    }
+}
+
+/// Addresses a crawl met and did not fetch, by reason.
+@derive(Copy, std.Json, Eq, Show)
+pub struct Skipped {
+    pub by_robots_txt: u64
+    pub other_sites: u64
+    pub too_deep: u64
+    pub over_max_pages: u64
+    pub not_pages: u64
+}
+
+/// A whole crawl.
+@derive(std.Json, Eq, Show)
+pub struct CrawlDone {
+    pub pages: Vec<PageItem>
+    /// Pages that answered, and addresses that gave no usable answer.
+    pub fetched: u64
+    pub failed: u64
+    /// Media found on all pages together, listed or not.
+    pub media_found: u64
+    pub bytes: u64
+    pub elapsed_ms: u64
+    pub skipped: Skipped
+    /// Why the crawl ended before it ran out of pages. Empty when it did not.
+    @std.Json(omit_empty)
+    pub stopped_early: str = ""
+}
+
+/// The crawl as it is reported.
+pub fn crawl_done(move pages: Vec<PageItem>, s: crawl.Summary, move stopped_early: str) -> CrawlDone {
+    let media_found: u64 = 0
+    let fetched: u64 = 0
+    for p in pages {
+        media_found += p.media_found
+        if p.status > 0 { fetched += 1 }
+    }
+    CrawlDone {
+        fetched
+        failed: pages.len() - fetched
+        pages
+        media_found
+        bytes: s.bytes
+        elapsed_ms: s.elapsed_ms
+        skipped: Skipped {
+            by_robots_txt: s.skips.robots
+            other_sites: s.skips.out_of_scope
+            too_deep: s.skips.too_deep
+            over_max_pages: s.skips.over_budget
+            not_pages: s.skips.not_pages
+        }
+        stopped_early
+    }
+}
+
+/// A crawl in a sentence.
+pub fn CrawlDone.sentence(d: CrawlDone) -> str {
+    let out: str = "Crawled ${d.pages.len()} pages (${d.fetched} answered, ${d.failed} failed) in ${d.elapsed_ms} ms and found ${d.media_found} media."
+    if d.skipped.by_robots_txt > 0 { out.push(" robots.txt kept ${d.skipped.by_robots_txt} addresses out.") }
+    if !d.stopped_early.is_empty() { out.push(" Stopped early: ${d.stopped_early}.") }
+    out
+}
+
+/// One file fetched from the internet.
+@derive(std.Json, Eq, Show)
+pub struct Downloaded {
+    pub url: str
+    @std.Json(omit_empty)
+    pub final_url: str = ""
+    /// Where it was written, relative to the tool folder.
+    pub path: str
+    pub bytes: u64
+    pub content_type: str
+    pub status: u64
+    pub fetch_ms: u64
+}
+
+// ---- pictures ----
+
+/// What `compress_image` did.
+@derive(std.Json, Eq, Show)
+pub struct Compressed {
+    pub input: str
+    /// The file written, relative to the tool folder. With format `auto` its extension is the
+    /// chosen format's, whatever was asked for.
+    pub output: str
+    pub in_format: str
+    pub in_bytes: u64
+    pub in_width: u64
+    pub in_height: u64
+    pub format: str
+    pub bytes: u64
+    pub width: u64
+    pub height: u64
+    pub has_transparency: bool
+    /// How it was encoded: "quality 90, 4:2:0", "lossless", "palette of 256 colours".
+    pub settings: str
+    pub lossless: bool
+    /// True when the input was already as small as anything this could write, and was copied.
+    pub kept_input: bool
+    /// How close the output is to the resized input: multi-scale SSIM (1 is identical) and PSNR.
+    pub ms_ssim: f64
+    pub psnr_db: f64
+    /// Whether it reached the quality floor (MS-SSIM 0.99). Only a fixed format can miss it.
+    pub meets_floor: bool
+    pub times_smaller: f64
+    pub saved_percent: f64
+    pub ms: f64
+}
+
+/// The compressor's report as it is handed back, with the paths as the agent names them.
+pub fn compressed(r: pix.Report, move input: str, move output: str) -> Compressed {
+    Compressed {
+        input
+        output
+        in_format: r.in_format.clone()
+        in_bytes: r.in_bytes
+        in_width: r.in_width.to_u64()
+        in_height: r.in_height.to_u64()
+        format: r.out_format.clone()
+        bytes: r.out_bytes
+        width: r.out_width.to_u64()
+        height: r.out_height.to_u64()
+        has_transparency: r.out_alpha
+        settings: r.settings.clone()
+        lossless: r.lossless
+        kept_input: r.kept_input
+        ms_ssim: r.ms_ssim
+        psnr_db: r.psnr_db
+        meets_floor: r.meets_floor
+        times_smaller: r.ratio
+        saved_percent: r.saved_percent
+        ms: r.total_ms
+    }
+}
+
+/// A compression in a sentence.
+pub fn Compressed.sentence(c: Compressed) -> str {
+    let out: str = "Wrote ${c.output}: ${c.format} ${c.width}x${c.height}, ${c.bytes} bytes (${c.settings}); the input was ${c.in_format} ${c.in_width}x${c.in_height}, ${c.in_bytes} bytes."
+    if c.kept_input { out.push(" The input was already that small, so it was copied unchanged.") }
+    if !c.meets_floor { out.push(" It is below the quality floor: raise quality or use format auto.") }
+    out
+}
+
+// ---- words ----
+
+/// One dictionary entry.
+@derive(std.Json, Eq, Show)
+pub struct WordEntry {
+    pub term: str
+    /// How it is read, in kana. Empty when the term is kana already.
+    @std.Json(omit_empty)
+    pub reading: str = ""
+    /// One string for each sense.
+    pub meanings: Vec<str>
+    /// Part of speech and usage tags of the dictionary, space separated.
+    @std.Json(omit_empty)
+    pub tags: str = ""
+    /// Higher is more common, within one dictionary.
+    pub score: i64
+    pub dictionary: str
+}
+
+/// A dictionary entry as it is handed back.
+pub fn word_entry(e: words.Entry) -> WordEntry {
+    WordEntry {
+        term: e.term.clone()
+        reading: e.reading.clone()
+        meanings: e.glossary.clone()
+        tags: e.tags.clone()
+        score: e.score
+        dictionary: e.dict.clone()
+    }
+}
+
+/// What `lookup_word` found.
+@derive(std.Json, Eq, Show)
+pub struct Looked {
+    pub term: str
+    pub entries: Vec<WordEntry>
+}
+
+/// A word found in running text.
+@derive(std.Json, Eq, Show)
+pub struct WordHit {
+    /// The stretch of the text that matched, as written.
+    pub text: str
+    /// How many characters it covers.
+    pub chars: u64
+    /// Its dictionary form.
+    pub base: str
+    /// The inflections between the dictionary form and the text, first applied first.
+    @std.Json(omit_empty)
+    pub inflections: Vec<str> = []
+    /// True when the dictionary has more entries for it than are listed.
+    pub more: bool
+    pub entries: Vec<WordEntry>
+}
+
+/// A hit as it is handed back.
+pub fn word_hit(h: words.Hit) -> WordHit {
+    WordHit {
+        text: h.text.clone()
+        chars: h.chars
+        base: h.base.clone()
+        inflections: h.chain.clone()
+        more: h.more
+        entries: [word_entry(e) for e in h.entries]
+    }
+}
+
+/// What `scan_text` found.
+@derive(std.Json, Eq, Show)
+pub struct Scanned {
+    /// The text that was scanned: what was sent, with furigana markup removed.
+    pub text: str
+    /// The character the scan began at.
+    pub at: u64
+    /// Longest match first.
+    pub hits: Vec<WordHit>
+}
+
+/// What `saved_words` lists.
+@derive(std.Json, Eq, Show)
+pub struct SavedList {
+    /// How many words are saved in all.
+    pub total: u64
+    /// The most recently saved first.
+    pub words: Vec<words.SavedWord>
+}
+
+/// What `hardest_words` returns.
+@derive(std.Json, Eq, Show)
+pub struct Hardest {
+    /// Most trouble first: a miss counts three times a lookup.
+    pub words: Vec<words.SavedWord>
+    /// The same words as `word:reading:meaning,word:reading:meaning`, the list the app's
+    /// "Words to practise" box and `blood-vn-cli new --words` take.
+    pub practise: str
+}
+
+/// The hardest words as they are handed back.
+pub fn hardest_of(move list: Vec<words.SavedWord>) -> Hardest {
+    let practise = words.to_practise(list)
+    Hardest { words: list, practise }
+}

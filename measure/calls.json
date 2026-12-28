@@ -1,0 +1,17 @@
+[
+ ["image_info", {"path": "bg/hangar.jpg"}],
+ ["compress_image", {"input": "bg/hangar.jpg", "output": "small/hangar.png", "max_width": 640, "max_height": 360}],
+ ["compress_image", {"input": "bg/hangar.jpg", "output": "small/hangar-palette.png", "format": "png8", "max_width": 320}],
+ ["audio_info", {"path": "raw/voice.wav"}],
+ ["prepare_voice", {"input": "raw/voice.wav", "output": "voice/line-01.flac"}],
+ ["prepare_soundtrack", {"input": "raw/music.wav", "output": "music/theme.flac", "loop_ms": 1000}],
+ ["mix_voice_over_music", {"music": "music/theme.flac", "voice": "voice/line-01.flac", "output": "preview.flac", "at_ms": 1500}],
+ ["lookup_word", {"term": "約束", "limit": 2}],
+ ["scan_text", {"text": "{町|まち}は{守|まも}られた。", "at": 2, "limit": 2}],
+ ["save_word", {"word": "約束", "sentence": "「必ず帰る」と約束する", "story": "last-sky"}],
+ ["save_word", {"word": "守る"}],
+ ["saved_words", {"limit": 5}],
+ ["hardest_words", {"n": 3}],
+ ["crawl_site", {"url": "http://127.0.0.1:8931/", "max_pages": 4, "max_depth": 1, "delay_ms": 250, "max_media": 2}],
+ ["download_file", {"url": "http://127.0.0.1:8931/site.css", "path": "downloads/site.css"}]
+]

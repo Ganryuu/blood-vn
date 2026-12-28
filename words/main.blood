@@ -1,0 +1,591 @@
+/// The `blood-vn-words` program: dictionaries and saved words from the command line, in JSON,
+/// for the agents that write stories and for anything else that would rather not link the library.
+namespace words
+
+priv const USAGE: str = "usage: blood-vn-words <command> [--data DIR] [--pretty]
+
+dictionaries
+  import DICT.zip [--replace] [--compress] [--block-bytes N] [--shard-bytes N] [--filter-bits N]
+                            install a dictionary in Yomitan's format (format 3).
+                            --compress halves the store and slows lookups; the last
+                            three tune the table files and are best left alone.
+  dicts                     list the installed dictionaries
+  remove-dict NAME          remove one, by its name or its title
+  tags NAME                 what a dictionary's tags mean
+  lookup TERM [--limit N]   every entry whose term or reading is TERM, best first
+  scan \"SENTENCE\" [--at N] [--at-byte N] [--all] [--limit N]
+                            the word that starts at character N (default 0): the longest
+                            stretch that is in a dictionary, with inflection undone.
+                            --all reads every word of the sentence instead.
+                            The matches carry 32 entries between them, best first;
+                            --limit N for another number, --limit 0 for every entry.
+                            Furigana markup such as {漢字|かんじ} is removed first.
+
+saved words
+  save WORD [--reading R] [--meaning M] [--sentence S] [--story NAME]
+                            keep a word; a reading or meaning left out is taken from
+                            the best dictionary entry
+  saved [WORD]              list the saved words, newest first, or show one
+  looked WORD               count one more lookup of a saved word
+  missed WORD               count one more miss of a saved word
+  top N                     the N words that give the most trouble (a miss counts 3, a lookup 1)
+  forget WORD               drop a saved word
+  export --format json|anki|practise [--top N] [--out FILE]
+                            json: every field. anki: a tab-separated file Anki imports.
+                            practise: word:reading:meaning,... for the app's practise box.
+
+measuring
+  bench-lookup FILE [--rounds N]   time a lookup of every line of FILE
+  bench-scan FILE [--rounds N]     time a scan at every character of every line of FILE
+
+Output is JSON on standard output, on one line unless --pretty is given or it goes to a terminal.
+Data lives in --data DIR, else $$XDG_DATA_HOME/blood-vn/words, else ~/.local/share/blood-vn/words.
+Exit status: 0 done, 1 could not be done, 2 the command line was wrong.
+"
+
+/// Flags that take a value as their next argument.
+priv const VALUE_FLAGS: [str; 15] = [
+    "--data", "--at", "--at-byte", "--limit", "--reading", "--meaning", "--sentence", "--story",
+    "--format", "--top", "--out", "--rounds", "--shard-bytes", "--block-bytes", "--filter-bits",
+]
+
+/// A command line that cannot be understood.
+priv struct Misuse {
+    message: str
+}
+
+priv fn misuse(message: str) -> Misuse {
+    Misuse { message: message.clone() }
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    args.any({ a => a == flag })
+}
+
+/// The value after `flag`, if the flag is given.
+priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// The number after `flag`, or `fallback` when the flag is not given.
+priv fn flag_number(args: Vec<str>, flag: str, fallback: u64) -> u64 fails { Misuse } {
+    let .Some(text) = flag_value(args, flag) else { return fallback }
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => fail misuse("$flag takes a whole number, not `$text`")
+        std.Overflow { .. } => fail misuse("$flag is too large")
+    }
+}
+
+priv fn takes_value(arg: str) -> bool {
+    for f in VALUE_FLAGS {
+        if f == arg { return true }
+    }
+    false
+}
+
+/// The arguments that are not flags or flag values: the command, then what it works on.
+priv fn plain_args(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if takes_value(args[i]) {
+            i += 2
+            continue
+        }
+        if !args[i].starts_with("--") { out.push(args[i].clone()) }
+        i += 1
+    }
+    out
+}
+
+/// What the command works on: every plain argument after the command itself.
+priv fn operands(args: Vec<str>) -> Vec<str> {
+    let all = plain_args(args)
+    let out: Vec<str> = []
+    for i in 1..all.len() { out.push(all[i].clone()) }
+    out
+}
+
+/// The one operand a command takes.
+priv fn operand(args: Vec<str>, what: str) -> str fails { Misuse } {
+    let all = plain_args(args)
+    if all.len() != 2 { fail misuse("${all[0]} takes $what") }
+    all[1].clone()
+}
+
+/// Where the data lives: `--data`, else the XDG data folder, else the usual one under home.
+priv fn data_dir(args: Vec<str>) -> str needs { std.sys.Env } fails { Misuse } {
+    if flag_value(args, "--data") is .Some(dir) { return dir }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) {
+        if !base.is_empty() { return std.path.join(base, "blood-vn/words") }
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else {
+        fail misuse("there is no home folder to keep data in: pass --data DIR")
+    }
+    std.path.join(home, ".local/share/blood-vn/words")
+}
+
+/// Seconds since 1970.
+priv fn now() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
+}
+
+/// Writes a value as JSON and a newline.
+priv fn emit<T: std.Json>(args: Vec<str>, value: T) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    if has_flag(args, "--pretty") || std.sys.Stdio.is_tty(1) {
+        std.json.encode_pretty_into(value, std.json.PrettyOptions {}, mut out)
+    } else {
+        out.push_str(std.json.encode(value))
+    }
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out)?
+}
+
+/// Opens the saved words, waiting up to two seconds for another program to let go of them.
+priv fn open_saved(dir: str) -> Saved needs { std.sys.Fs, std.sys.Clock } fails { Problem } {
+    for _ in 0..80 {
+        match Saved.try_open(dir)? {
+            .Some(s) => return s
+            .None => std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+        }
+    }
+    Saved.open(dir)?
+}
+
+@derive(std.Json)
+priv struct Imported {
+    dict: DictInfo
+    zip_bytes: u64
+    seconds: f64
+    rows_per_second: u64
+}
+
+priv fn cmd_import(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    let path = operand(args, "one dictionary archive")?
+    let opts = ImportOptions {
+        replace: has_flag(args, "--replace"), compress: has_flag(args, "--compress"),
+        shard_bytes: flag_number(args, "--shard-bytes", 8_388_608)?,
+        block_bytes: flag_number(args, "--block-bytes", 0)?,
+        filter_bits: flag_number(args, "--filter-bits", 12)?.to_u32(), now: now(),
+    }
+    let zip_bytes = std.sys.Fs.stat(path)?.len
+    let began = std.perf.now_ns()
+    let dict = import_zip(dir, path, opts)?
+    let ns = std.perf.now_ns() - began
+    let rows_per_second = if ns == 0 { 0 } else { dict.entries * 1_000_000_000 / ns }
+    emit(args, Imported { dict, zip_bytes, seconds: ns.to_f64() / 1_000_000_000.0, rows_per_second })?
+    0
+}
+
+priv fn cmd_dicts(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let d = Dict.open(dir)?
+    defer d.close()
+    emit(args, d.dicts())?
+    0
+}
+
+@derive(std.Json)
+priv struct Done {
+    ok: bool
+    what: str
+}
+
+priv fn cmd_remove_dict(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, Misuse, std.sys.IoError } {
+    let name = operand(args, "the name of one dictionary")?
+    if !remove_dict(dir, name)? { fail Problem { message: "no dictionary is named $name: `dicts` lists them" } }
+    emit(args, Done { ok: true, what: "removed $name" })?
+    0
+}
+
+priv fn cmd_tags(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, Misuse, std.sys.IoError } {
+    let name = operand(args, "the name of one dictionary")?
+    for info in installed(dir)? {
+        if info.name == name || info.title == name {
+            emit(args, dict_tags(dir, info.name)?)?
+            return 0
+        }
+    }
+    fail Problem { message: "no dictionary is named $name: `dicts` lists them" }
+}
+
+priv fn open_dict(dir: str) -> Dict needs { std.sys.Fs } fails { Problem } {
+    let d = Dict.open(dir)?
+    if d.is_empty() {
+        d.close()
+        fail Problem { message: "no dictionary is installed in $dir: run `blood-vn-words import DICT.zip` first" }
+    }
+    d
+}
+
+@derive(std.Json)
+priv struct Looked {
+    query: str
+    found: u64
+    entries: Vec<Entry>
+}
+
+priv fn cmd_lookup(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, Misuse, std.sys.IoError } {
+    let query = operand(args, "one term")?
+    let limit = flag_number(args, "--limit", 0)?
+    let d = open_dict(dir)?
+    defer d.close()
+    let entries = if limit > 0 { d.lookup_top(query, limit)? } else { d.lookup(query)? }
+    emit(args, Looked { query, found: entries.len(), entries })?
+    0
+}
+
+@derive(std.Json)
+priv struct Scanned {
+    /// The sentence as scanned, with any furigana markup removed.
+    text: str
+    /// Where the scan began, in characters and in bytes.
+    at: u64
+    byte: u64
+    hits: Vec<Hit>
+}
+
+@derive(std.Json)
+priv struct Sentence {
+    text: str
+    words: Vec<Hit>
+}
+
+priv fn cmd_scan(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, Misuse, std.sys.IoError } {
+    let text = plain(operand(args, "one sentence, in quotes")?)
+    let limit = flag_number(args, "--limit", SCAN_ENTRIES)?
+    let d = open_dict(dir)?
+    defer d.close()
+    if has_flag(args, "--all") {
+        emit(args, Sentence { text: text.clone(), words: d.words(text)? })?
+        return 0
+    }
+    let byte: u64 = if flag_value(args, "--at-byte").is_some() {
+        text.floor_char_boundary(std.num.min(flag_number(args, "--at-byte", 0)?, text.len()))
+    } else {
+        char_offset(text, flag_number(args, "--at", 0)?)
+    }
+    let at = char_count(text[0..byte])
+    emit(args, Scanned { text: text.clone(), at, byte, hits: d.scan_with(text, byte, limit)? })?
+    0
+}
+
+/// The reading and the short meaning of the best entry for `word`, when a dictionary has one.
+priv fn from_dictionary(dir: str, word: str) -> (str, str) needs { std.sys.Fs } fails { Problem } {
+    let d = Dict.open(dir)?
+    defer d.close()
+    let best = d.lookup_top(word, 1)?
+    if best.len() == 0 { return ("", "") }
+    (best[0].reading.clone(), best[0].gist())
+}
+
+priv fn cmd_save(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    let word = operand(args, "one word")?
+    let reading = flag_value(args, "--reading") ?? ""
+    let meaning = flag_value(args, "--meaning") ?? ""
+    if reading.is_empty() || meaning.is_empty() {
+        let (r, m) = from_dictionary(dir, word)?
+        if reading.is_empty() { reading = r }
+        if meaning.is_empty() { meaning = m }
+    }
+    let s = open_saved(dir)?
+    defer s.close()?
+    let row = s.save(SavedWord {
+        word, reading, meaning, sentence: flag_value(args, "--sentence") ?? "",
+        story: flag_value(args, "--story") ?? "", saved_at: now(),
+    })?
+    emit(args, row)?
+    0
+}
+
+priv fn cmd_saved(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    let ops = operands(args)
+    if ops.len() > 1 { fail misuse("saved takes one word, or none to list them all") }
+    let s = open_saved(dir)?
+    defer s.close()?
+    if ops.len() == 0 {
+        emit(args, s.list()?)?
+        return 0
+    }
+    let .Some(row) = s.get(ops[0])? else { fail Problem { message: "${ops[0]} is not a saved word" } }
+    emit(args, row)?
+    0
+}
+
+priv fn cmd_count(args: Vec<str>, dir: str, miss: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    let word = operand(args, "one word")?
+    let s = open_saved(dir)?
+    defer s.close()?
+    let counted = if miss { s.missed(word, now())? } else { s.looked_up(word, now())? }
+    let .Some(row) = counted else { fail Problem { message: "$word is not a saved word: save it first" } }
+    emit(args, row)?
+    0
+}
+
+priv fn cmd_top(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    let text = operand(args, "how many words")?
+    let n = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => fail misuse("top takes a whole number, not `$text`")
+        std.Overflow { .. } => fail misuse("that is too many words")
+    }
+    let s = open_saved(dir)?
+    defer s.close()?
+    emit(args, s.top(n)?)?
+    0
+}
+
+priv fn cmd_forget(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    let word = operand(args, "one word")?
+    let s = open_saved(dir)?
+    defer s.close()?
+    if !s.remove(word)? { fail Problem { message: "$word is not a saved word" } }
+    emit(args, Done { ok: true, what: "forgot $word" })?
+    0
+}
+
+priv fn cmd_export(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    let format = flag_value(args, "--format") ?? ""
+    if format != "json" && format != "anki" && format != "practise" {
+        fail misuse("export needs --format json, anki or practise")
+    }
+    let words: Vec<SavedWord> = []
+    {
+        let s = open_saved(dir)?
+        defer s.close()?
+        words = if flag_value(args, "--top").is_some() { s.top(flag_number(args, "--top", 0)?)? } else { s.list()? }
+    }
+    let text: str = if format == "json" { to_json(words) } else if format == "anki" { to_anki(words) } else { to_practise(words) }
+    if !text.ends_with("\n") { text.push("\n") }
+    match flag_value(args, "--out") {
+        .Some(file) => {
+            std.sys.Fs.write_atomic(file, text)?
+            emit(args, Done { ok: true, what: "wrote ${words.len()} words to $file" })?
+        }
+        .None => std.sys.Stdio.write_out(text)?
+    }
+    0
+}
+
+// ---- measuring ----
+
+/// The lines of a file that are not empty.
+priv fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail Problem { message: "cannot read $path" }
+        std.Malformed { .. } => fail Problem { message: "$path is not UTF-8 text" }
+    }
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if !line.trim().is_empty() { out.push(line.trim()) }
+    }
+    out
+}
+
+/// Times in nanoseconds for one pass: every call, its sum, and the value half and 99% are under.
+@derive(Copy, std.Json)
+priv struct Pass {
+    calls: u64
+    total_ns: u64
+    mean_ns: u64
+    median_ns: u64
+    p99_ns: u64
+    per_second: u64
+}
+
+priv fn pass_of(mut each: Vec<u64>) -> Pass {
+    let calls = each.len()
+    let total_ns: u64 = 0
+    for ns in each { total_ns += ns }
+    each.sort()
+    if calls == 0 || total_ns == 0 { return Pass { calls, total_ns, mean_ns: 0, median_ns: 0, p99_ns: 0, per_second: 0 } }
+    Pass {
+        calls, total_ns, mean_ns: total_ns / calls, median_ns: each[calls / 2], p99_ns: each[calls * 99 / 100],
+        per_second: calls * 1_000_000_000 / total_ns,
+    }
+}
+
+@derive(std.Json)
+priv struct LookupBench {
+    terms: u64
+    /// How many of them have an entry, and how many entries came back in one pass.
+    found: u64
+    entries: u64
+    /// Opening the dictionaries, before any table file is touched.
+    open_ns: u64
+    /// The first pass in this process: table files are mapped and read for the first time.
+    first: Pass
+    /// The best of the later passes.
+    warm: Pass
+}
+
+priv fn cmd_bench_lookup(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, Misuse, std.sys.IoError } {
+    let terms = lines_of(operand(args, "a file with one term on each line")?)?
+    let rounds = std.num.max(flag_number(args, "--rounds", 5)?, 2)
+    let began = std.perf.now_ns()
+    let d = open_dict(dir)?
+    defer d.close()
+    let open_ns = std.perf.now_ns() - began
+    let found: u64 = 0
+    let entries: u64 = 0
+    let first: Option<Pass> = .None
+    let warm: Option<Pass> = .None
+    for round in 0..rounds {
+        let each: Vec<u64> = Vec.with_capacity(terms.len())
+        found = 0
+        entries = 0
+        for term in terms {
+            let t0 = std.perf.now_ns()
+            let got = d.lookup(term)?
+            each.push(std.perf.now_ns() - t0)
+            if got.len() > 0 { found += 1 }
+            entries += got.len()
+        }
+        let pass = pass_of(mut each)
+        if round == 0 {
+            first = .Some(pass)
+        } else if warm is .Some(best) && best.total_ns <= pass.total_ns {
+            // An earlier pass was faster: keep it.
+        } else {
+            warm = .Some(pass)
+        }
+    }
+    let .Some(first_pass) = first else { fail Problem { message: "nothing was measured" } }
+    let .Some(warm_pass) = warm else { fail Problem { message: "nothing was measured" } }
+    emit(args, LookupBench { terms: terms.len(), found, entries, open_ns, first: first_pass, warm: warm_pass })?
+    0
+}
+
+@derive(std.Json)
+priv struct ScanBench {
+    lines: u64
+    characters: u64
+    /// Scans that found at least one word, and the entries all scans returned in one pass.
+    hits: u64
+    entries: u64
+    open_ns: u64
+    /// One scan at every character of every line.
+    first: Pass
+    warm: Pass
+    /// Reading every word of a whole line, per line: the best pass.
+    sentence: Pass
+    /// The words found reading whole lines.
+    words: u64
+}
+
+priv fn cmd_bench_scan(args: Vec<str>, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, Misuse, std.sys.IoError } {
+    let lines = lines_of(operand(args, "a file with one sentence on each line")?)?
+    let rounds = std.num.max(flag_number(args, "--rounds", 5)?, 2)
+    let began = std.perf.now_ns()
+    let d = open_dict(dir)?
+    defer d.close()
+    let open_ns = std.perf.now_ns() - began
+    let characters: u64 = 0
+    let hits: u64 = 0
+    let entries: u64 = 0
+    let first: Option<Pass> = .None
+    let warm: Option<Pass> = .None
+    for round in 0..rounds {
+        let each: Vec<u64> = []
+        characters = 0
+        hits = 0
+        entries = 0
+        for raw in lines {
+            let line = plain(raw)
+            let at: u64 = 0
+            while at < line.len() {
+                let t0 = std.perf.now_ns()
+                let got = d.scan(line, at)?
+                each.push(std.perf.now_ns() - t0)
+                if got.len() > 0 { hits += 1 }
+                for h in got { entries += h.entries.len() }
+                at += std.text.decode_char(line, at).len
+                characters += 1
+            }
+        }
+        let pass = pass_of(mut each)
+        if round == 0 {
+            first = .Some(pass)
+        } else if warm is .Some(best) && best.total_ns <= pass.total_ns {
+            // An earlier pass was faster: keep it.
+        } else {
+            warm = .Some(pass)
+        }
+    }
+    let words: u64 = 0
+    let sentence: Option<Pass> = .None
+    for _ in 0..rounds {
+        let each: Vec<u64> = []
+        words = 0
+        for raw in lines {
+            let line = plain(raw)
+            let t0 = std.perf.now_ns()
+            let got = d.words(line)?
+            each.push(std.perf.now_ns() - t0)
+            words += got.len()
+        }
+        let pass = pass_of(mut each)
+        if sentence is .Some(best) && best.total_ns <= pass.total_ns {
+            // An earlier pass was faster: keep it.
+        } else {
+            sentence = .Some(pass)
+        }
+    }
+    let .Some(first_pass) = first else { fail Problem { message: "nothing was measured" } }
+    let .Some(warm_pass) = warm else { fail Problem { message: "nothing was measured" } }
+    let .Some(sentence_pass) = sentence else { fail Problem { message: "nothing was measured" } }
+    emit(args, ScanBench {
+        lines: lines.len(), characters, hits, entries, open_ns, first: first_pass, warm: warm_pass,
+        sentence: sentence_pass, words,
+    })?
+    0
+}
+
+/// Runs one command line. `args` are the arguments after the program's name.
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { Problem, Misuse, std.sys.IoError } {
+    if has_flag(args, "--help") || has_flag(args, "-h") {
+        std.sys.Stdio.write_out(USAGE)?
+        return 0
+    }
+    let named = plain_args(args)
+    if named.len() == 0 { fail misuse("no command given\n$USAGE") }
+    let dir = data_dir(args)?
+    let cmd = named[0]
+    if cmd == "import" { return cmd_import(args, dir)? }
+    if cmd == "dicts" { return cmd_dicts(args, dir)? }
+    if cmd == "remove-dict" { return cmd_remove_dict(args, dir)? }
+    if cmd == "tags" { return cmd_tags(args, dir)? }
+    if cmd == "lookup" { return cmd_lookup(args, dir)? }
+    if cmd == "scan" { return cmd_scan(args, dir)? }
+    if cmd == "save" { return cmd_save(args, dir)? }
+    if cmd == "saved" { return cmd_saved(args, dir)? }
+    if cmd == "looked" { return cmd_count(args, dir, false)? }
+    if cmd == "missed" { return cmd_count(args, dir, true)? }
+    if cmd == "top" { return cmd_top(args, dir)? }
+    if cmd == "forget" { return cmd_forget(args, dir)? }
+    if cmd == "export" { return cmd_export(args, dir)? }
+    if cmd == "bench-lookup" { return cmd_bench_lookup(args, dir)? }
+    if cmd == "bench-scan" { return cmd_bench_scan(args, dir)? }
+    fail misuse("unknown command `$cmd`\n$USAGE")
+}
+
+/// The program: runs one command line and returns its exit status.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    try { run(args)? } catch {
+        Problem { message } => {
+            std.sys.Stdio.eprintln("blood-vn-words: $message")
+            1
+        }
+        Misuse { message } => {
+            std.sys.Stdio.eprintln("blood-vn-words: $message")
+            2
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("blood-vn-words: cannot read or write $path")
+            1
+        }
+    }
+}

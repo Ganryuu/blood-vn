@@ -1,0 +1,477 @@
+/// Reading dictionaries in Yomitan's format (version 3): `index.json`, the rows of a
+/// `term_bank_N.json`, and structured-content definitions flattened to plain text.
+///
+/// The format is defined by the schemas in Yomitan's `ext/data/schemas/`. A bank is read row by
+/// row from its bytes with no tree built in between, and nothing here touches a file.
+namespace words
+
+/// What a dictionary says about itself in `index.json`.
+@derive(std.Json, Eq, Show)
+priv struct Index {
+    title: str
+    revision: str = ""
+    /// The format of the data files. Older files call it `version`.
+    format: u64 = 0
+    version: u64 = 0
+    sequenced: bool = false
+    author: str = ""
+    url: str = ""
+    description: str = ""
+    attribution: str = ""
+    @std.Json(rename: "sourceLanguage")
+    source_language: str = ""
+    @std.Json(rename: "targetLanguage")
+    target_language: str = ""
+}
+
+/// The data format the dictionary uses, whichever key names it.
+priv fn data_format(i: Index) -> u64 {
+    if i.format != 0 { i.format } else { i.version }
+}
+
+/// One row of a tag bank: what a tag such as `v5k` or `news1k` means.
+@derive(std.Json, Eq, Show)
+pub struct Tag {
+    pub name: str
+    pub category: str = ""
+    pub order: i64 = 0
+    pub notes: str = ""
+    pub score: i64 = 0
+}
+
+/// What an element does to the text inside it when flattened.
+@derive(Copy, Eq)
+priv enum Element {
+    /// Its text and nothing more: `span`, `a`, `ruby`, and any tag this code does not know.
+    Inline
+    /// `br`: a line break.
+    Break
+    /// `rt`, `rp`: the reading over a word, dropped so the word is not said twice.
+    Dropped
+    /// `img`: its label, if it has one.
+    Image
+    /// `li`
+    Item
+    /// `ul`, `ol`
+    List
+    /// `td`, `th`
+    Cell
+    /// A line of its own: `div`, `tr`, `table` and the like.
+    Block
+}
+
+priv const BLOCKS: [str; 9] = ["div", "tr", "table", "thead", "tbody", "tfoot", "details", "summary", "p"]
+
+/// Sits between list items until the list they belong to is closed.
+priv const ITEM: u8 = 0x1E
+
+priv fn tag_is(tag: [u8], name: str) -> bool {
+    std.bytes.cmp(tag, name) is .Equal
+}
+
+/// How good a key is as the words for an image: `alt` first, then `description`, then `title`.
+/// 0 for any other key.
+priv fn label_rank(key: [u8]) -> u8 {
+    if std.json.key_eq(key, "alt") { return 3 }
+    if std.json.key_eq(key, "description") { return 2 }
+    if std.json.key_eq(key, "title") { return 1 }
+    0
+}
+
+priv fn element_of(tag: [u8]) -> Element {
+    if tag_is(tag, "li") { return .Item }
+    if tag_is(tag, "ul") || tag_is(tag, "ol") { return .List }
+    if tag_is(tag, "td") || tag_is(tag, "th") { return .Cell }
+    if tag_is(tag, "br") { return .Break }
+    if tag_is(tag, "rt") || tag_is(tag, "rp") { return .Dropped }
+    if tag_is(tag, "img") { return .Image }
+    for b in BLOCKS {
+        if tag_is(tag, b) { return .Block }
+    }
+    .Inline
+}
+
+/// Replaces item marks in `out[from..]` with line breaks.
+priv fn break_items(mut out: std.bytes.Bytes, from: u64) {
+    for i in from..out.len() {
+        if out.byte(i) == ITEM { out.set(i, '\n') }
+    }
+}
+
+/// Puts `b` in front of `out[at..]`.
+priv fn insert_byte(mut out: std.bytes.Bytes, at: u64, b: u8) {
+    let n = out.len()
+    out.push_byte(b)
+    if n > at {
+        out.copy_within(at + 1, at, n - at)
+        out.set(at, b)
+    }
+}
+
+priv fn trim_range(src: [u8], from: u64, to: u64) -> (u64, u64) {
+    let a = from
+    let b = to
+    while a < b && (src[a] == ' ' || src[a] == '\t' || src[a] == '\r') { a += 1 }
+    while b > a && (src[b - 1] == ' ' || src[b - 1] == '\t' || src[b - 1] == '\r') { b -= 1 }
+    (a, b)
+}
+
+/// Closes a list that began at `out[from..]`: its items, marked off by `ITEM`, are joined with
+/// "; " when each is a single line, as glosses are, and put on lines of their own otherwise.
+priv fn close_list(mut out: std.bytes.Bytes, from: u64, mut tmp: std.bytes.Bytes) {
+    tmp.clear()
+    tmp.push_bytes(out.view_range(from, out.len()))
+    out.truncate(from)
+    let src = tmp.view_of()
+    let one_line = std.bytes.find_byte(src, 0, src.len(), '\n') == src.len()
+    out.push_byte('\n')
+    let first = true
+    let at: u64 = 0
+    while at <= src.len() {
+        let end = std.bytes.find_byte(src, at, src.len(), ITEM)
+        let (a, b) = trim_range(src, at, end)
+        if b > a {
+            if !first {
+                if one_line { out.push_str("; ") } else { out.push_byte('\n') }
+            }
+            out.push_bytes(src[a..b])
+            first = false
+        }
+        at = end + 1
+    }
+    out.push_byte('\n')
+}
+
+/// Buffers the reader reuses from row to row.
+pub struct Scratch {
+    /// Decoded JSON strings with escapes.
+    priv text: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// One definition while it is being flattened.
+    priv flat: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv tmp: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Appends the text of one structured-content value at the parser's position to `st.flat`.
+///
+/// A string is text. An array is its items one after another. An object is an element: its tag
+/// decides what goes around the text of its `content`. `br` breaks the line; block elements,
+/// table rows and lists take lines of their own; table cells are set apart with " | "; `rt` and
+/// `rp`, the reading over a word, are dropped so the word is not said twice; an `img` leaves its
+/// `alt`, `description` or `title`. Styles, `data`, `lang` and link targets are ignored.
+priv fn flatten(mut p: std.json.Pull, mut st: Scratch, depth: u64) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Str => {
+            let s = p.read_str_bytes(mut st.text)?
+            st.flat.push_bytes(s)
+        }
+        .Array => {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { flatten(mut p, mut st, depth + 1)? }
+        }
+        .Object => flatten_element(mut p, mut st, depth + 1)?
+        .Null | .Bool | .Number => p.skip_value()?
+    }
+}
+
+priv fn flatten_element(mut p: std.json.Pull, mut st: Scratch, depth: u64) fails { std.json.Bad } {
+    let start = st.flat.len()
+    // The tag often comes after the content, so the text goes in first and is dressed afterwards.
+    let element = Element.Inline
+    let label = std.bytes.Bytes.new()
+    let label_rank_now: u8 = 0
+    p.enter_object()?
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "content") {
+            flatten(mut p, mut st, depth)?
+        } else if std.json.key_eq(key, "tag") {
+            element = element_of(p.read_str_raw()?)
+        } else if label_rank(key) > label_rank_now && p.peek_kind()? is .Str {
+            label_rank_now = label_rank(key)
+            label.clear()
+            read_text(mut p, mut st.text, mut label)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    match element {
+        .Inline => ()
+        .Break => {
+            st.flat.truncate(start)
+            st.flat.push_byte('\n')
+        }
+        .Dropped => st.flat.truncate(start)
+        .Image => {
+            st.flat.truncate(start)
+            st.flat.push_bytes(label.view_of())
+        }
+        .Item => {
+            break_items(mut st.flat, start)
+            insert_byte(mut st.flat, start, ITEM)
+            st.flat.push_byte(ITEM)
+        }
+        .List => close_list(mut st.flat, start, mut st.tmp)
+        .Cell => {
+            break_items(mut st.flat, start)
+            st.flat.push_str(" | ")
+        }
+        .Block => {
+            break_items(mut st.flat, start)
+            insert_byte(mut st.flat, start, '\n')
+            st.flat.push_byte('\n')
+        }
+    }
+}
+
+/// Appends `src` to `out` with each line trimmed, a trailing cell bar removed, and empty lines
+/// dropped.
+priv fn tidy(src: [u8], mut out: std.bytes.Bytes) {
+    let first = true
+    let at: u64 = 0
+    while at <= src.len() {
+        let end = loop (i: u64 = at) {
+            if i >= src.len() || src[i] == '\n' || src[i] == ITEM { break i }
+            continue(i + 1)
+        }
+        let (a, b0) = trim_range(src, at, end)
+        let b = if b0 >= a + 2 && src[b0 - 1] == '|' && src[b0 - 2] == ' ' { trim_range(src, a, b0 - 2).1 } else { b0 }
+        if b > a {
+            if !first { out.push_byte('\n') }
+            out.push_bytes(src[a..b])
+            first = false
+        }
+        at = end + 1
+    }
+}
+
+/// One row of a term bank, in buffers that are reused for the next row.
+pub struct Row {
+    pub term: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub reading: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub tags: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub rules: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub score: i64 = 0
+    /// The definitions, each packed as its length and its text.
+    pub glossary: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How many definitions `glossary` holds.
+    pub definitions: u64 = 0
+    pub sequence: i64 = 0
+    pub term_tags: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn Row.clear(mut r: Row) {
+    r.term.clear()
+    r.reading.clear()
+    r.tags.clear()
+    r.rules.clear()
+    r.score = 0
+    r.glossary.clear()
+    r.definitions = 0
+    r.sequence = 0
+    r.term_tags.clear()
+}
+
+/// Appends the row as a packed entry, without its term: the reading, the definition tags, the
+/// rule identifiers, the score, the sequence number, the term tags, and the definitions. A
+/// reading equal to the term is left out. `unpack_entry` reads it back.
+pub fn Row.pack(r: Row, mut out: std.bytes.Bytes) {
+    let same = std.bytes.cmp(r.reading.view_of(), r.term.view_of()) is .Equal
+    if same { put_text(mut out, "") } else { put_text(mut out, r.reading.view_of()) }
+    put_text(mut out, r.tags.view_of())
+    put_text(mut out, r.rules.view_of())
+    put_signed(mut out, r.score)
+    put_signed(mut out, r.sequence)
+    put_text(mut out, r.term_tags.view_of())
+    put_varint(mut out, r.definitions)
+    out.push_bytes(r.glossary.view_of())
+}
+
+/// Reads a string value into `out`, or leaves `out` empty for any other kind of value.
+priv fn read_text(mut p: std.json.Pull, mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    if p.peek_kind()? is .Str {
+        let s = p.read_str_bytes(mut scratch)?
+        out.push_bytes(s)
+    } else {
+        p.skip_value()?
+    }
+}
+
+/// Reads a number as a whole number, or 0 for any other kind of value.
+priv fn read_whole(mut p: std.json.Pull) -> i64 fails { std.json.Bad } {
+    if p.peek_kind()? is .Number {
+        p.read_f64()?.to_i64()
+    } else {
+        p.skip_value()?
+        0
+    }
+}
+
+/// Adds the tidied text in `st.flat` to the row as one definition, unless it is empty.
+priv fn keep_definition(mut row: Row, mut st: Scratch) {
+    st.tmp.clear()
+    tidy(st.flat.view_of(), mut st.tmp)
+    if st.tmp.is_empty() { return }
+    put_text(mut row.glossary, st.tmp.view_of())
+    row.definitions += 1
+}
+
+/// Reads one item of a row's definition list. It is a string, an object with a `type` (`text`,
+/// `structured-content` or `image`), or a two-item array that points at the uninflected term.
+priv fn read_definition(mut p: std.json.Pull, mut row: Row, mut st: Scratch) fails { std.json.Bad } {
+    st.flat.clear()
+    match p.peek_kind()? {
+        .Str => {
+            let s = p.read_str_bytes(mut st.text)?
+            st.flat.push_bytes(s)
+        }
+        .Object => {
+            // The keys tell the three kinds apart: `text`, `content`, or the label of an image.
+            let label = std.bytes.Bytes.new()
+            let label_rank_now: u8 = 0
+            p.enter_object()?
+            loop {
+                let .Some(key) = p.next_field_key()? else { break }
+                if std.json.key_eq(key, "content") {
+                    flatten(mut p, mut st, 0)?
+                } else if std.json.key_eq(key, "text") {
+                    read_text(mut p, mut st.text, mut st.flat)?
+                } else if label_rank(key) > label_rank_now && p.peek_kind()? is .Str {
+                    label_rank_now = label_rank(key)
+                    label.clear()
+                    read_text(mut p, mut st.text, mut label)?
+                } else {
+                    p.skip_value()?
+                }
+            }
+            if st.flat.is_empty() { st.flat.push_bytes(label.view_of()) }
+        }
+        .Array => {
+            // ["食べる", ["past", "negative"]]: this term is an inflected form of another.
+            p.enter_array()?
+            let i: u64 = 0
+            while p.next_elem_kind()? is .Some(kind) {
+                if i == 0 && kind is .Str {
+                    st.flat.push_str("→ ")
+                    read_text(mut p, mut st.text, mut st.flat)?
+                } else if i == 1 && kind is .Array {
+                    p.enter_array()?
+                    let n: u64 = 0
+                    while p.next_elem_kind()? is .Some(_) {
+                        st.flat.push_str(if n == 0 { " (" } else { ", " })
+                        read_text(mut p, mut st.text, mut st.flat)?
+                        n += 1
+                    }
+                    if n > 0 { st.flat.push_byte(')') }
+                } else {
+                    p.skip_value()?
+                }
+                i += 1
+            }
+        }
+        .Null | .Bool | .Number => p.skip_value()?
+    }
+    keep_definition(mut row, mut st)
+}
+
+/// The rows of one `term_bank_N.json`, read in order from its bytes.
+pub struct Bank {
+    priv p: std.json.Pull
+    priv st: Scratch
+}
+
+/// Starts reading a term bank. Fails when the bytes do not begin a JSON array.
+pub fn Bank.open(src: [u8]) -> Bank fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    p.enter_array()?
+    Bank { p, st: Scratch {} }
+}
+
+/// Reads the next row into `row`. False when the bank has no more rows.
+///
+/// A row is `[term, reading, definition tags, rule identifiers, score, definitions, sequence,
+/// term tags]`. A row cut short keeps the defaults for what is missing, and extra items are
+/// skipped.
+pub fn Bank.next(mut b: Bank, mut row: Row) -> bool fails { std.json.Bad } {
+    let .Some(kind) = b.p.next_elem_kind()? else { return false }
+    row.clear()
+    if !(kind is .Array) {
+        b.p.skip_value()?
+        return true
+    }
+    b.p.enter_array()?
+    let i: u64 = 0
+    while b.p.next_elem_kind()? is .Some(item) {
+        match i {
+            0 => read_text(mut b.p, mut b.st.text, mut row.term)?
+            1 => read_text(mut b.p, mut b.st.text, mut row.reading)?
+            2 => read_text(mut b.p, mut b.st.text, mut row.tags)?
+            3 => read_text(mut b.p, mut b.st.text, mut row.rules)?
+            4 => row.score = read_whole(mut b.p)?
+            5 => {
+                if item is .Array {
+                    b.p.enter_array()?
+                    while b.p.next_elem_kind()? is .Some(_) { read_definition(mut b.p, mut row, mut b.st)? }
+                } else {
+                    b.p.skip_value()?
+                }
+            }
+            6 => row.sequence = read_whole(mut b.p)?
+            7 => read_text(mut b.p, mut b.st.text, mut row.term_tags)?
+            _ => b.p.skip_value()?
+        }
+        i += 1
+    }
+    true
+}
+
+/// How many rows a bank of any kind holds, without reading into them. For the banks this code
+/// does not import.
+priv fn count_rows(src: [u8]) -> u64 fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    p.enter_array()?
+    let n: u64 = 0
+    while p.next_elem_kind()? is .Some(_) {
+        p.skip_value()?
+        n += 1
+    }
+    n
+}
+
+/// Reads a `tag_bank_N.json`: rows of `[name, category, order, notes, score]`.
+priv fn read_tags(src: [u8], mut out: Vec<Tag>) fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    let st = Scratch {}
+    let field = std.bytes.Bytes.new()
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(kind) {
+        if !(kind is .Array) {
+            p.skip_value()?
+            continue
+        }
+        let tag = Tag { name: "" }
+        p.enter_array()?
+        let i: u64 = 0
+        while p.next_elem_kind()? is .Some(_) {
+            field.clear()
+            match i {
+                0 => {
+                    read_text(mut p, mut st.text, mut field)?
+                    tag.name = std.text.from_utf8_lossy(field.view_of())
+                }
+                1 => {
+                    read_text(mut p, mut st.text, mut field)?
+                    tag.category = std.text.from_utf8_lossy(field.view_of())
+                }
+                2 => tag.order = read_whole(mut p)?
+                3 => {
+                    read_text(mut p, mut st.text, mut field)?
+                    tag.notes = std.text.from_utf8_lossy(field.view_of())
+                }
+                4 => tag.score = read_whole(mut p)?
+                _ => p.skip_value()?
+            }
+            i += 1
+        }
+        if !tag.name.is_empty() { out.push(tag) }
+    }
+}

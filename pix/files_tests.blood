@@ -1,0 +1,145 @@
+namespace pix
+
+test "extensions are found, replaced and recognised" {
+    assert with_extension("a/b/hill.png", "jpg") == "a/b/hill.jpg"
+    assert with_extension("hill", "jpg") == "hill.jpg"
+    assert with_extension("a.b/hill", "png") == "a.b/hill.png"
+    assert with_extension("a/.hidden", "png") == "a/.hidden.png"
+    assert with_extension("shot.final.PNG", "webp") == "shot.final.webp"
+    assert is_picture_name("hill.png") && is_picture_name("HILL.JPG") && is_picture_name("a.b.webp")
+    assert is_picture_name("x.jpeg") && is_picture_name("x.gif") && is_picture_name("x.bmp")
+    assert is_picture_name("x.qoi") && is_picture_name("x.ppm")
+    assert !is_picture_name("story.json") && !is_picture_name("png") && !is_picture_name(".png")
+}
+
+test "one file is compressed to the path given, or to the chosen format's extension" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("in")?
+        std.sys.Fs.write("in/photo.png", as_png(sample_photo(200, 120))?)?
+        // A fixed format writes exactly where it is told, making folders on the way.
+        let fixed = compress_file("in/photo.png", "out/deep/photo.jpeg", Options { target: Target.Jpeg, quality: 80 })?
+        assert fixed.input == "in/photo.png" && fixed.output == "out/deep/photo.jpeg"
+        assert std.sys.Fs.read("out/deep/photo.jpeg")?.len() == fixed.out_bytes
+        // Auto is not held to the extension it was given.
+        let auto = compress_file("in/photo.png", "out/photo.png", Options { max_width: 100 })?
+        assert auto.out_format == "jpeg" && auto.output == "out/photo.jpg"
+        assert auto.out_width == 100 && auto.out_height == 60
+        let back = image.decode(std.sys.Fs.read("out/photo.jpg")?, image.Caps.default())?
+        assert back.w == 100 && back.h == 60
+        assert !(std.sys.Fs.exists("out/photo.png")?)
+    }
+}
+
+test "a file that is missing or is not a picture fails with its name and a reason" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("notes.png", std.bytes.of_str("this is not a picture at all"))?
+        let missing = try compress_file("nowhere.png", "out.png", Options {})
+        assert missing == .Err(Failure { input: "nowhere.png", why: "cannot read: no such file or folder" })
+        let wrong = try compress_file("notes.png", "out.png", Options {})
+        assert wrong.is_err()
+        if (try info_file("notes.png")) is .Err(f) {
+            assert f.input == "notes.png"
+            assert f.why.starts_with("cannot decode")
+        }
+        assert !(std.sys.Fs.exists("out.png")?)
+    }
+}
+
+test "info describes the pixels, not only the header" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("sprite.png", as_png(sample_sprite(48))?)?
+        std.sys.Fs.write("flat.bmp", image.bmp_encode(sample_flat(32, 16))?)?
+        std.sys.Fs.write("gray.qoi", image.qoi_encode(sample_gray(20, 10, 255))?)?
+        let sprite = info_file("sprite.png")?
+        assert sprite.format == "png" && sprite.mime == "image/png"
+        assert sprite.width == 48 && sprite.height == 48
+        assert sprite.has_transparency && !sprite.gray && sprite.colors == 0
+        assert sprite.megapixels == 0.002
+        let flat = info_file("flat.bmp")?
+        assert flat.format == "bmp" && flat.colors == 4 && !flat.has_transparency
+        assert flat.bytes == std.sys.Fs.read("flat.bmp")?.len()
+        let gray = info_file("gray.qoi")?
+        assert gray.gray && gray.format == "qoi" && gray.path == "gray.qoi"
+    }
+}
+
+test "a folder is compressed in parallel, tree and all" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("pix-batch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let source = tmp.join("in")?
+        let target = tmp.join("out")?
+        std.sys.Fs.make_dir_all(std.path.join(source, "bg"))?
+        std.sys.Fs.make_dir_all(std.path.join(source, "sprites"))?
+        std.sys.Fs.write(std.path.join(source, "bg/hill.png"), as_png(sample_photo(300, 200))?)?
+        std.sys.Fs.write(std.path.join(source, "bg/town.bmp"), image.bmp_encode(sample_photo(240, 160))?)?
+        std.sys.Fs.write(std.path.join(source, "bg/map.png"), as_png(sample_flat(200, 100))?)?
+        std.sys.Fs.write(std.path.join(source, "sprites/aki.png"), as_png(sample_sprite(96))?)?
+        // Two inputs that would both become `logo`, something that is not a picture, and a
+        // picture in name only.
+        std.sys.Fs.write(std.path.join(source, "logo.png"), as_png(sample_flat(40, 40))?)?
+        std.sys.Fs.write(std.path.join(source, "logo.qoi"), image.qoi_encode(sample_flat(40, 40))?)?
+        std.sys.Fs.write(std.path.join(source, "story.json"), std.bytes.of_str("{}"))?
+        std.sys.Fs.write(std.path.join(source, "broken.png"), std.bytes.of_str("not a png"))?
+        let done = batch(source, target, Options { max_width: 150 }, 0)?
+        assert done.files.len() == 6
+        assert done.skipped == ["story.json"]
+        assert done.failed.len() == 1 && done.failed[0].input.ends_with("broken.png")
+        assert done.jobs >= 1 && done.jobs <= 7
+        assert done.out_bytes < done.in_bytes
+        let in_total: u64 = 0
+        for r in done.files {
+            in_total += r.in_bytes
+            // Each output is where the report says, under the same folders, and decodes.
+            assert r.output.starts_with(target)
+            let back = image.decode(std.sys.Fs.read(r.output)?, image.Caps.default())?
+            assert back.w == r.out_width && back.h == r.out_height
+            assert back.w <= 150
+            assert r.meets_floor
+        }
+        assert in_total == done.in_bytes
+        let outputs: Vec<str> = [std.path.relative(target, r.output) for r in done.files]
+        assert outputs.contains("bg/hill.jpg") && outputs.contains("bg/town.jpg")
+        assert outputs.any({ o => o.starts_with("sprites/aki.") && !o.ends_with(".jpg") })
+        assert outputs.any({ o => o.starts_with("logo.") }) && outputs.any({ o => o.starts_with("logo-qoi.") })
+        // One at a time gives the same files.
+        let serial = batch(source, tmp.join("out1")?, Options { max_width: 150 }, 1)?
+        assert serial.jobs == 1 && serial.files.len() == 6
+        for i in 0..6u64 {
+            assert serial.files[i].out_bytes == done.files[i].out_bytes
+            assert serial.files[i].settings == done.files[i].settings
+        }
+    }
+}
+
+test "a folder that is not there is a failure, an empty one is an empty batch" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert (try batch("nowhere", "out", Options {}, 0)).is_err()
+        std.sys.Fs.make_dir_all("empty")?
+        let done = batch("empty", "out", Options {}, 0)?
+        assert done.files.is_empty() && done.failed.is_empty() && done.in_bytes == 0
+    }
+}
+
+test "two files are compared on the same measures a report uses" {
+    provide { std.sys.MemFs } {
+        let photo = sample_photo(160, 120)
+        std.sys.Fs.write("a.png", as_png(photo)?)?
+        std.sys.Fs.write("same.qoi", image.qoi_encode(photo)?)?
+        std.sys.Fs.write("lossy.jpg", image.jpeg_encode(photo, 80)?)?
+        std.sys.Fs.write("small.png", as_png(sample_photo(80, 60))?)?
+        let same = compare_files("a.png", "same.qoi")?
+        assert same.identical && same.psnr_db == PSNR_IDENTICAL && same.max_delta == 0
+        assert same.width == 160 && same.height == 120
+        let lossy = compare_files("a.png", "lossy.jpg")?
+        assert !lossy.identical && lossy.psnr_db < 60.0 && lossy.ms_ssim < 1.0 && lossy.max_delta > 0
+        // The same figures `compress` reports for the same bytes.
+        let report = compress(as_png(photo)?, Options { target: Target.Jpeg, quality: 80, chroma: Chroma.Full })?.report
+        assert lossy.psnr_db == report.psnr_db && lossy.ms_ssim == report.ms_ssim && lossy.ssim == report.ssim
+        if (try compare_files("a.png", "small.png")) is .Err(f) {
+            assert f.input == "small.png" && f.why == "is 80x60, but a.png is 160x120"
+        }
+        assert (try compare_files("a.png", "small.png")).is_err()
+        assert (try compare_files("a.png", "missing.png")).is_err()
+    }
+}

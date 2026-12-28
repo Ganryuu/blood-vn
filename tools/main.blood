@@ -1,0 +1,206 @@
+/// The `blood-vn-tools` program: `blood build tools.main -o bin/blood-vn-tools`.
+///
+/// Started with no command it is an MCP server on standard input and output, and writes
+/// nothing to standard output but protocol messages.
+namespace tools
+
+/// The version the server gives its clients.
+pub const VERSION: str = "0.1.0"
+
+priv const USAGE: str = "usage: blood-vn-tools [--root DIR] [--data DIR] [--allow-private]
+       blood-vn-tools --list | --config [claude|codex|opencode] | --help | --version
+
+Serves the blood-vn tools to a coding agent over the Model Context Protocol, on standard
+input and output: a web crawler, an image compressor, an audio processor, and Japanese
+dictionaries with the reader's saved words. An agent starts this program itself once it is
+registered; `--config` prints how to register it.
+
+  --root DIR        the one folder the tools read and write files in (default: the folder
+                    this is started in). Paths in tool calls are relative to it, and a path
+                    that leaves it, by .., an absolute path or a symbolic link, is refused.
+  --data DIR        where the dictionaries and saved words are (default:
+                    $$XDG_DATA_HOME/blood-vn/words, else ~/.local/share/blood-vn/words).
+                    Install a dictionary with `blood-vn-words import`.
+  --allow-private   let the crawler reach private and loopback addresses, for a site on this
+                    machine. Off unless given here; no tool call can turn it on.
+
+  --list            print the tools, one line each
+  --config [AGENT]  print what registers this server with claude, codex or opencode (all
+                    three when no agent is named), using --root and --data as given
+  --help, --version
+"
+
+/// A command line that cannot be understood.
+priv struct Misuse {
+    message: str
+}
+
+/// What the command line asked for.
+priv enum Mode {
+    Serve
+    Help
+    Version
+    List
+    Config { agent: str }
+}
+
+/// The command line, read.
+priv struct Request {
+    mode: Mode = .Serve
+    /// `--root` and `--data` as given; empty when they were not.
+    root: str = ""
+    data: str = ""
+    allow_private: bool = false
+}
+
+priv fn is_agent(word: str) -> bool {
+    for a in AGENTS {
+        if a == word { return true }
+    }
+    false
+}
+
+/// Reads the arguments after the program's name.
+priv fn parse(args: Vec<str>) -> Request fails { Misuse } {
+    let req = Request {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        match arg {
+            "--help" | "-h" => req.mode = .Help
+            "--version" => req.mode = .Version
+            "--list" => req.mode = .List
+            "--allow-private" => req.allow_private = true
+            "--config" => {
+                let agent: str = if i < args.len() && !args[i].starts_with("-") { args[i].clone() } else { "" }
+                if !agent.is_empty() {
+                    if !is_agent(agent) { fail Misuse { message: "--config knows claude, codex and opencode, not `$agent`" } }
+                    i += 1
+                }
+                req.mode = .Config { agent }
+            }
+            "--root" | "--data" => {
+                if i >= args.len() { fail Misuse { message: "$arg needs a folder" } }
+                if arg == "--root" { req.root = args[i].clone() } else { req.data = args[i].clone() }
+                i += 1
+            }
+            _ => fail Misuse { message: "there is no option `$arg`" }
+        }
+    }
+    req
+}
+
+/// Where the dictionaries and saved words live when `--data` does not say: the XDG data
+/// folder, else the usual one under home. The same rule as `blood-vn-words`.
+priv fn default_data() -> str needs { std.sys.Env } fails { Misuse } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) {
+        if !base.is_empty() { return std.path.join(base, "blood-vn/words") }
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else {
+        fail Misuse { message: "there is no home folder to keep data in: pass --data DIR" }
+    }
+    std.path.join(home, ".local/share/blood-vn/words")
+}
+
+/// What the server works with, from the command line.
+priv fn desk_for(req: Request) -> Desk needs { std.sys.Fs, std.sys.Env } fails { Misuse, Fault } {
+    let root = Root.open(if req.root.is_empty() { "." } else { req.root.clone() })?
+    let data = if req.data.is_empty() { default_data()? } else { req.data.clone() }
+    Desk { root, data, allow_private: req.allow_private }
+}
+
+/// The absolute path of this program, for a configuration to name.
+priv fn own_path() -> str needs { std.sys.Fs, std.sys.Env } {
+    let name: str = match std.os.argv0_bytes() {
+        .Some(bytes) => bytes.to_str() ?? ""
+        .None => ""
+    }
+    if name.contains("/") { return std.sys.Fs.resolve(name) ?? name }
+    if !name.is_empty() {
+        if std.sys.which(name, std.sys.WhichMode.BinaryOnly) is .Some(found) { return std.sys.Fs.resolve(found) ?? found }
+    }
+    "blood-vn-tools"
+}
+
+/// How an agent should start this server: this program, with the folders made absolute.
+priv fn launch_for(req: Request) -> Launch needs { std.sys.Fs, std.sys.Env } fails { Fault } {
+    let root = Root.open(if req.root.is_empty() { "." } else { req.root.clone() })?
+    let args: Vec<str> = ["--root", root.dir.clone()]
+    if !req.data.is_empty() {
+        args.push("--data")
+        args.push(std.sys.Fs.resolve(req.data) ?? req.data.clone())
+    }
+    if req.allow_private { args.push("--allow-private") }
+    Launch { program: own_path(), args }
+}
+
+/// Serves MCP on standard input and output until the client closes it.
+priv fn serve(desk: Desk) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { mcp.Error, mcp.stdio.Error }
+{
+    let config = mcp.Session.Config { instructions: .Some(INSTRUCTIONS.clone()), ..mcp.Session.Config.new("blood-vn-tools", VERSION.clone()) }
+    let session = mcp.Session.new(move config, catalog()?)?
+    let runner = mcp.stdio.Runner.new()
+    while runner.next(mut session)? is .Some(event) {
+        match move event {
+            .CallTool(call) => {
+                let result = answer(desk, call.name, call.arguments_raw)
+                let _ = session.reply_tool(call.id, move result)
+            }
+            _ => ()
+        }
+    }
+    0
+}
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out(text)).is_ok() { 0 } else { 1 }
+}
+
+/// Carries out one command line and returns the exit status.
+priv fn run(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    fails { Misuse, Fault, mcp.Error, mcp.stdio.Error }
+{
+    let req = parse(args)?
+    match req.mode {
+        .Help => print(USAGE)
+        .Version => print("blood-vn-tools $VERSION\n")
+        .List => print(listing())
+        .Config { agent } => {
+            let .Some(text) = config_text(agent, launch_for(req)?) else {
+                fail Misuse { message: "--config knows claude, codex and opencode, not `$agent`" }
+            }
+            print(text)
+        }
+        .Serve => serve(desk_for(req)?)?
+    }
+}
+
+/// The program: serves, or answers one of the commands, and returns the exit status.
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+{
+    provide { std.tasks.PoolTasks, http.DnsLookup } {
+        try { run(std.os.args())? } catch {
+            Misuse { message } => {
+                std.sys.Stdio.eprintln("blood-vn-tools: $message\nTry `blood-vn-tools --help`.")
+                2
+            }
+            Fault { message } => {
+                std.sys.Stdio.eprintln("blood-vn-tools: $message")
+                1
+            }
+            mcp.Error { message, .. } => {
+                std.sys.Stdio.eprintln("blood-vn-tools: $message")
+                1
+            }
+            mcp.stdio.Error { message, .. } => {
+                std.sys.Stdio.eprintln("blood-vn-tools: $message")
+                1
+            }
+        }
+    }
+}

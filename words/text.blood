@@ -1,0 +1,44 @@
+/// Small helpers over Japanese text as stories write it.
+namespace words
+
+/// Story text with its furigana markup removed: `{漢字|かんじ}を{書|か}く` becomes `漢字を書く`.
+/// The same markup the story format uses. Text whose markup is broken comes back unchanged.
+pub fn plain(text: str) -> str {
+    let src: [u8] = text
+    let n = src.len()
+    if std.bytes.find_byte(src, 0, n, '{') == n { return text.clone() }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let at: u64 = 0
+    while at < n {
+        let open = std.bytes.find_byte(src, at, n, '{')
+        out.push_bytes(src[at..open])
+        if open == n { break }
+        let close = std.bytes.find_byte(src, open, n, '}')
+        let bar = std.bytes.find_byte(src, open, close, '|')
+        // No `}`, no `|`, nothing on one side of the bar, or a `{` inside: not markup.
+        if close == n || bar == close || bar == open + 1 || bar + 1 == close { return text.clone() }
+        if std.bytes.find_byte(src, open + 1, close, '{') < close { return text.clone() }
+        out.push_bytes(src[(open + 1)..bar])
+        at = close + 1
+    }
+    out.to_str() ?? text.clone()
+}
+
+/// The byte offset of character number `index` in `text`, or the length of `text` when it has
+/// fewer characters.
+pub fn char_offset(text: str, index: u64) -> u64 {
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < text.len() && seen < index {
+        at += std.text.decode_char(text, at).len
+        seen += 1
+    }
+    at
+}
+
+/// How many characters `text` has.
+pub fn char_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}

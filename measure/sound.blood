@@ -1,0 +1,711 @@
+/// `blood-vn-measure sound ...`: the test audio behind the measurements in `sound/README.md`,
+/// and `blood-vn-sound` timed and checked against ffmpeg. Everything is written under the WORK
+/// folder the command is given; the tool and ffmpeg run there, on relative paths.
+namespace measure
+
+priv const MUSIC: str = "in/music_48k_s16_180s.wav"
+priv const SPEECH: str = "in/speech_48k_s16_mono.wav"
+
+/// ffmpeg's nearest thing to `trim`: silence cut from the start, and from the end by reversing.
+priv const CUT_ENDS: str = "silenceremove=start_periods=1:start_threshold=-50dB:detection=peak,areverse,silenceremove=start_periods=1:start_threshold=-50dB:detection=peak,areverse"
+
+/// Where the spoken words that ship with ALSA are: real speech, 48 kHz, one channel, 16-bit.
+priv const ALSA_WORDS: str = "/usr/share/sounds/alsa"
+
+// --- the pieces every command uses ---------------------------------------------------------
+
+/// `ffmpeg`, quiet and overwriting, on `args` in `dir`.
+priv fn quiet_ffmpeg(args: [str], dir: str) -> std.sys.Command {
+    let cmd = program(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-y"], dir)
+    for a in args { cmd.args.push(a.clone()) }
+    cmd
+}
+
+/// The length in seconds of the sound in `file`, as ffprobe reads it.
+priv fn seconds_of(file: str, dir: str) -> f64 needs { std.sys.Process } fails { Failed } {
+    let out = succeed(program(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file.clone()], dir))?
+    let .Some(seconds) = finite(out.stdout) else { fail Failed { why: "ffprobe gave no length for $file" } }
+    seconds
+}
+
+/// The number at `key` in the JSON object `text`, or in its member `inside` when one is named.
+priv fn number_in(text: str, inside: str, key: str) -> f64 fails { Failed } {
+    try {
+        let top = std.json.Cursor.new(text)
+        if inside.is_empty() { top.field(key)?.as_f64()? } else { top.field(inside)?.field(key)?.as_f64()? }
+    } catch {
+        std.json.Bad { .. } => fail Failed { why: "no number `$key` in what was printed: ${text.trim()}" }
+    }
+}
+
+/// The text at `key` in the JSON object `text`.
+priv fn text_in(text: str, key: str) -> str fails { Failed } {
+    try { std.json.Cursor.new(text).field(key)?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { why: "no text `$key` in what was printed: ${text.trim()}" }
+    }
+}
+
+/// The JSON object at the end of `text`: from its last `{` to its last `}`. ffmpeg's `loudnorm`
+/// prints its measurement that way after its log lines.
+priv fn last_object(text: str) -> str fails { Failed } {
+    let from: u64 = text.len()
+    let to: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '{' { from = i }
+        if text.byte(i) == '}' { to = i + 1 }
+    }
+    if from >= to { fail Failed { why: "ffmpeg's loudnorm printed no measurement" } }
+    text[from..to].clone()
+}
+
+/// What ffmpeg's `loudnorm` measured of `file`: the JSON object it prints.
+priv fn loudnorm_of(file: str, dir: str) -> str needs { std.sys.Process } fails { Failed } {
+    let out = finish(program(["ffmpeg", "-hide_banner", "-nostats", "-i", file.clone(), "-af", "loudnorm=print_format=json", "-f", "null", "-"], dir))?
+    last_object(out.stderr)?
+}
+
+/// The last value ffmpeg's `ametadata` printed for `key`, a line `key=value`.
+priv fn last_metadata(printed: str, key: str) -> Option<f64> {
+    let found: Option<f64> = .None
+    for line in printed.lines() {
+        if line.starts_with(key) && line.len() > key.len() && line.byte(key.len()) == '=' {
+            if finite(line[key.len() + 1..]) is .Some(x) { found = .Some(x) }
+        }
+    }
+    found
+}
+
+/// What ffmpeg's `ebur128` filter says of `file`: loudness and range to three decimals from
+/// its frame metadata, the true peak to one from its summary.
+@derive(Copy)
+priv struct Ebur128 {
+    lufs: Option<f64>
+    range: Option<f64>
+    peak: Option<f64>
+}
+
+priv fn ebur128_of(file: str, dir: str) -> Ebur128 needs { std.sys.Process } fails { Failed } {
+    let out = finish(program([
+        "ffmpeg", "-hide_banner", "-nostats", "-i", file.clone(), "-af",
+        "ebur128=peak=true:metadata=1:framelog=quiet,ametadata=mode=print:file=-", "-f", "null", "-",
+    ], dir))?
+    let peak: Option<f64> = .None
+    for line in out.stderr.lines() {
+        let words = line.trim().split(" ")
+        if words.len() >= 3 && words[0] == "Peak:" && words[words.len() - 1] == "dBFS" {
+            peak = finite(words[words.len() - 2])
+            break
+        }
+    }
+    Ebur128 { lufs: last_metadata(out.stdout, "lavfi.r128.I"), range: last_metadata(out.stdout, "lavfi.r128.LRA"), peak }
+}
+
+/// A reading ffmpeg must give for the comparison to mean anything.
+priv fn needed(reading: Option<f64>, what: str, file: str) -> f64 fails { Failed } {
+    let .Some(x) = reading else { fail Failed { why: "ffmpeg gave no $what for $file (is it silent?)" } }
+    x
+}
+
+// --- corpus ----------------------------------------------------------------------------------
+
+priv fn u16_at(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() | (bytes[at + 1].to_u64() << 8)
+}
+
+priv fn u32_at(bytes: [u8], at: u64) -> u64 {
+    u16_at(bytes, at) | (u16_at(bytes, at + 2) << 16)
+}
+
+/// Whether the four bytes at `at` spell `tag`.
+priv fn tagged(bytes: [u8], at: u64, tag: str) -> bool {
+    at + 4 <= bytes.len() && std.bytes.eq(bytes[at..at + 4], tag)
+}
+
+/// The samples in the bytes of a WAV file that must be 48 kHz, one channel, 16-bit.
+pub fn wav_samples(bytes: [u8]) -> Option<Vec<i16>> {
+    if !tagged(bytes, 0, "RIFF") || !tagged(bytes, 8, "WAVE") { return .None }
+    let right_format = false
+    let at: u64 = 12
+    while at + 8 <= bytes.len() {
+        let body = at + 8
+        let size = std.num.min(u32_at(bytes, at + 4), bytes.len() - body)
+        if tagged(bytes, at, "fmt ") && size >= 16 {
+            right_format = u16_at(bytes, body) == 1 && u16_at(bytes, body + 2) == 1 && u32_at(bytes, body + 4) == 48000 && u16_at(bytes, body + 14) == 16
+        }
+        if tagged(bytes, at, "data") {
+            if !right_format { return .None }
+            let samples: Vec<i16> = Vec.with_capacity(size / 2)
+            for i in 0..size / 2 { samples.push(u16_at(bytes, body + 2 * i).to_u16().to_i16()) }
+            return .Some(samples)
+        }
+        at = body + size + size % 2
+    }
+    .None
+}
+
+/// `samples` as the bytes of a 48 kHz, one-channel, 16-bit WAV file.
+pub fn wav_bytes(samples: [i16]) -> Vec<u8> {
+    let data = samples.len() * 2
+    let out = std.bytes.Bytes.with_capacity(44 + data)
+    out.push_str("RIFF")
+    out.push_u32_le((36 + data).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(48000)
+    out.push_u32_le(96000)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(data.to_u32())
+    for s in samples { out.push_u16_le(s.to_u16()) }
+    out.into_vec()
+}
+
+/// A pause of `seconds`: digital silence when `floor` is 0, or else noise up to `floor` steps
+/// either way, as a quiet room would leave under a recording.
+priv fn push_pause(mut pcm: Vec<i16>, mut dice: Twister, seconds: f64, floor: i64) {
+    let n = (seconds * 48000.0).to_u64()
+    for _ in 0..n {
+        pcm.push(if floor == 0 { 0i16 } else { dice.between(-floor, floor + 1).to_i16() })
+    }
+}
+
+/// One voice line: spoken words strung together with pauses, at a level between -26 and -2 dB.
+priv fn voice_line(mut dice: Twister, words: Vec<Vec<i16>>) -> Vec<i16> {
+    let floors: [i64; 4] = [0, 0, 3, 8]
+    let floor = floors[dice.below(4)]
+    let gain = std.f64.pow(10.0, dice.uniform(-26.0, -2.0) / 20.0)
+    let pcm: Vec<i16> = []
+    let lead = dice.uniform(0.3, 2.0)
+    push_pause(mut pcm, mut dice, lead, floor)
+    let count = dice.between(4, 13)
+    for _ in 0..count {
+        let word = dice.below(words.len())
+        for s in words[word] {
+            pcm.push(std.f64.clamp(std.f64.trunc(s.to_f64() * gain), -32768.0, 32767.0).to_i16())
+        }
+        let gap = dice.uniform(0.12, 0.6)
+        push_pause(mut pcm, mut dice, gap, floor)
+    }
+    let tail = dice.uniform(0.3, 2.5)
+    push_pause(mut pcm, mut dice, tail, floor)
+    pcm
+}
+
+/// 48 voice lines under WORK/bench/lines, at six mixes of rate and sample format, every eighth
+/// one FLAC.
+priv fn voice_lines(root: str) needs { std.sys.Fs, std.sys.Process } fails { Failed, std.sys.IoError } {
+    let words: Vec<Vec<i16>> = []
+    for name in files_in(ALSA_WORDS)? {
+        if !name.ends_with(".wav") || name.contains("Noise") { continue }
+        let path = std.path.join(ALSA_WORDS, name)
+        let .Some(samples) = wav_samples(std.sys.Fs.read(path)?) else {
+            fail Failed { why: "$path is not a 48 kHz, one-channel, 16-bit WAV file" }
+        }
+        words.push(move samples)
+    }
+    if words.is_empty() { fail Failed { why: "no spoken words in $ALSA_WORDS (they come with the alsa-utils package)" } }
+    let codecs: [str; 6] = ["pcm_s16le", "pcm_s16le", "pcm_s24le", "pcm_f32le", "pcm_s16le", "pcm_s24le"]
+    let rates: [str; 6] = ["48000", "44100", "48000", "22050", "22050", "44100"]
+    let dice = Twister.seeded(20261228)
+    for i in 0..48u64 {
+        let pcm = voice_line(mut dice, words)
+        overwrite(std.path.join(root, "bench/lines/tmp.wav"), wav_bytes(pcm))?
+        let codec = codecs[i % 6].clone()
+        let flac = i % 8 == 7 && codec != "pcm_f32le"
+        let number: str = if i < 10 { "0$i" } else { "$i" }
+        let cmd = quiet_ffmpeg(["-i", "bench/lines/tmp.wav", "-ar", rates[i % 6].clone(), "-c:a"], root)
+        if flac {
+            cmd.args.push("flac")
+            cmd.args.push("-sample_fmt")
+            cmd.args.push(if codec == "pcm_s16le" { "s16" } else { "s32" })
+            cmd.args.push("bench/lines/line-$number.flac")
+        } else {
+            cmd.args.push(codec)
+            cmd.args.push("bench/lines/line-$number.wav")
+        }
+        let _ = succeed(cmd)?
+    }
+    std.sys.Fs.remove(std.path.join(root, "bench/lines/tmp.wav"))?
+}
+
+/// A synthesised music bed: its lowest note, beats a second, sample rate, format, length in
+/// seconds and volume.
+priv struct Bed {
+    note: f64
+    beat: f64
+    rate: u64
+    codec: str
+    seconds: u64
+    volume: f64
+}
+
+/// Six beds under WORK/bench/beds: two detuned chords, a kick, a tick and pink noise.
+priv fn beds(root: str) needs { std.sys.Process } fails { Failed } {
+    let all: Vec<Bed> = [
+        Bed { note: 110.0, beat: 2.0, rate: 48000, codec: "pcm_s16le", seconds: 150, volume: 1.0 },
+        Bed { note: 98.0, beat: 1.5, rate: 44100, codec: "pcm_s24le", seconds: 90, volume: 0.25 },
+        Bed { note: 146.8, beat: 2.5, rate: 48000, codec: "pcm_s24le", seconds: 120, volume: 1.6 },
+        Bed { note: 130.8, beat: 1.0, rate: 44100, codec: "pcm_s16le", seconds: 75, volume: 0.5 },
+        Bed { note: 82.4, beat: 3.0, rate: 48000, codec: "pcm_s16le", seconds: 180, volume: 0.9 },
+        Bed { note: 164.8, beat: 2.0, rate: 48000, codec: "pcm_f32le", seconds: 60, volume: 0.12 },
+    ]
+    for i in 0..all.len() {
+        let b = all[i]
+        let n = b.note
+        let half = 1.0 / b.beat
+        let left: str = "0.20*sin(2*PI*${n * 2.0}*t)*(0.6+0.4*sin(2*PI*${b.beat}*t))+0.13*sin(2*PI*${n * 3.0}*t)*(0.5+0.5*sin(2*PI*${b.beat / 4.0}*t))"
+        left.push("+0.30*sin(2*PI*${n / 2.0}*t)*exp(-mod(t\\,$half)*14)+0.05*sin(2*PI*${n * 16.0}*t)*exp(-mod(t+${half / 2.0}\\,$half)*30)")
+        let right: str = "0.20*sin(2*PI*${n * 2.0 + 1.0}*t)*(0.6+0.4*sin(2*PI*${b.beat}*t+1))+0.13*sin(2*PI*${n * 4.0}*t)*(0.5+0.5*sin(2*PI*${b.beat / 4.0}*t+2))"
+        right.push("+0.30*sin(2*PI*${n / 2.0}*t)*exp(-mod(t\\,$half)*14)+0.05*sin(2*PI*${n * 19.0}*t)*exp(-mod(t+${half / 4.0}\\,$half)*30)")
+        let _ = succeed(quiet_ffmpeg([
+            "-f", "lavfi", "-i", "aevalsrc='$left|$right':s=${b.rate}:d=${b.seconds}",
+            "-f", "lavfi", "-i", "anoisesrc=c=pink:r=${b.rate}:a=0.04:d=${b.seconds}:seed=${i + 1}",
+            "-filter_complex", "[1:a]pan=stereo|c0=c0|c1=c0,lowpass=6000[n];[0:a][n]amix=inputs=2:normalize=0,volume=${b.volume}[o]",
+            "-map", "[o]", "-c:a", b.codec.clone(), "bench/beds/bed-$i.wav",
+        ], root))?
+    }
+}
+
+/// Five long files under WORK/in.
+priv fn long_files(root: str) needs { std.sys.Process } fails { Failed } {
+    // 180 s of something like music: two detuned chords, a kick, a tick, pink noise. Stereo, 48 kHz, 16-bit.
+    let _ = succeed(quiet_ffmpeg([
+        "-f", "lavfi", "-i",
+        r#"aevalsrc='0.22*sin(2*PI*220*t)*(0.6+0.4*sin(2*PI*2*t))+0.14*sin(2*PI*330*t)*(0.5+0.5*sin(2*PI*0.5*t))+0.30*sin(2*PI*60*t)*exp(-mod(t\,0.5)*14)+0.05*sin(2*PI*1760*t)*exp(-mod(t+0.25\,0.5)*30)|0.22*sin(2*PI*221*t)*(0.6+0.4*sin(2*PI*2*t+1))+0.14*sin(2*PI*440*t)*(0.5+0.5*sin(2*PI*0.5*t+2))+0.30*sin(2*PI*60*t)*exp(-mod(t\,0.5)*14)+0.05*sin(2*PI*2093*t)*exp(-mod(t+0.125\,0.5)*30)':s=48000:d=180"#,
+        "-f", "lavfi", "-i", "anoisesrc=c=pink:r=48000:a=0.04:d=180:seed=7",
+        "-filter_complex", "[1:a]pan=stereo|c0=c0|c1=c0,lowpass=6000[n];[0:a][n]amix=inputs=2:normalize=0[o]",
+        "-map", "[o]", "-c:a", "pcm_s16le", MUSIC,
+    ], root))?
+    let _ = succeed(quiet_ffmpeg(["-i", MUSIC, "-t", "60", "-ar", "44100", "-c:a", "pcm_s24le", "in/music_44k1_s24_60s.wav"], root))?
+    let _ = succeed(quiet_ffmpeg(["-i", MUSIC, "-c:a", "flac", "in/music_48k_s16_180s.flac"], root))?
+    // 123.5 s shaped like speech: band-limited noise in syllables and phrases, silence at both ends. One channel.
+    let _ = succeed(quiet_ffmpeg([
+        "-f", "lavfi", "-i", "anoisesrc=c=pink:r=48000:a=0.6:d=120:seed=3",
+        "-af", r#"highpass=f=180,lowpass=f=3800,volume='max(0\,sin(2*PI*3.1*t))*lt(mod(t\,4.2)\,3.1)*(0.55+0.45*sin(2*PI*0.37*t))':eval=frame,adelay=1500:all=1,apad=pad_dur=2"#,
+        "-ac", "1", "-c:a", "pcm_s16le", SPEECH,
+    ], root))?
+    let _ = succeed(quiet_ffmpeg(["-i", SPEECH, "-t", "30", "-ar", "22050", "-c:a", "pcm_f32le", "in/speech_22k_f32_mono.wav"], root))?
+    let _ = succeed(quiet_ffmpeg(["-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "pcm_s16le", "in/tiny.wav"], root))?
+}
+
+/// `sound corpus WORK`: the audio the measurements were made on. Five long files in WORK/in,
+/// and in WORK/bench 48 voice lines and 6 music beds. The voice lines are real speech; all
+/// else is synthesised by ffmpeg. The draws come from one seed, so the bytes are the same
+/// every time.
+priv fn sound_corpus(root: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Failed, std.sys.IoError } {
+    for dir in ["in", "bench/lines", "bench/beds"] { std.sys.Fs.make_dir_all(std.path.join(root, dir))? }
+    long_files(root)?
+    voice_lines(root)?
+    beds(root)?
+    say("lines ${files_in(std.path.join(root, "bench/lines"))?.len()} beds ${files_in(std.path.join(root, "bench/beds"))?.len()}")?
+}
+
+// --- speed, one file per command -------------------------------------------------------------
+
+/// What runs a command: `blood-vn-sound`, ffmpeg, or the shell on one line.
+@derive(Copy)
+priv enum By { Tool, Ffmpeg, Shell }
+
+/// One command to time: its name in the table, the file whose length and size it is set
+/// against, what runs it, and the arguments after the program.
+priv struct Op {
+    name: str
+    file: str
+    by: By
+    args: Vec<str>
+}
+
+priv fn op(by: By, name: str, file: str, args: [str]) -> Op {
+    let owned: Vec<str> = []
+    for a in args { owned.push(a.clone()) }
+    Op { name: name.clone(), file: file.clone(), by, args: owned }
+}
+
+priv fn ours(name: str, file: str, args: [str]) -> Op {
+    op(.Tool, name, file, args)
+}
+
+priv fn theirs(name: str, file: str, args: [str]) -> Op {
+    op(.Ffmpeg, name, file, args)
+}
+
+/// `tool` on `args` in `root`, printing its report on one line; on one thread when asked.
+priv fn tool_run(tool: str, args: [str], root: str, one_thread: bool) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = program([tool.clone()], root)
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.args.push("--compact")
+    if one_thread { cmd.env = .Some(environment_with("BLOOD_THREADS", "1")) }
+    cmd
+}
+
+/// The command for `op`, run in `root`.
+priv fn Op.command(op: Op, tool: str, root: str, one_thread: bool) -> std.sys.Command needs { std.sys.Env } {
+    match op.by {
+        .Tool => tool_run(tool, op.args, root, one_thread)
+        .Ffmpeg => quiet_ffmpeg(op.args, root)
+        .Shell => program(["/bin/sh", "-c", op.args[0].clone()], root)
+    }
+}
+
+/// A fresh, empty folder at `path`.
+priv fn empty_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
+    std.sys.Fs.make_dir_all(path)?
+}
+
+/// `sound speed TOOL WORK`: times `blood-vn-sound` against ffmpeg on the files `sound corpus`
+/// made. Each command runs RUNS times and the fastest wall-clock time around the whole process
+/// is kept. One thread means `BLOOD_THREADS=1`.
+priv fn sound_speed(tool_path: str, root: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let tool = std.sys.Fs.resolve(tool_path)?
+    let runs = runs_wanted(5)?
+    let o = "out/bench"
+    empty_dir(std.path.join(root, o))?
+    say("load average at start: ${load_average()}   runs per command: $runs\n")?
+
+    // Prepared inputs for the mix.
+    let _ = finish(tool_run(tool, ["soundtrack", MUSIC, "$o/bed.flac"], root, false))?
+    let _ = finish(tool_run(tool, ["voice", SPEECH, "$o/voice.flac"], root, false))?
+
+    let tool_ops: Vec<Op> = [
+        ours("info", MUSIC, ["info", MUSIC]),
+        ours("normalize -20 (gain only)", MUSIC, ["normalize", MUSIC, "$o/n20.wav", "--target", "-20"]),
+        ours("normalize -9 (limiter)", MUSIC, ["normalize", MUSIC, "$o/n9.wav", "--target", "-9"]),
+        ours("trim", SPEECH, ["trim", SPEECH, "$o/trim.wav"]),
+        ours("fade", MUSIC, ["fade", MUSIC, "$o/fade.wav", "--in", "50", "--out", "2000"]),
+        ours("resample 48k to 44.1k", MUSIC, ["resample", MUSIC, "$o/rs.wav", "--rate", "44100"]),
+        ours("voice to FLAC", SPEECH, ["voice", SPEECH, "$o/v.flac"]),
+        ours("voice to WAV", SPEECH, ["voice", SPEECH, "$o/v.wav"]),
+        ours("soundtrack to FLAC", MUSIC, ["soundtrack", MUSIC, "$o/s.flac"]),
+        ours("soundtrack to WAV", MUSIC, ["soundtrack", MUSIC, "$o/s.wav"]),
+        ours("soundtrack --loop 2000", MUSIC, ["soundtrack", MUSIC, "$o/l.wav", "--loop", "2000"]),
+        ours("mix voice over bed", "$o/bed.flac", ["mix", "$o/bed.flac", "$o/voice.flac", "$o/mix.flac", "--at", "3000"]),
+        ours("vocal-cut", MUSIC, ["vocal-cut", MUSIC, "$o/vc.wav"]),
+    ]
+    say("blood-vn-sound, one file per command")?
+    let head = left("operation", 28)
+    head.push(right("audio s", 8))
+    head.push(right("MB in", 7))
+    head.push(" |${right("16 thr ms", 10)}${right("x real", 8)}${right("MB/s", 7)}")
+    head.push(" |${right("1 thr ms", 9)}${right("x real", 8)}${right("MB/s", 7)} | of which the steps, ms (16/1)")
+    say(head)?
+    for it in tool_ops {
+        let d = seconds_of(it.file, root)?
+        let mb = size_of(std.path.join(root, it.file))?.to_f64() / 1000000.0
+        let all = fastest(it.command(tool, root, false), runs)?
+        let one = fastest(it.command(tool, root, true), runs)?
+        let row = left(it.name, 28)
+        row.push(right(fixed(d, 1), 8))
+        row.push(right(fixed(mb, 1), 7))
+        row.push(" |${right(fixed(all.ms, 1), 10)}${right(fixed(d * 1000.0 / all.ms, 0), 8)}${right(fixed(mb * 1000.0 / all.ms, 0), 7)}")
+        row.push(" |${right(fixed(one.ms, 1), 9)}${right(fixed(d * 1000.0 / one.ms, 0), 8)}${right(fixed(mb * 1000.0 / one.ms, 0), 7)}")
+        row.push(" | ${fixed(number_in(all.out.stdout, "phases_ms", "steps")?, 1)} / ${fixed(number_in(one.out.stdout, "phases_ms", "steps")?, 1)}")
+        say(row)?
+    }
+
+    say("\nffmpeg 7.0.2 on the same files (its default threading)")?
+    let m = loudnorm_of_target(root)?
+    let linear = "loudnorm=I=-20:TP=-1:LRA=11:measured_I=${text_in(m, "input_i")?}:measured_TP=${text_in(m, "input_tp")?}:measured_LRA=${text_in(m, "input_lra")?}:measured_thresh=${text_in(m, "input_thresh")?}:offset=${text_in(m, "target_offset")?}:linear=true"
+    let ff = "ffmpeg -hide_banner -loglevel error -nostats -y"
+    let two_passes = "$ff -i $MUSIC -af loudnorm=I=-20:TP=-1:LRA=11:print_format=json -f null - && $ff -i $MUSIC -af $linear -ar 48000 -c:a pcm_s16le $o/ff_ln2.wav"
+    let ffmpeg_ops: Vec<Op> = [
+        theirs("measure: ebur128=peak=true", MUSIC, ["-i", MUSIC, "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"]),
+        theirs("loudnorm, one pass (dynamic)", MUSIC, ["-i", MUSIC, "-af", "loudnorm=I=-20:TP=-1:LRA=11", "-ar", "48000", "-c:a", "pcm_s16le", "$o/ff_ln.wav"]),
+        // The two passes are one shell line, so that both are inside the time.
+        op(.Shell, "loudnorm, two passes (linear)", MUSIC, [two_passes]),
+        theirs("volume (a plain gain)", MUSIC, ["-i", MUSIC, "-af", "volume=-4.22dB", "-c:a", "pcm_s16le", "$o/ff_vol.wav"]),
+        theirs("silenceremove, both ends", SPEECH, ["-i", SPEECH, "-af", CUT_ENDS, "-c:a", "pcm_s16le", "$o/ff_trim.wav"]),
+        theirs("resample 48k to 44.1k (swr)", MUSIC, ["-i", MUSIC, "-ar", "44100", "-c:a", "pcm_s16le", "$o/ff_rs.wav"]),
+        theirs("resample 48k to 44.1k (soxr)", MUSIC, ["-i", MUSIC, "-af", "aresample=44100:resampler=soxr:precision=28", "-c:a", "pcm_s16le", "$o/ff_rs2.wav"]),
+        theirs("voice chain to FLAC", SPEECH, ["-i", SPEECH, "-af", "highpass=f=80:poles=2,$CUT_ENDS,afade=t=in:d=0.005,loudnorm=I=-16:TP=-1:LRA=11", "-ar", "48000", "-c:a", "flac", "$o/ff_v.flac"]),
+        theirs("FLAC encode (level 5)", MUSIC, ["-i", MUSIC, "-c:a", "flac", "$o/ff.flac"]),
+        theirs("FLAC encode (level 12)", MUSIC, ["-i", MUSIC, "-c:a", "flac", "-compression_level", "12", "$o/ff12.flac"]),
+    ]
+    say("${left("operation", 32)}${right("audio s", 8)} |${right("ms", 9)}${right("x real", 8)}${right("MB/s", 7)}")?
+    for it in ffmpeg_ops {
+        let d = seconds_of(it.file, root)?
+        let mb = size_of(std.path.join(root, it.file))?.to_f64() / 1000000.0
+        let t = fastest(it.command(tool, root, false), runs)?
+        if !exited_zero(t.out) {
+            say("${left(it.name, 32)} failed: ${t.out.stderr.trim()}")?
+            continue
+        }
+        say("${left(it.name, 32)}${right(fixed(d, 1), 8)} |${right(fixed(t.ms, 1), 9)}${right(fixed(d * 1000.0 / t.ms, 0), 8)}${right(fixed(mb * 1000.0 / t.ms, 0), 7)}")?
+    }
+
+    say("\npeak memory (maximum resident set size, MiB)")?
+    let hungry: Vec<Op> = [
+        ours("blood-vn-sound info, 180 s stereo", "", ["info", MUSIC]),
+        ours("blood-vn-sound normalize -20, 180 s stereo", "", ["normalize", MUSIC, "$o/n20.wav", "--target", "-20"]),
+        ours("blood-vn-sound normalize -9 (limiter)", "", ["normalize", MUSIC, "$o/n9.wav", "--target", "-9"]),
+        ours("blood-vn-sound resample", "", ["resample", MUSIC, "$o/rs.wav", "--rate", "44100"]),
+        ours("blood-vn-sound soundtrack to FLAC", "", ["soundtrack", MUSIC, "$o/s.flac"]),
+        ours("blood-vn-sound voice, 123 s mono", "", ["voice", SPEECH, "$o/v.flac"]),
+        ours("blood-vn-sound info, 1 s file", "", ["info", "in/tiny.wav"]),
+        theirs("ffmpeg loudnorm one pass", "", ["-i", MUSIC, "-af", "loudnorm=I=-20:TP=-1:LRA=11", "-ar", "48000", "-c:a", "pcm_s16le", "$o/ff_ln.wav"]),
+        theirs("ffmpeg resample (swr)", "", ["-i", MUSIC, "-ar", "44100", "-c:a", "pcm_s16le", "$o/ff_rs.wav"]),
+    ]
+    for it in hungry {
+        say("  ${left(it.name, 46)}${right(fixed(peak_kib(it.command(tool, root, false))?.to_f64() / 1024.0, 1), 8)}")?
+    }
+
+    let wav = size_of(std.path.join(root, MUSIC))?
+    say("\nFLAC size, 180 s stereo 48 kHz 16-bit (WAV is $wav bytes)")?
+    // A trim that finds nothing to cut writes the samples it read, unchanged.
+    let _ = finish(tool_run(tool, ["trim", MUSIC, "$o/exact.flac", "--threshold", "-120", "--keep", "0"], root, false))?
+    let sizes: [(str, str); 3] = [
+        ("blood-vn-sound (flac package), samples unchanged", "$o/exact.flac"),
+        ("ffmpeg flac, level 5 (default)", "$o/ff.flac"),
+        ("ffmpeg flac, level 12", "$o/ff12.flac"),
+    ]
+    for pair in sizes {
+        let bytes = size_of(std.path.join(root, pair.1))?
+        say("  ${left(pair.0, 50)}${right("$bytes", 10)} bytes  ${fixed(100.0 * bytes.to_f64() / wav.to_f64(), 1)}% of WAV")?
+    }
+    let decoded = samples_by_ffmpeg("$o/exact.flac", root)?
+    let same = decoded == samples_by_ffmpeg(MUSIC, root)?
+    say("  ffmpeg decodes our FLAC to the same samples as the WAV: ${if same { "yes" } else { "NO" }} (${decoded.len()} bytes compared)")?
+    say("\nload average at end: ${load_average()}")?
+}
+
+/// What ffmpeg's `loudnorm` measures of the music against the target the timings use, for the
+/// second of its two passes.
+priv fn loudnorm_of_target(root: str) -> str needs { std.sys.Process } fails { Failed } {
+    let out = finish(program(["ffmpeg", "-hide_banner", "-nostats", "-i", MUSIC, "-af", "loudnorm=I=-20:TP=-1:LRA=11:print_format=json", "-f", "null", "-"], root))?
+    last_object(out.stderr)?
+}
+
+/// The samples of `file` as ffmpeg decodes them, 16-bit.
+priv fn samples_by_ffmpeg(file: str, root: str) -> Vec<u8> needs { std.sys.Process } fails { Failed } {
+    let out = std.sys.run_bytes(program(["ffmpeg", "-v", "error", "-i", file.clone(), "-f", "s16le", "-"], root), 0) catch {
+        std.sys.IoError { .. } => fail Failed { why: "ffmpeg could not be run" }
+    }
+    if out.truncated { fail Failed { why: "$file decodes to more than this program keeps in memory" } }
+    out.stdout
+}
+
+// --- speed, a folder ---------------------------------------------------------------------------
+
+/// The files in `dir` under `root`, as paths from `root`, sorted.
+priv fn paths_in(root: str, dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for name in files_in(std.path.join(root, dir))? { out.push("$dir/$name") }
+    out
+}
+
+priv fn total_bytes(root: str, dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    for path in paths_in(root, dir)? { sum += size_of(std.path.join(root, path))? }
+    sum
+}
+
+/// The size of the files in `dir` in MB, to two decimals.
+priv fn megabytes(root: str, dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    fixed(total_bytes(root, dir)?.to_f64() / 1000000.0, 2)
+}
+
+/// One batch to time: its name, and what runs it.
+priv enum Batch {
+    /// `blood-vn-sound batch JOB` from one folder into another, on all threads or on one.
+    Ours { job: str, from: str, to: str, one_thread: bool }
+    /// A shell line that runs ffmpeg on every file, writing into the folder `to`.
+    Theirs { to: str, line: str }
+}
+
+/// `sound batch TOOL WORK`: every voice line and every bed `sound corpus` made, on all threads
+/// and on one, and the nearest ffmpeg equivalent one file after another and 16 at a time. Each
+/// command runs RUNS times and the fastest is kept.
+priv fn sound_batch(tool_path: str, root: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let tool = std.sys.Fs.resolve(tool_path)?
+    let runs = runs_wanted(3)?
+    let lines = paths_in(root, "bench/lines")?
+    let beds = paths_in(root, "bench/beds")?
+    let line_s: f64 = 0.0
+    for f in lines { line_s += seconds_of(f, root)? }
+    let bed_s: f64 = 0.0
+    for f in beds { bed_s += seconds_of(f, root)? }
+    let line_mb = total_bytes(root, "bench/lines")?.to_f64() / 1000000.0
+    let bed_mb = total_bytes(root, "bench/beds")?.to_f64() / 1000000.0
+    say("load average at start: ${load_average()}   runs per command: $runs")?
+    say("voice lines: ${lines.len()} files, ${fixed(line_s, 0)} s of sound, ${fixed(line_mb, 1)} MB   beds: ${beds.len()} files, ${fixed(bed_s, 0)} s, ${fixed(bed_mb, 1)} MB\n")?
+
+    let voice_chain = "ffmpeg -hide_banner -loglevel error -nostats -y -i {} -af \"highpass=f=80:poles=2,$CUT_ENDS,afade=t=in:d=0.005,loudnorm=I=-16:TP=-1:LRA=11\" -ac 1 -ar 48000 -sample_fmt s16 -c:a flac out/ff_lines/$$(basename {} | sed \"s/\\.[a-z]*$$//\").flac"
+    let bed_chain = "ffmpeg -hide_banner -loglevel error -nostats -y -i {} -af \"afade=t=in:d=0.02,loudnorm=I=-20:TP=-1:LRA=11\" -ar 48000 -sample_fmt s16 -c:a flac out/ff_beds/$$(basename {} .wav).flac"
+    // Each row: its name, what runs, and whether it is the voice lines (or else the beds).
+    let rows: Vec<(str, Batch, bool)> = [
+        ("blood-vn-sound batch voice, all threads", Batch.Ours { job: "voice", from: "bench/lines", to: "out/b_lines", one_thread: false }, true),
+        ("blood-vn-sound batch voice, BLOOD_THREADS=1", Batch.Ours { job: "voice", from: "bench/lines", to: "out/b_lines1", one_thread: true }, true),
+        ("ffmpeg voice chain, one file at a time", Batch.Theirs { to: "out/ff_lines", line: "ls bench/lines/* | xargs -P 1 -I{} sh -c '$voice_chain'" }, true),
+        ("ffmpeg voice chain, xargs -P 16", Batch.Theirs { to: "out/ff_lines", line: "ls bench/lines/* | xargs -P 16 -I{} sh -c '$voice_chain'" }, true),
+        ("blood-vn-sound batch soundtrack, all threads", Batch.Ours { job: "soundtrack", from: "bench/beds", to: "out/b_beds", one_thread: false }, false),
+        ("blood-vn-sound batch soundtrack, BLOOD_THREADS=1", Batch.Ours { job: "soundtrack", from: "bench/beds", to: "out/b_beds1", one_thread: true }, false),
+        ("ffmpeg fade + loudnorm, one file at a time", Batch.Theirs { to: "out/ff_beds", line: "ls bench/beds/* | xargs -P 1 -I{} sh -c '$bed_chain'" }, false),
+        ("ffmpeg fade + loudnorm, xargs -P 16", Batch.Theirs { to: "out/ff_beds", line: "ls bench/beds/* | xargs -P 16 -I{} sh -c '$bed_chain'" }, false),
+    ]
+    for row in rows {
+        let seconds = if row.2 { line_s } else { bed_s }
+        let mb = if row.2 { line_mb } else { bed_mb }
+        let best: f64 = 0.0
+        let note: str = ""
+        for n in 0..runs {
+            // Clearing the folder is inside the time, as it is for anyone who runs the batch again.
+            let start = std.perf.now_ns()
+            let out = match row.1 {
+                .Ours { job, from, to, one_thread } => {
+                    let folder = std.path.join(root, to)
+                    if std.sys.Fs.exists(folder)? { std.sys.Fs.remove_tree(folder)? }
+                    finish(tool_run(tool, ["batch", job.clone(), from.clone(), to.clone(), "--format", "flac", "--rate", "48000", "--bits", "16"], root, one_thread))?
+                }
+                .Theirs { to, line } => {
+                    empty_dir(std.path.join(root, to))?
+                    finish(program(["/bin/sh", "-c", line.clone()], root))?
+                }
+            }
+            let ms = ms_since(start)
+            if n == 0 || ms < best { best = ms }
+            note = match row.1 {
+                .Ours { .. } => "  files ${fixed(number_in(out.stdout, "", "files")?, 0)}, failed ${fixed(number_in(out.stdout, "", "failed")?, 0)}, threads ${fixed(number_in(out.stdout, "", "threads")?, 0)}"
+                .Theirs { .. } => if exited_zero(out) { "" } else { "  FAILED ${out.stderr.trim()}" }
+            }
+        }
+        let t = best / 1000.0
+        say("${left(row.0, 50)}${right(fixed(best, 0), 9)} ms${right(fixed(seconds / t, 0), 8)} x real${right(fixed(mb / t, 0), 7)} MB/s$note")?
+    }
+
+    let same = true
+    for name in files_in(std.path.join(root, "out/b_lines"))? {
+        let all = std.sys.Fs.read(std.path.join(root, "out/b_lines/$name"))?
+        let one = std.sys.Fs.read(std.path.join(root, "out/b_lines1/$name")) catch {
+            std.sys.IoError { .. } => {
+                same = false
+                continue
+            }
+        }
+        if all != one { same = false }
+    }
+    say("\nfiles written by all threads and by 1 are byte-identical: ${if same { "yes" } else { "NO" }}")?
+    say("voice output: ours ${megabytes(root, "out/b_lines")?} MB, ffmpeg ${megabytes(root, "out/ff_lines")?} MB (input ${fixed(line_mb, 1)} MB);  beds: ours ${megabytes(root, "out/b_beds")?} MB, ffmpeg ${megabytes(root, "out/ff_beds")?} MB (input ${fixed(bed_mb, 1)} MB)")?
+    say("load average at end: ${load_average()}")?
+}
+
+// --- accuracy and verify -----------------------------------------------------------------------
+
+/// One file as both meters read it.
+priv struct Reading {
+    file: str
+    seconds: f64
+    rate: f64
+    channels: f64
+    samples: str
+    lufs: f64
+    their_lufs: f64
+    peak: f64
+    their_peak: f64
+    loudnorm_peak: f64
+    loudnorm_lufs: f64
+    range: f64
+    their_range: f64
+}
+
+priv fn mean(xs: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for x in xs { sum += x }
+    sum / xs.len().to_f64()
+}
+
+priv fn largest(xs: [f64]) -> f64 {
+    let top: f64 = xs[0]
+    for x in xs { top = std.f64.max(top, x) }
+    top
+}
+
+/// `sound accuracy TOOL FILE...`: compares `blood-vn-sound`'s meter with ffmpeg's on every file.
+/// ffmpeg `ebur128`: integrated loudness and range to 3 decimals (frame metadata), true peak
+/// to 1 (summary). ffmpeg `loudnorm`: its own measurement of the input, true peak to 2 decimals.
+priv fn sound_accuracy(tool_path: str, files: [str])
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let tool = std.sys.Fs.resolve(tool_path)?
+    let rows: Vec<Reading> = []
+    for f in files {
+        let ours = succeed(tool_run(tool, ["info", f.clone()], "", false))?.stdout
+        let theirs = ebur128_of(f, "")?
+        let loudnorm = loudnorm_of(f, "")?
+        let name = std.path.file_name(f) ?? f.clone()
+        rows.push(Reading {
+            file: name
+            seconds: number_in(ours, "input", "seconds")?
+            rate: number_in(ours, "input", "rate")?
+            channels: number_in(ours, "input", "channels")?
+            samples: try { std.json.Cursor.new(ours).field("input")?.field("samples")?.as_str()? } catch { std.json.Bad { .. } => "?" }
+            lufs: number_in(ours, "input", "lufs")?
+            their_lufs: needed(theirs.lufs, "loudness", f)?
+            peak: number_in(ours, "input", "true_peak_db")?
+            their_peak: needed(theirs.peak, "true peak", f)?
+            loudnorm_peak: needed(finite(text_in(loudnorm, "input_tp")?), "true peak from loudnorm", f)?
+            loudnorm_lufs: needed(finite(text_in(loudnorm, "input_i")?), "loudness from loudnorm", f)?
+            range: number_in(ours, "input", "range_lu")?
+            their_range: needed(theirs.range, "loudness range", f)?
+        })
+    }
+    let head = "${left("file", 24)}${right("sec", 7)}${right("rate", 7)}${right("ch", 3)} ${left("fmt", 8)}${right("LUFS", 8)}${right("ffmpeg", 9)}${right("diff", 7)}"
+    head.push(" |${right("dBTP", 7)}${right("ebur128", 8)}${right("loudnorm", 9)}${right("diff", 6)} |${right("LRA", 6)}${right("ffmpeg", 8)}")
+    say(head)?
+    let d_lufs: Vec<f64> = []
+    let d_peak: Vec<f64> = []
+    let d_peak1: Vec<f64> = []
+    let d_range: Vec<f64> = []
+    let d_theirs: Vec<f64> = []
+    for r in rows {
+        let line = "${left(r.file, 24)}${right(fixed(r.seconds, 1), 7)}${right(fixed(r.rate, 0), 7)}${right(fixed(r.channels, 0), 3)} ${left(r.samples, 8)}"
+        line.push("${right(fixed(r.lufs, 2), 8)}${right(fixed(r.their_lufs, 3), 9)}${right(signed(r.lufs - r.their_lufs, 3), 7)}")
+        line.push(" |${right(fixed(r.peak, 2), 7)}${right(fixed(r.their_peak, 1), 8)}${right(fixed(r.loudnorm_peak, 2), 9)}${right(signed(r.peak - r.loudnorm_peak, 2), 6)}")
+        line.push(" |${right(fixed(r.range, 2), 6)}${right(fixed(r.their_range, 3), 8)}")
+        say(line)?
+        d_lufs.push(std.f64.abs(r.lufs - r.their_lufs))
+        d_peak.push(std.f64.abs(r.peak - r.loudnorm_peak))
+        d_peak1.push(std.f64.abs(r.peak - r.their_peak))
+        d_range.push(std.f64.abs(r.range - r.their_range))
+        d_theirs.push(std.f64.abs(r.loudnorm_lufs - r.their_lufs))
+    }
+    say("\nfiles: ${rows.len()}")?
+    say("integrated loudness vs ffmpeg ebur128:  mean |diff| ${fixed(mean(d_lufs), 4)} LU, max ${fixed(largest(d_lufs), 4)} LU")?
+    say("true peak vs ffmpeg loudnorm (2 dp):    mean |diff| ${fixed(mean(d_peak), 4)} dB, max ${fixed(largest(d_peak), 4)} dB")?
+    say("true peak vs ffmpeg ebur128 (1 dp):     mean |diff| ${fixed(mean(d_peak1), 4)} dB, max ${fixed(largest(d_peak1), 4)} dB")?
+    say("loudness range vs ffmpeg ebur128:       mean |diff| ${fixed(mean(d_range), 4)} LU, max ${fixed(largest(d_range), 4)} LU")?
+    say("for scale, ffmpeg loudnorm's own input_i vs ffmpeg ebur128: mean |diff| ${fixed(mean(d_theirs), 4)} LU, max ${fixed(largest(d_theirs), 4)} LU")?
+}
+
+/// `sound verify LUFS DBTP FILE...`: checks every file a batch wrote with ffmpeg's meter,
+/// loudness against the target and true peak against the ceiling.
+priv fn sound_verify(target_text: str, ceiling_text: str, files: [str])
+    needs { std.sys.Stdio, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let .Some(target) = finite(target_text) else { fail Failed { why: "the target is a loudness in LUFS, not `$target_text`" } }
+    let .Some(ceiling) = finite(ceiling_text) else { fail Failed { why: "the ceiling is a true peak in dBTP, not `$ceiling_text`" } }
+    let furthest: f64 = 0.0
+    let highest: f64 = -99.0
+    let off: u64 = 0
+    for f in files {
+        let lufs = needed(ebur128_of(f, "")?.lufs, "loudness", f)?
+        let peak = needed(finite(text_in(loudnorm_of(f, "")?, "input_tp")?), "true peak from loudnorm", f)?
+        furthest = std.f64.max(furthest, std.f64.abs(lufs - target))
+        highest = std.f64.max(highest, peak)
+        if std.f64.abs(lufs - target) > 0.1 || peak > ceiling + 0.005 {
+            off += 1
+            say("  off: $f  I ${fixed(lufs, 3)}  TP ${fixed(peak, 2)}")?
+        }
+    }
+    say("${files.len()} files by ffmpeg: furthest from $target LUFS is ${fixed(furthest, 3)} LU; highest true peak ${fixed(highest, 2)} dBTP (ceiling $ceiling); outside 0.1 LU or over the ceiling: $off")?
+}

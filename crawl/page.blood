@@ -1,0 +1,234 @@
+/// What the crawler says about one page, and how a scan of its bytes becomes that.
+///
+/// `scan.blood` finds spans; here they are made into owned text: addresses are resolved against
+/// the page's own address and normalised, `&amp;` and its kin are decoded, repeats are dropped.
+/// Nothing in this file touches the network.
+namespace crawl
+
+/// A picture, sound or film that a page carries.
+@derive(Eq, Show)
+pub struct Media {
+    /// Absolute and normalised.
+    pub url: str
+    pub kind: Kind
+    /// The `alt` text of a picture. Empty when it has none, and for sound and film.
+    pub alt: str
+    pub via: Via
+}
+
+/// Why something on a page suggests its content may be reused.
+@derive(Copy, Eq, Show)
+pub enum HintKind {
+    /// A link the page marks `rel="license"`. The value is where it leads.
+    RelLicense
+    /// A link to creativecommons.org. The value is where it leads.
+    CreativeCommons
+    /// Words in the visible text. The value is the words: "CC0", "public domain", "CC BY-SA 4.0".
+    Words
+}
+
+/// The name a `HintKind` goes by in output.
+pub fn HintKind.name(k: HintKind) -> str {
+    match k {
+        .RelLicense => "rel-license"
+        .CreativeCommons => "cc-link"
+        .Words => "words"
+    }
+}
+
+/// A sign that a page's content may be free to use. A hint, not a grant: someone still has to
+/// read the page.
+@derive(Eq, Show)
+pub struct Hint {
+    pub kind: HintKind
+    pub value: str
+}
+
+/// What a page holds.
+pub struct Found {
+    pub title: str
+    /// Where its `<a href>` lead: absolute, normalised, each once, in page order.
+    pub links: Vec<str>
+    pub media: Vec<Media>
+    pub hints: Vec<Hint>
+}
+
+/// The most links, and the most media, kept from one page. Pages with more are link farms.
+pub const MAX_PER_PAGE: u64 = 10000
+
+/// The longest title or alt text kept, in bytes.
+pub const MAX_TEXT: u64 = 300
+
+/// Whether the last segment of a normalised URL's path has a colon in it, as the pages of a wiki
+/// do: `/wiki/File:Cat.jpg` is a page about a picture, not the picture.
+priv fn is_wiki_page(url: str) -> bool {
+    let b: [u8] = target_of(url)
+    let end = b.find_byte(0, b.len(), '?')
+    let at = end
+    while at > 0 && b[at - 1] != '/' {
+        if b[at - 1] == ':' { return true }
+        at -= 1
+    }
+    false
+}
+
+/// What a link leads to, going by its address: a picture, a sound or a film when the path ends
+/// in such a file's extension, unless it is a wiki's page about the file.
+pub fn linked_media(url: str) -> Option<Kind> {
+    let kind = media_kind(extension_of(url))
+    if kind is .Some(_) && is_wiki_page(url) { return .None }
+    kind
+}
+
+/// What a file extension says a URL holds, when it says anything.
+pub fn media_kind(extension: str) -> Option<Kind> {
+    match extension {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "svg" | "bmp" | "tif" | "tiff" | "ico" => .Some(.Image)
+        "mp3" | "ogg" | "oga" | "opus" | "wav" | "flac" | "m4a" | "aac" | "mid" | "midi" => .Some(.Audio)
+        "mp4" | "webm" | "mkv" | "mov" | "avi" | "ogv" | "m4v" => .Some(.Video)
+        _ => .None
+    }
+}
+
+/// Whether a URL may be a page worth fetching in a crawl, going by its extension: not a
+/// picture, sound, film, archive, document, style sheet or script. A wiki's page about a file
+/// (`/wiki/File:Cat.jpg`) is a page.
+pub fn looks_like_page(url: str) -> bool {
+    let ext = extension_of(url)
+    if ext.is_empty() || is_wiki_page(url) { return true }
+    if media_kind(ext) is .Some(_) { return false }
+    match ext {
+        "pdf" | "zip" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "tar" | "exe" | "dmg" | "iso" | "bin" | "apk" | "msi" | "deb" | "rpm" => false
+        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "epub" | "css" | "js" | "mjs" | "json" | "woff" | "woff2" | "ttf" | "otf" | "eot" | "psd" | "ai" | "torrent" => false
+        _ => true
+    }
+}
+
+/// Whether a `Content-Type` value names HTML. One that is empty is taken for HTML, since servers
+/// that send none are mostly serving pages.
+pub fn is_html(content_type: str) -> bool {
+    let b: [u8] = trimmed(content_type)
+    if b.len() == 0 { return true }
+    let end = b.find_byte(0, b.len(), ';')
+    let kind: [u8] = trimmed(b[0..end])
+    let n = kind.len()
+    (n == 9 && std.bytes.eq_ignore_ascii_case(kind, 0, n, "text/html")) || (n == 21 && std.bytes.eq_ignore_ascii_case(kind, 0, n, "application/xhtml+xml"))
+}
+
+/// Whether `host` is creativecommons.org or under it.
+priv fn is_cc_host(host: str) -> bool {
+    host == "creativecommons.org" || host.ends_with(".creativecommons.org")
+}
+
+/// The working space of `Extractor.extract`, kept from page to page so that reading a page
+/// allocates only what it returns.
+pub struct Extractor {
+    priv scan: Scan
+    priv url: std.bytes.Bytes
+    priv text: std.bytes.Bytes
+    priv seen: Set<u64>
+}
+
+pub fn Extractor.new() -> Extractor {
+    Extractor { scan: Scan.new(), url: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), seen: Set.new() }
+}
+
+/// `raw` as it reads on the page: character references decoded, runs of white space made one
+/// space, the ends trimmed, bytes that are not UTF-8 replaced, and cut to `MAX_TEXT` bytes.
+priv fn clean_text(raw: [u8], mut work: std.bytes.Bytes) -> str {
+    work.clear()
+    let decoded = std.bytes.Bytes.new()
+    let src: [u8] = if raw.find_byte(0, raw.len(), '&') < raw.len() {
+        html.decode_entities_into(raw, .Data, mut decoded)
+        decoded.view_of()
+    } else {
+        raw
+    }
+    let gap = false
+    for c in src {
+        if is_space(c) {
+            gap = work.len() > 0
+        } else {
+            if gap { work.push_byte(' ') }
+            gap = false
+            work.push_byte(c)
+        }
+        if work.len() >= MAX_TEXT + 8 { break }
+    }
+    let text = std.text.from_utf8_lossy(work.view_of())
+    if text.len() <= MAX_TEXT { return text }
+    text[0..text.floor_char_boundary(MAX_TEXT)].clone()
+}
+
+/// Resolves the address `raw`, written in a page at `base`, into `x.url`. False when it is not
+/// something to fetch.
+priv fn resolve(mut x: Extractor, base: Url, raw: [u8]) -> bool {
+    x.url.clear()
+    if raw.find_byte(0, raw.len(), '&') < raw.len() {
+        x.text.clear()
+        html.decode_entities_into(raw, .Attribute, mut x.text)
+        return (try base.join_into(x.text.view_of(), mut x.url)).is_ok()
+    }
+    (try base.join_into(raw, mut x.url)).is_ok()
+}
+
+priv fn push_hint(mut hints: Vec<Hint>, kind: HintKind, value: str) {
+    if hints.len() >= 32 { return }
+    for h in hints {
+        if h.value == value {
+            return
+        }
+    }
+    hints.push(Hint { kind, value: value.clone() })
+}
+
+/// Reads `page`, which was fetched from `at`, into what it holds.
+pub fn Extractor.extract(mut x: Extractor, page: [u8], at: Url) -> Found {
+    scan_into(page, mut x.scan)
+    x.seen.clear()
+    let out = Found { title: "", links: [], media: [], hints: [] }
+    if x.scan.title.len > 0 { out.title = clean_text(span_bytes(page, x.scan.title), mut x.text) }
+    // A `<base href>` moves what relative addresses are relative to.
+    let moved: Option<Url> = if x.scan.base.len > 0 && resolve(mut x, at, span_bytes(page, x.scan.base)) {
+        .Some(Url.from_normal(x.url.to_str() ?? ""))
+    } else {
+        .None
+    }
+    for i in 0..x.scan.items.len() {
+        let it = x.scan.items[i]
+        let ok = match moved {
+            .Some(base) => resolve(mut x, base, span_bytes(page, it.url))
+            .None => resolve(mut x, at, span_bytes(page, it.url))
+        }
+        if !ok { continue }
+        // Links and media are told apart, so one address can be both, but is each only once.
+        let media = !(it.kind == Kind.Link)
+        let fresh = x.seen.insert(std.hash.wyhash(x.url.view_of(), if media { 2 } else { 1 }))
+        let url = x.url.to_str() ?? ""
+        if media {
+            if fresh && out.media.len() < MAX_PER_PAGE {
+                let alt: str = if it.alt.len > 0 { clean_text(span_bytes(page, it.alt), mut x.text) } else { "" }
+                out.media.push(Media { url, kind: it.kind, alt, via: it.via })
+            }
+            continue
+        }
+        if it.licence {
+            push_hint(mut out.hints, .RelLicense, url)
+        } else if is_cc_host(host_of(url)) {
+            push_hint(mut out.hints, .CreativeCommons, url)
+        }
+        if it.via == Via.LinkTag || !fresh { continue }
+        // A link straight to a picture or a sound is also media: a gallery's "full size" link.
+        if linked_media(url) is .Some(kind) {
+            if out.media.len() < MAX_PER_PAGE && x.seen.insert(std.hash.wyhash(x.url.view_of(), 2)) {
+                out.media.push(Media { url: url.clone(), kind, alt: "", via: .Anchor })
+            }
+        }
+        if out.links.len() < MAX_PER_PAGE { out.links.push(url) }
+    }
+    for i in 0..x.scan.markers.len() {
+        let words = clean_text(span_bytes(page, x.scan.markers[i]), mut x.text)
+        push_hint(mut out.hints, .Words, words)
+    }
+    out
+}

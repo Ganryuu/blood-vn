@@ -1,0 +1,10 @@
+/// `pix`: the image compressor: resizes and re-encodes pictures for stories.
+Package {
+    name: "pix"
+    version: "0.1.0"
+    entry: "pix.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "image", source: .Blood }
+    ]
+}

@@ -1,0 +1,79 @@
+/// The `blood-vn-measure` program: it makes the inputs the tool packages are measured on, runs
+/// the built tools from outside as any user would, and prints the numbers their READMEs quote.
+/// It is a package of its own so that the tool libraries need no right to start processes.
+namespace measure
+
+priv const USAGE: str = "usage: blood-vn-measure <what> <command> ...
+
+  sound corpus WORK                 make the test audio under WORK (the same bytes every time)
+  sound speed TOOL WORK             time blood-vn-sound against ffmpeg, one file per command
+  sound batch TOOL WORK             time whole folders, on all threads and on one
+  sound accuracy TOOL FILE...       compare blood-vn-sound's meter with ffmpeg's on each file
+  sound verify LUFS DBTP FILE...    check written files against a target with ffmpeg's meter
+
+  tools setup WORK [DATA]           make a scratch tool folder, with links that lead out of it
+  tools session CALLS.json -- SERVER [ARGS...]     drive the MCP server and print the transcript
+  tools startup RUNS -- SERVER [ARGS...]           time start to `tools/list` over fresh processes
+  tools peak LABEL SERVER [ARGS...] -- [CALL...]   peak memory of one server answering the calls
+  tools damaged ROOT N SEED... -- SERVER [ARGS...] feed the server damaged pictures and sounds
+
+  words all TOOL DICT.zip WORK      import a dictionary and time lookups, scans and whole runs
+
+TOOL is the program measured (bin/blood-vn-sound, bin/blood-vn-words) and SERVER is
+bin/blood-vn-tools with its options. `sound speed` and `sound batch` run each command RUNS
+times (an environment variable; default 5 and 3) and keep the fastest. Run from the workspace
+root. Everything is written under the WORK folder given, nothing into the repository.
+Needs ffmpeg and ffprobe on PATH for `sound` and `tools setup`, and GNU /usr/bin/time for
+peak memory.
+Exit status: 0 done, 1 failed, 2 the command line was wrong.
+"
+
+priv fn dispatch(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    fails { Failed, std.sys.IoError }
+{
+    let what: str = if args.len() > 0 { args[0].clone() } else { "" }
+    let command: str = if args.len() > 1 { args[1].clone() } else { "" }
+    let rest: [str] = if args.len() > 2 { args[2..] } else { args[0..0] }
+    match "$what $command" {
+        "sound corpus" if rest.len() == 1 => sound_corpus(rest[0])?
+        "sound speed" if rest.len() == 2 => sound_speed(rest[0], rest[1])?
+        "sound batch" if rest.len() == 2 => sound_batch(rest[0], rest[1])?
+        "sound accuracy" if rest.len() >= 2 => sound_accuracy(rest[0], rest[1..])?
+        "sound verify" if rest.len() >= 3 => sound_verify(rest[0], rest[1], rest[2..])?
+        "tools session" if rest.len() >= 3 && rest[1] == "--" => tools_session(rest[0], rest[2..])?
+        "tools startup" if rest.len() >= 3 && rest[1] == "--" => tools_startup(rest[0], rest[2..])?
+        "tools setup" if rest.len() == 1 || rest.len() == 2 => tools_setup(rest[0], rest[1..])?
+        "tools peak" if rest.len() >= 3 => {
+            let parts = split_at_dashes(rest[1..])?
+            if parts.0.is_empty() { fail Failed { why: "name the server to run before the `--`" } }
+            tools_peak(rest[0], parts.0, parts.1)?
+        }
+        "tools damaged" if rest.len() >= 5 => {
+            let parts = split_at_dashes(rest[2..])?
+            if parts.1.is_empty() { fail Failed { why: "name the server to run after the `--`" } }
+            return tools_damaged(rest[0], rest[1], parts.0, parts.1)?
+        }
+        "words all" if rest.len() == 3 => words_all(rest[0], rest[1], rest[2])?
+        _ => {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { dispatch(std.os.args())? } catch {
+            Failed { why } => {
+                std.sys.Stdio.eprintln("blood-vn-measure: $why")
+                1
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("blood-vn-measure: $path: ${std.text.show(kind)}")
+                1
+            }
+        }
+    }
+}

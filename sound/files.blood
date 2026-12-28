@@ -1,0 +1,573 @@
+/// Sounds on disk: reading and writing them, and whole jobs from file to file with a report of
+/// what was done. This is the only part of the library that touches the host.
+namespace sound
+
+/// A sound file and what was found in it.
+pub struct Info {
+    pub path: str
+    /// The size of the file.
+    pub bytes: u64
+    pub container: Container
+    pub rate: u32
+    pub channels: u8
+    pub depth: Depth
+    /// Bits per sample in the file.
+    pub bits: u64
+    pub frames: u64
+    /// Length in seconds.
+    pub seconds: f64
+    pub levels: Levels
+}
+
+/// Describes a file that was read (`written` false) or one about to be written at `depth`.
+priv fn info_of(path: str, bytes: u64, container: Container, depth: Depth, c: Clip, levels: Levels, written: bool) -> Info {
+    let bits = if written || c.file_bits == 0u8 { depth.bits() } else { c.file_bits.to_u64() }
+    Info { path: path.clone(), bytes, container, rate: c.rate(), channels: c.channels, depth, bits, frames: c.frames(), seconds: c.seconds(), levels }
+}
+
+/// A job may not write over a file it reads: if the write failed part way the sound would be gone.
+priv fn check_apart(read: str, write: str) fails { Error } {
+    if std.path.normalize(read) == std.path.normalize(write) {
+        fail Error { message: "$write is the file being read; write to another name" }
+    }
+}
+
+/// A file read into memory.
+pub struct Loaded {
+    pub clip: Clip
+    pub container: Container
+    /// The size of the file it came from.
+    pub bytes: u64
+    /// Milliseconds spent reading the file, and turning its bytes into samples.
+    pub read_ms: f64
+    pub decode_ms: f64
+}
+
+priv fn ms_since(start: u64) -> f64 {
+    (std.perf.now_ns() - start).to_f64() / 1.0e6
+}
+
+/// A file's bytes, and what kind of sound file they are.
+priv fn read_file(path: str) -> (Vec<u8>, Container) needs { std.sys.Fs } fails { Error } {
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "cannot read $path: ${kind.message()}" }
+    }
+    let .Some(container) = Container.of_bytes(data) else { fail Error { message: "$path is not a WAV or FLAC file" } }
+    (data, container)
+}
+
+/// Reads a WAV or FLAC file, on the calling thread. The format is told from its first bytes,
+/// not its name.
+pub fn load(path: str) -> Loaded needs { std.sys.Fs } fails { Error } {
+    let start = std.perf.now_ns()
+    let (data, container) = read_file(path)?
+    let read_ms = ms_since(start)
+    let clip = decode(data) catch { e => fail Error { message: "$path: ${e.message}" } }
+    Loaded { clip, container, bytes: data.len(), read_ms, decode_ms: ms_since(start) - read_ms }
+}
+
+/// [[load]], unpacking the samples on every thread the scheduler has.
+pub fn load_par(path: str) -> Loaded needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let start = std.perf.now_ns()
+    let (data, container) = read_file(path)?
+    let read_ms = ms_since(start)
+    let clip = decode_par(data) catch { e => fail Error { message: "$path: ${e.message}" } }
+    Loaded { clip, container, bytes: data.len(), read_ms, decode_ms: ms_since(start) - read_ms }
+}
+
+/// The format a path to write asks for by its extension.
+priv fn container_for(path: str) -> Container fails { Error } {
+    let .Some(k) = Container.of_path(path) else { fail Error { message: "$path: the name must end in .wav or .flac" } }
+    k
+}
+
+/// Writes a file's bytes, making the folders on the way to it.
+priv fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Error } {
+    let dir = std.path.parent(path) ?? ""
+    if !dir.is_empty() {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { kind, .. } => fail Error { message: "cannot make the folder $dir: ${kind.message()}" }
+        }
+    }
+    std.sys.Fs.write(path, data) catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "cannot write $path: ${kind.message()}" }
+    }
+}
+
+/// A file as written.
+@derive(Copy, Show)
+pub struct Saved {
+    /// The size of the file.
+    pub bytes: u64
+    /// Milliseconds spent turning the samples into the file's bytes, and writing them.
+    pub encode_ms: f64
+    pub write_ms: f64
+}
+
+/// Writes a sound to `path` as WAV or FLAC, by the name's extension, at `depth` (or the
+/// nearest the format holds), on the calling thread. Folders that do not exist yet are made.
+pub fn save(path: str, c: Clip, depth: Depth) -> Saved needs { std.sys.Fs } fails { Error } {
+    let container = container_for(path)?
+    let start = std.perf.now_ns()
+    let data = encode(c, container, depth.for_container(container))?
+    let encode_ms = ms_since(start)
+    write_file(path, data)?
+    Saved { bytes: data.len(), encode_ms, write_ms: ms_since(start) - encode_ms }
+}
+
+/// Where a job's time went, in milliseconds.
+@derive(Copy, Show)
+pub struct Phases {
+    /// Reading the input files.
+    pub read: f64 = 0.0
+    /// Turning their bytes into samples.
+    pub decode: f64 = 0.0
+    /// Measuring loudness and peaks, of the input and of the output.
+    pub measure: f64 = 0.0
+    /// The steps themselves.
+    pub steps: f64 = 0.0
+    /// Rounding to the output's sample format and packing it as WAV or FLAC.
+    pub encode: f64 = 0.0
+    /// Writing the output file.
+    pub write: f64 = 0.0
+}
+
+/// What a job did, for the person or agent that asked.
+pub struct Report {
+    /// The job's name: "info", "voice", "mix", ...
+    pub job: str
+    pub input: Info
+    /// The voice, when the job mixed one over `input`.
+    pub voice: Option<Info>
+    /// The file written. `.None` for a job that only looks.
+    pub output: Option<Info>
+    pub done: Vec<Done>
+    /// Time taken, reading and writing included, in milliseconds.
+    pub ms: f64
+    /// Where that time went.
+    pub phases: Phases
+}
+
+/// Seconds of sound handled per second of work.
+pub fn Report.speed(r: Report) -> f64 {
+    if r.ms > 0.0 { r.input.seconds * 1000.0 / r.ms } else { 0.0 }
+}
+
+priv fn number(mut w: std.json.Writer, name: str, x: f64, decimals: u64) {
+    if !std.f64.is_finite(x) {
+        w.field_null(name)
+        return
+    }
+    w.field_raw(name, std.text.fmt_f64_fixed(x, decimals)) catch { std.json.Bad { .. } => w.field_null(name) }
+}
+
+/// A level in decibels, or `null` where there is nothing to measure.
+priv fn level(mut w: std.json.Writer, name: str, db: f64) {
+    if db <= FLOOR_DB { w.field_null(name) } else { number(mut w, name, db, 2) }
+}
+
+priv fn Depth.label(d: Depth) -> str {
+    match d {
+        .Pcm16 => "pcm16"
+        .Pcm24 => "pcm24"
+        .Float32 => "float32"
+    }
+}
+
+priv fn Info.write_json(i: Info, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("path", i.path)
+    w.field_str("format", i.container.extension())
+    w.field_str("samples", i.depth.label())
+    w.field_u64("bits", i.bits)
+    w.field_u64("bytes", i.bytes)
+    w.field_u64("rate", i.rate.to_u64())
+    w.field_u64("channels", i.channels.to_u64())
+    number(mut w, "seconds", i.seconds, 3)
+    level(mut w, "lufs", if i.levels.is_silent() { FLOOR_DB } else { i.levels.lufs })
+    level(mut w, "true_peak_db", i.levels.true_peak_db)
+    level(mut w, "sample_peak_db", i.levels.sample_peak_db)
+    number(mut w, "range_lu", i.levels.range_lu, 2)
+    w.end_object()
+}
+
+priv fn Done.write_json(d: Done, mut w: std.json.Writer) {
+    w.begin_object()
+    match d {
+        .Mono => w.field_str("step", "mono")
+        .Stereo => w.field_str("step", "stereo")
+        .Highpass { hz } => {
+            w.field_str("step", "highpass")
+            number(mut w, "hz", hz, 1)
+        }
+        .Trim { head_ms, tail_ms } => {
+            w.field_str("step", "trim")
+            number(mut w, "head_ms", head_ms, 1)
+            number(mut w, "tail_ms", tail_ms, 1)
+        }
+        .Resample { from, to } => {
+            w.field_str("step", "resample")
+            w.field_u64("from", from.to_u64())
+            w.field_u64("to", to.to_u64())
+        }
+        .Fade { in_ms, out_ms } => {
+            w.field_str("step", "fade")
+            number(mut w, "in_ms", in_ms, 1)
+            number(mut w, "out_ms", out_ms, 1)
+        }
+        .Loop { crossfade_ms, seam } => {
+            w.field_str("step", "loop")
+            number(mut w, "crossfade_ms", crossfade_ms, 1)
+            number(mut w, "seam", seam, 5)
+        }
+        .Gain { db } => {
+            w.field_str("step", "gain")
+            number(mut w, "db", db, 2)
+        }
+        .Normalize { target_lufs, ceiling_db, gain_db, limited, on_target } => {
+            w.field_str("step", "normalize")
+            number(mut w, "target_lufs", target_lufs, 2)
+            number(mut w, "ceiling_db", ceiling_db, 2)
+            number(mut w, "gain_db", gain_db, 2)
+            w.field_bool("limited", limited)
+            w.field_bool("on_target", on_target)
+        }
+        .VocalCut => w.field_str("step", "vocal-cut")
+        .Mix { at_ms, duck_db, ducked_ms } => {
+            w.field_str("step", "mix")
+            number(mut w, "at_ms", at_ms, 1)
+            number(mut w, "duck_db", duck_db, 2)
+            number(mut w, "ducked_ms", ducked_ms, 1)
+        }
+    }
+    w.end_object()
+}
+
+/// Writes the report as one JSON object.
+pub fn Report.write_json(r: Report, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_bool("ok", true)
+    w.field_str("job", r.job)
+    w.key("input")
+    r.input.write_json(mut w)
+    if r.voice is .Some(v) {
+        w.key("voice")
+        v.write_json(mut w)
+    }
+    if r.output is .Some(o) {
+        w.key("output")
+        o.write_json(mut w)
+    }
+    w.key("steps")
+    w.begin_array()
+    for d in r.done { d.write_json(mut w) }
+    w.end_array()
+    number(mut w, "ms", r.ms, 2)
+    number(mut w, "times_real_time", r.speed(), 1)
+    w.key("phases_ms")
+    w.begin_object()
+    number(mut w, "read", r.phases.read, 2)
+    number(mut w, "decode", r.phases.decode, 2)
+    number(mut w, "measure", r.phases.measure, 2)
+    number(mut w, "steps", r.phases.steps, 2)
+    number(mut w, "encode", r.phases.encode, 2)
+    number(mut w, "write", r.phases.write, 2)
+    w.end_object()
+    w.end_object()
+}
+
+/// The report as JSON, indented when `pretty`.
+pub fn Report.to_json(r: Report, pretty: bool) -> str {
+    let w = std.json.Writer.new()
+    r.write_json(mut w)
+    shaped(move w.finish(), pretty)
+}
+
+priv fn shaped(move json: str, pretty: bool) -> str {
+    if !pretty { return json }
+    std.json.format_pretty(json) catch { std.json.Bad { .. } => json }
+}
+
+/// A failure as the JSON a job prints in place of its report.
+pub fn Error.to_json(e: Error, pretty: bool) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", false)
+    w.field_str("error", e.message)
+    w.end_object()
+    shaped(move w.finish(), pretty)
+}
+
+/// Reads a file and measures it: format, length, loudness and peaks.
+pub fn inspect(path: str) -> Report needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let start = std.perf.now_ns()
+    let f = load_par(path)?
+    let at = std.perf.now_ns()
+    let levels = loudness_par(f.clip).levels()
+    let phases = Phases { read: f.read_ms, decode: f.decode_ms, measure: ms_since(at) }
+    let input = info_of(path, f.bytes, f.container, f.clip.depth, f.clip, levels, false)
+    Report { job: "info", input, voice: .None, output: .None, done: [], ms: ms_since(start), phases }
+}
+
+/// The depth a sound will be written at: the one asked for, or its own, as the file allows.
+priv fn depth_for(path: str, c: Clip, depth: Option<Depth>) -> Depth fails { Error } {
+    (depth ?? c.depth).for_container(container_for(path)?)
+}
+
+/// Writes a packed file whose samples were measured, and describes it.
+priv fn write_out(path: str, c: Clip, depth: Depth, levels: Levels, data: Vec<u8>, mut phases: Phases) -> Info needs { std.sys.Fs } fails { Error } {
+    let at = std.perf.now_ns()
+    write_file(path, data)?
+    phases.write += ms_since(at)
+    info_of(path, data.len(), container_for(path)?, depth, c, levels, true)
+}
+
+/// Reads `input`, runs `steps` on it and writes `output`, whose extension picks WAV or FLAC,
+/// using every thread the scheduler has. `depth` is the sample format to write; `.None` keeps
+/// the input's. `job` names the work in the report. The levels reported for the output are
+/// measured on the samples as written.
+pub fn convert(job: str, input: str, output: str, steps: [Step], depth: Option<Depth>) -> Report needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let start = std.perf.now_ns()
+    container_for(output)?
+    check_apart(input, output)?
+    let f = load_par(input)?
+    let phases = Phases { read: f.read_ms, decode: f.decode_ms }
+    let c = move f.clip
+    let t1 = std.perf.now_ns()
+    let before = loudness_par(c)
+    phases.measure = ms_since(t1)
+    let found = info_of(input, f.bytes, f.container, c.depth, c, before.levels(), false)
+    let t2 = std.perf.now_ns()
+    let outcome = run_par(mut c, steps, .Some(move before))?
+    phases.steps = ms_since(t2)
+    let d = depth_for(output, c, depth)?
+    let t3 = std.perf.now_ns()
+    settle_par(mut c, d)?
+    phases.encode = ms_since(t3)
+    let t4 = std.perf.now_ns()
+    let levels = loudness_par(c).levels()
+    phases.measure += ms_since(t4)
+    let t5 = std.perf.now_ns()
+    let data = encode_par(c, container_for(output)?, d)?
+    phases.encode += ms_since(t5)
+    let written = write_out(output, c, d, levels, data, mut phases)?
+    Report { job: job.clone(), input: found, voice: .None, output: .Some(written), done: move outcome.done, ms: ms_since(start), phases }
+}
+
+/// [[convert]] on the calling thread alone: for callers with no scheduler, and for each file
+/// of a batch, where the files are what run side by side.
+pub fn convert_alone(job: str, input: str, output: str, steps: [Step], depth: Option<Depth>) -> Report needs { std.sys.Fs } fails { Error } {
+    let start = std.perf.now_ns()
+    container_for(output)?
+    check_apart(input, output)?
+    let f = load(input)?
+    let phases = Phases { read: f.read_ms, decode: f.decode_ms }
+    let c = move f.clip
+    let t1 = std.perf.now_ns()
+    let before = loudness(c)
+    phases.measure = ms_since(t1)
+    let found = info_of(input, f.bytes, f.container, c.depth, c, before.levels(), false)
+    let t2 = std.perf.now_ns()
+    let outcome = run(mut c, steps, .Some(move before))?
+    phases.steps = ms_since(t2)
+    let d = depth_for(output, c, depth)?
+    let t3 = std.perf.now_ns()
+    settle(mut c, d)?
+    phases.encode = ms_since(t3)
+    let t4 = std.perf.now_ns()
+    let levels = measure(c)
+    phases.measure += ms_since(t4)
+    let saved = save(output, c, d)?
+    phases.encode += saved.encode_ms
+    phases.write = saved.write_ms
+    let written = info_of(output, saved.bytes, container_for(output)?, d, c, levels, true)
+    Report { job: job.clone(), input: found, voice: .None, output: .Some(written), done: move outcome.done, ms: ms_since(start), phases }
+}
+
+/// How a voice is laid over a bed and the result finished.
+@derive(Show)
+pub struct MixJob {
+    pub duck: Duck = Duck {}
+    /// Integrated loudness for the finished mix. `.None` leaves the levels as mixed, turned
+    /// down only if the peak would pass the ceiling.
+    pub target_lufs: Option<f64> = .None
+    pub ceiling_db: f64 = -1.0
+    pub depth: Option<Depth> = .None
+}
+
+/// Mixes the voice file over the bed file, the bed ducked while the voice plays, and writes
+/// one file. A voice at another sample rate is resampled to the bed's.
+pub fn mix_files(bed: str, voice: str, output: str, job: MixJob) -> Report needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let start = std.perf.now_ns()
+    container_for(output)?
+    check_apart(bed, output)?
+    check_apart(voice, output)?
+    let b = load_par(bed)?
+    let v = load_par(voice)?
+    let phases = Phases { read: b.read_ms + v.read_ms, decode: b.decode_ms + v.decode_ms }
+    let t1 = std.perf.now_ns()
+    let bed_info = info_of(bed, b.bytes, b.container, b.clip.depth, b.clip, loudness_par(b.clip).levels(), false)
+    let voice_info = info_of(voice, v.bytes, v.container, v.clip.depth, v.clip, loudness_par(v.clip).levels(), false)
+    phases.measure = ms_since(t1)
+    let t2 = std.perf.now_ns()
+    let done: Vec<Done> = []
+    let line = move v.clip
+    if line.rate() != b.clip.rate() {
+        let from = line.rate()
+        resample_par(mut line, b.clip.rate())?
+        done.push(.Resample { from, to: b.clip.rate() })
+    }
+    let laid = mix(b.clip, line, job.duck)?
+    let mixed = move laid.clip
+    done.push(.Mix { at_ms: job.duck.at_ms, duck_db: job.duck.depth_db, ducked_ms: mixed.frames_to_ms(laid.ducked_frames) })
+    let as_mixed = loudness_par(mixed)
+    if job.target_lufs is .Some(target) {
+        let r = normalize_par(mut mixed, as_mixed, Normalize { target_lufs: target, ceiling_db: job.ceiling_db })
+        done.push(.Normalize { target_lufs: target, ceiling_db: job.ceiling_db, gain_db: r.gain_db, limited: r.limited, on_target: r.on_target })
+    } else {
+        let over = as_mixed.levels().true_peak_db - job.ceiling_db
+        if over > 0.0 {
+            gain(mut mixed, -over)
+            done.push(.Gain { db: -over })
+        }
+    }
+    phases.steps = ms_since(t2)
+    let d = depth_for(output, mixed, job.depth)?
+    let t3 = std.perf.now_ns()
+    settle_par(mut mixed, d)?
+    phases.encode = ms_since(t3)
+    let t4 = std.perf.now_ns()
+    let levels = loudness_par(mixed).levels()
+    phases.measure += ms_since(t4)
+    let t5 = std.perf.now_ns()
+    let data = encode_par(mixed, container_for(output)?, d)?
+    phases.encode += ms_since(t5)
+    let written = write_out(output, mixed, d, levels, data, mut phases)?
+    Report { job: "mix", input: bed_info, voice: .Some(voice_info), output: .Some(written), done, ms: ms_since(start), phases }
+}
+
+/// One file of a batch: its report, or why it failed.
+pub struct BatchItem {
+    pub input: str
+    pub report: Option<Report>
+    pub error: str
+}
+
+/// What a batch did.
+pub struct Batch {
+    pub job: str
+    pub items: Vec<BatchItem>
+    /// Files worked on at once.
+    pub threads: u64
+    /// Time for the whole batch, in milliseconds.
+    pub ms: f64
+}
+
+/// How many files failed.
+pub fn Batch.failed(b: Batch) -> u64 {
+    let n: u64 = 0
+    for item in b.items {
+        if item.report.is_none() { n += 1 }
+    }
+    n
+}
+
+/// Seconds of sound in the files that were handled.
+pub fn Batch.seconds(b: Batch) -> f64 {
+    let total: f64 = 0.0
+    for item in b.items {
+        if item.report is .Some(r) { total += r.input.seconds }
+    }
+    total
+}
+
+/// The batch as JSON: totals, then each file's report or error.
+pub fn Batch.to_json(b: Batch, pretty: bool) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", b.failed() == 0)
+    w.field_str("job", "batch ${b.job}")
+    w.field_u64("files", b.items.len())
+    w.field_u64("failed", b.failed())
+    w.field_u64("threads", b.threads)
+    number(mut w, "seconds", b.seconds(), 3)
+    number(mut w, "ms", b.ms, 2)
+    number(mut w, "times_real_time", if b.ms > 0.0 { b.seconds() * 1000.0 / b.ms } else { 0.0 }, 1)
+    w.key("results")
+    w.begin_array()
+    for item in b.items {
+        match item.report {
+            .Some(r) => r.write_json(mut w)
+            .None => {
+                w.begin_object()
+                w.field_bool("ok", false)
+                w.field_str("input", item.input)
+                w.field_str("error", item.error)
+                w.end_object()
+            }
+        }
+    }
+    w.end_array()
+    w.end_object()
+    shaped(move w.finish(), pretty)
+}
+
+/// The name of `file` with its extension replaced by `ext`.
+priv fn renamed(file: str, ext: str) -> str {
+    let dot = file.len()
+    for i in 0..file.len() {
+        if file.byte(i) == '.' { dot = i }
+    }
+    let out = file[0..dot].clone()
+    out.push(".")
+    out.push(ext)
+    out
+}
+
+/// Runs `steps` on every WAV and FLAC file in `dir`, writing each to `out_dir` under the same
+/// name, as `container` when given and in the format it came in otherwise. Files are worked
+/// on side by side, `threads` at a time (0 means one per scheduler thread), each on a single
+/// thread. A file that fails does not stop the others: its entry says why. Two files that
+/// would be written under one name (`a.wav` and `a.flac`, both to FLAC) are a failure of the
+/// second, and `out_dir` may not be `dir`.
+pub fn batch(job: str, dir: str, out_dir: str, steps: [Step], container: Option<Container>, depth: Option<Depth>, threads: u64) -> Batch needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let start = std.perf.now_ns()
+    if std.path.normalize(dir) == std.path.normalize(out_dir) {
+        fail Error { message: "the folder to write is the folder being read; choose another" }
+    }
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "cannot list $dir: ${kind.message()}" }
+    }
+    let names: Vec<str> = []
+    for e in entries {
+        if e.kind == std.sys.FileKind.File && Container.of_path(e.name).is_some() { names.push(e.name.clone()) }
+    }
+    names.sort()
+    std.sys.Fs.make_dir_all(out_dir) catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "cannot make $out_dir: ${kind.message()}" }
+    }
+    // The name each file is written under, empty where an earlier file already has it.
+    let outputs: Vec<str> = []
+    for name in names {
+        let wanted = match container {
+            .Some(k) => renamed(name, k.extension())
+            .None => name.clone()
+        }
+        outputs.push(if outputs.contains(wanted) { "" } else { wanted })
+    }
+    let width = if threads == 0 { std.tasks.Tasks.width() } else { threads }
+    width = std.num.max(1, std.num.min(width, names.len()))
+    let items = std.tasks.for_n_bounded(names.len(), width, { (i: u64) -> BatchItem =>
+        let input = std.path.join(dir, names[i])
+        if outputs[i].is_empty() {
+            return BatchItem { input: input.clone(), report: .None, error: "$input: another file in the batch is written under the same name" }
+        }
+        let output = std.path.join(out_dir, outputs[i])
+        try {
+            BatchItem { input: input.clone(), report: .Some(convert_alone(job, input, output, steps, depth)?), error: "" }
+        } catch {
+            e => BatchItem { input: input.clone(), report: .None, error: e.message.clone() }
+        }
+    })
+    Batch { job: job.clone(), items, threads: width, ms: ms_since(start) }
+}

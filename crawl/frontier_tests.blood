@@ -1,0 +1,248 @@
+namespace crawl
+
+priv fn limits() -> Limits {
+    Limits { max_pages: 100, max_depth: 3, per_host: 2, delay_ms: 0, max_redirects: 3, obey_robots: false, any_host: false }
+}
+
+/// Takes up to `max` jobs at `now_ms` and returns their URLs joined with spaces.
+priv fn take_urls(mut f: Frontier, now_ms: u64, max: u64) -> str {
+    let jobs: Vec<Job> = []
+    let blocked: Vec<Job> = []
+    let _ = f.take(now_ms, max, mut jobs, mut blocked)
+    let urls: Vec<str> = []
+    for j in jobs { urls.push(j.url.clone()) }
+    for j in blocked { urls.push("!${j.url}") }
+    std.text.join(urls, " ")
+}
+
+priv fn next_of(mut f: Frontier, now_ms: u64) -> Next {
+    let jobs: Vec<Job> = []
+    let blocked: Vec<Job> = []
+    f.take(now_ms, 10, mut jobs, mut blocked)
+}
+
+test "a seed is fetched, and its host is in scope while others are not" {
+    let f = Frontier.new(Limits { per_host: 8, ..limits() }, [])
+    assert f.add_seed("HTTP://Site.Example") == Admit.Queued
+    assert f.add_seed("not a url") == Admit.Bad
+    assert f.offer("http://site.example/a", 1) == Admit.Queued
+    assert f.offer("http://other.example/a", 1) == Admit.OutOfScope
+    assert f.offer("https://site.example/a", 1) == Admit.Queued
+    assert f.in_scope("site.example") && !f.in_scope("www.site.example")
+    assert take_urls(mut f, 0, 10) == "http://site.example/ http://site.example/a https://site.example/a"
+    assert f.skips.out_of_scope == 1
+}
+
+test "the allow list widens the scope, by host or by everything under a name" {
+    let f = Frontier.new(limits(), ["CDN.example", ".wiki.example"])
+    assert f.add_seed("http://site.example/") == Admit.Queued
+    assert f.offer("http://cdn.example/x", 1) == Admit.Queued
+    assert f.offer("http://a.cdn.example/x", 1) == Admit.OutOfScope
+    assert f.offer("http://wiki.example/x", 1) == Admit.Queued
+    assert f.offer("http://ja.wiki.example/x", 1) == Admit.Queued
+    assert f.offer("http://notwiki.example/x", 1) == Admit.OutOfScope
+    let any = Frontier.new(Limits { any_host: true, ..limits() }, [])
+    assert any.offer("http://anywhere.example/x", 1) == Admit.Queued
+}
+
+test "an address is fetched once, however it is spelled when it is normalised" {
+    let f = Frontier.new(limits(), [])
+    assert f.add_seed("http://site.example/a") == Admit.Queued
+    assert f.add_seed("http://SITE.example:80/a#top") == Admit.Seen
+    assert f.offer("http://site.example/a", 1) == Admit.Seen
+    assert f.offer("http://site.example/b", 1) == Admit.Queued
+    assert f.offer("http://site.example/b", 2) == Admit.Seen
+    assert f.admitted == 2
+}
+
+test "links deeper than the limit and files that are not pages are left alone" {
+    let f = Frontier.new(limits(), [])
+    assert f.add_seed("http://site.example/start.zip") == Admit.Queued
+    assert f.offer("http://site.example/d3", 3) == Admit.Queued
+    assert f.offer("http://site.example/d4", 4) == Admit.TooDeep
+    assert f.offer("http://site.example/photo.jpg", 1) == Admit.NotPage
+    assert f.offer("http://site.example/song.ogg", 1) == Admit.NotPage
+    assert f.skips.too_deep == 1 && f.skips.not_pages == 2
+}
+
+test "the page budget stops new pages, and never counts one twice" {
+    let f = Frontier.new(Limits { max_pages: 3, ..limits() }, [])
+    assert f.add_seed("http://site.example/") == Admit.Queued
+    assert f.offer("http://site.example/1", 1) == Admit.Queued
+    assert f.offer("http://site.example/1", 1) == Admit.Seen
+    assert f.offer("http://site.example/2", 1) == Admit.Queued
+    assert f.offer("http://site.example/3", 1) == Admit.Full
+    assert f.admitted == 3 && f.skips.over_budget == 1
+}
+
+test "one site gets only so many fetches at once, and the crawl ends when all are reported" {
+    let f = Frontier.new(limits(), [])
+    let _ = f.add_seed("http://site.example/1")
+    let _ = f.offer("http://site.example/2", 1)
+    let _ = f.offer("http://site.example/3", 1)
+    assert take_urls(mut f, 0, 10) == "http://site.example/1 http://site.example/2"
+    assert next_of(mut f, 0) == Next.Idle
+    f.finish("http://site.example/1")
+    assert take_urls(mut f, 0, 10) == "http://site.example/3"
+    f.finish("http://site.example/2")
+    assert next_of(mut f, 0) == Next.Idle && f.in_flight == 1
+    f.finish("http://site.example/3")
+    assert next_of(mut f, 0) == Next.Done
+}
+
+test "take hands out no more than it is asked for, and shares between sites" {
+    let f = Frontier.new(Limits { per_host: 8, ..limits() }, ["b.example"])
+    let _ = f.add_seed("http://a.example/1")
+    let _ = f.offer("http://a.example/2", 1)
+    let _ = f.offer("http://b.example/1", 1)
+    let _ = f.offer("http://b.example/2", 1)
+    assert take_urls(mut f, 0, 3) == "http://a.example/1 http://a.example/2 http://b.example/1"
+    assert take_urls(mut f, 0, 3) == "http://b.example/2"
+}
+
+test "a delay spaces the fetches of one site and makes them one at a time" {
+    let f = Frontier.new(Limits { delay_ms: 1000, per_host: 4, ..limits() }, ["b.example"])
+    let _ = f.add_seed("http://a.example/1")
+    let _ = f.offer("http://a.example/2", 1)
+    let _ = f.offer("http://b.example/1", 1)
+    assert take_urls(mut f, 5000, 10) == "http://a.example/1 http://b.example/1"
+    // The next page of a.example may start a second after the first did.
+    assert next_of(mut f, 5200) == Next.Wait(6000)
+    f.finish("http://a.example/1")
+    assert next_of(mut f, 5999) == Next.Wait(6000)
+    assert take_urls(mut f, 6000, 10) == "http://a.example/2"
+    // A fetch that takes longer than the delay still holds up the next one.
+    let _ = f.offer("http://a.example/3", 1)
+    assert next_of(mut f, 9000) == Next.Idle
+    f.finish("http://a.example/2")
+    assert take_urls(mut f, 9000, 10) == "http://a.example/3"
+}
+
+test "robots.txt is fetched first and alone, then decides what may be fetched" {
+    let f = Frontier.new(Limits { obey_robots: true, max_pages: 3, ..limits() }, [])
+    let _ = f.add_seed("https://site.example/")
+    let _ = f.offer("https://site.example/private/x", 1)
+    let _ = f.offer("https://site.example/open", 1)
+    assert f.offer("https://site.example/late", 1) == Admit.Full
+    assert take_urls(mut f, 0, 10) == "https://site.example/robots.txt"
+    // Until the rules are in, nothing else is asked of the site.
+    assert next_of(mut f, 0) == Next.Idle
+    f.robots_ready("https://site.example", Robots.parse("User-agent: *\nDisallow: /private/\n", "blood-vn-crawl"))
+    assert take_urls(mut f, 0, 10) == "https://site.example/ https://site.example/open !https://site.example/private/x"
+    // The forbidden page gave its place in the budget back.
+    assert f.skips.robots == 1 && f.admitted == 2
+    assert f.offer("https://site.example/late", 1) == Admit.Queued
+}
+
+test "a crawl delay in robots.txt slows the crawl for that site only" {
+    let f = Frontier.new(Limits { obey_robots: true, ..limits() }, ["fast.example"])
+    let _ = f.add_seed("http://slow.example/1")
+    let _ = f.offer("http://slow.example/2", 1)
+    let _ = f.offer("http://fast.example/1", 1)
+    let _ = f.offer("http://fast.example/2", 1)
+    assert take_urls(mut f, 100, 10) == "http://slow.example/robots.txt http://fast.example/robots.txt"
+    f.robots_ready("http://slow.example", Robots.parse("User-agent: *\nCrawl-delay: 2\n", "blood-vn-crawl"))
+    f.robots_ready("http://fast.example", Robots.allow_all())
+    // Sites take turns going first, so it is fast.example's turn now.
+    assert take_urls(mut f, 150, 10) == "http://fast.example/1 http://fast.example/2 http://slow.example/1"
+    f.finish("http://slow.example/1")
+    assert next_of(mut f, 200) == Next.Wait(2150)
+    assert take_urls(mut f, 2150, 10) == "http://slow.example/2"
+}
+
+test "a site whose robots.txt forbids everything gives up all its pages" {
+    let f = Frontier.new(Limits { obey_robots: true, ..limits() }, [])
+    let _ = f.add_seed("http://closed.example/")
+    let _ = f.offer("http://closed.example/a", 1)
+    assert take_urls(mut f, 0, 10) == "http://closed.example/robots.txt"
+    f.robots_ready("http://closed.example", Robots.deny_all())
+    assert take_urls(mut f, 0, 10) == "!http://closed.example/ !http://closed.example/a"
+    assert next_of(mut f, 0) == Next.Done
+}
+
+test "a redirect is followed next, keeps the address that was asked for, and is not followed forever" {
+    let f = Frontier.new(limits(), [])
+    let _ = f.add_seed("http://site.example/old")
+    let _ = f.offer("http://site.example/other", 1)
+    let jobs: Vec<Job> = []
+    let blocked: Vec<Job> = []
+    let _ = f.take(0, 1, mut jobs, mut blocked)
+    assert f.redirect(jobs[0], "http://site.example/new") == Admit.Queued
+    f.finish("http://site.example/old")
+    jobs.clear()
+    let _ = f.take(0, 1, mut jobs, mut blocked)
+    assert jobs[0].url == "http://site.example/new" && jobs[0].asked == "http://site.example/old" && jobs[0].hops == 1 && jobs[0].asked_url() == "http://site.example/old"
+    assert f.redirect(jobs[0], "http://site.example/other") == Admit.Seen
+    assert f.redirect(Job { url: "http://site.example/x", hops: 3 }, "http://site.example/y") == Admit.TooManyRedirects
+    // Following a redirect does not use up another page of the budget.
+    assert f.admitted == 2
+}
+
+test "a redirected seed takes its new host into scope, a redirected link does not" {
+    let f = Frontier.new(limits(), [])
+    let _ = f.add_seed("http://site.example/")
+    assert f.redirect(Job { url: "http://site.example/", depth: 0 }, "https://www.site.example/") == Admit.Queued
+    assert f.in_scope("www.site.example")
+    assert f.offer("https://www.site.example/page", 1) == Admit.Queued
+    assert f.redirect(Job { url: "https://www.site.example/page", depth: 1 }, "https://elsewhere.example/") == Admit.OutOfScope
+    assert !f.in_scope("elsewhere.example")
+}
+
+test "an empty frontier is done at once" {
+    let f = Frontier.new(limits(), [])
+    assert next_of(mut f, 0) == Next.Done
+}
+
+test "http and https on one host share its pace" {
+    let f = Frontier.new(Limits { delay_ms: 1000, ..limits() }, [])
+    let _ = f.add_seed("http://site.example/1")
+    let _ = f.add_seed("https://site.example/2")
+    let _ = f.add_seed("http://site.example:8080/3")
+    assert take_urls(mut f, 0, 10) == "http://site.example/1"
+    f.finish("http://site.example/1")
+    assert next_of(mut f, 500) == Next.Wait(1000)
+    // One a second, whichever of the host's three sites it is from.
+    let second = take_urls(mut f, 1000, 10)
+    assert second == "https://site.example/2" || second == "http://site.example:8080/3"
+    f.finish(second)
+    assert next_of(mut f, 1999) == Next.Wait(2000)
+    let third = take_urls(mut f, 2000, 10)
+    assert third != second && (third == "https://site.example/2" || third == "http://site.example:8080/3")
+}
+
+test "a robots.txt that redirects is asked for again where it went, in the host's turn" {
+    let f = Frontier.new(Limits { obey_robots: true, delay_ms: 1000, ..limits() }, [])
+    let _ = f.add_seed("http://site.example/page")
+    let jobs: Vec<Job> = []
+    let blocked: Vec<Job> = []
+    let _ = f.take(0, 10, mut jobs, mut blocked)
+    assert jobs.len() == 1 && jobs[0].robots && jobs[0].url == "http://site.example/robots.txt" && jobs[0].hops == 0
+    f.robots_moved("http://site.example", "https://site.example/robots.txt")
+    // The second request waits its turn like any other to this host.
+    assert next_of(mut f, 10) == Next.Wait(1000)
+    jobs.clear()
+    let _ = f.take(1000, 10, mut jobs, mut blocked)
+    assert jobs.len() == 1 && jobs[0].robots && jobs[0].url == "https://site.example/robots.txt"
+    assert jobs[0].asked_url() == "http://site.example/robots.txt" && jobs[0].hops == 1
+    // What was read there is the https site's own robots.txt too.
+    let rules = Robots.parse("User-agent: *\nDisallow: /private/\n", "blood-vn-crawl")
+    f.robots_learned("https://site.example/robots.txt", rules)
+    f.robots_ready("http://site.example", move rules)
+    assert take_urls(mut f, 2000, 10) == "http://site.example/page"
+    assert f.redirect(Job { url: "http://site.example/page" }, "https://site.example/private/x") == Admit.Queued
+    f.finish("http://site.example/page")
+    // No second robots.txt request: the https site's rules are known, and they forbid this.
+    assert take_urls(mut f, 3000, 10) == "!https://site.example/private/x"
+    assert next_of(mut f, 3000) == Next.Done
+}
+
+test "rules are learned only from a site's own robots.txt, and never replace rules already had" {
+    let f = Frontier.new(Limits { obey_robots: true, ..limits() }, [])
+    let _ = f.add_seed("https://site.example/a")
+    let deny = Robots.deny_all()
+    f.robots_learned("https://site.example/elsewhere/robots.txt", deny)
+    assert take_urls(mut f, 0, 10) == "https://site.example/robots.txt"
+    f.robots_learned("https://site.example/robots.txt", deny)
+    f.robots_ready("https://site.example", Robots.allow_all())
+    assert take_urls(mut f, 0, 10) == "https://site.example/a"
+}

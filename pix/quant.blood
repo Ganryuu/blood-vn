@@ -1,0 +1,518 @@
+/// Reducing a picture to a palette of at most 256 colours.
+///
+/// `exact_palette` loses nothing: it only succeeds when the picture already has few enough
+/// colours. `quantize` does lose: it gathers the picture's premultiplied colours into cells,
+/// splits the cells into boxes where the squared error is largest, then moves the box centres
+/// with a few rounds of k-means. `quantize_dithered` spreads what each pixel loses over its
+/// neighbours. Working in premultiplied colour means a
+/// nearly transparent pixel's colour counts for little and a fully transparent one's for
+/// nothing, which is how the quality measures in `metric.blood` count them too.
+namespace pix
+
+/// The palette and indexes of a picture with at most `max_colors` distinct RGBA values, or
+/// `.None` when it has more. Nothing is changed, not even colour hidden under transparency.
+pub fn exact_palette(source: view image.Image, max_colors: u32) -> Option<Indexed> {
+    let px = source.pixels.view_of()
+    let count = px.len() / 4
+    let limit = std.num.min(max_colors.to_u64(), 256)
+    if count == 0 || limit == 0 || count != source.w.to_u64() * source.h.to_u64() { return .None }
+    // Open addressing over 1024 slots; a slot holds the palette index plus one, 0 when empty.
+    let slots = [0u16; 1024]
+    let colors = [0u32; 256]
+    let used: u64 = 0
+    let indexes: Vec<u8> = Vec.filled(count, 0)
+    let dst = indexes.view_of_mut()
+    let last: u32 = 0
+    let last_index: u8 = 0
+    let have_last = false
+    for i in 0..count {
+        let c = std.bytes.load_u32_le(px, i * 4)
+        if have_last && c == last {
+            dst[i] = last_index
+            continue
+        }
+        let at = (c.wrapping_mul(0x9e37_79b1) >> 22).to_u64()
+        let found: u8 = loop (slot: u64 = at) {
+            let held = slots[slot]
+            if held == 0 {
+                if used == limit { return .None }
+                colors[used] = c
+                slots[slot] = (used + 1).to_u16()
+                used += 1
+                break (used - 1).to_u8()
+            }
+            if colors[(held - 1).to_u64()] == c { break (held - 1).to_u8() }
+            continue((slot + 1) % 1024)
+        }
+        dst[i] = found
+        last = c
+        last_index = found
+        have_last = true
+    }
+    let palette: Vec<u8> = Vec.with_capacity_u8(used * 4)
+    for k in 0..used { palette.push_u32_le(colors[k]) }
+    .Some(Indexed { w: source.w, h: source.h, palette, indexes })
+}
+
+/// One occupied histogram cell: its mean premultiplied colour in sixteenths of a channel
+/// step, and how many pixels fell in it.
+@derive(Copy)
+priv struct Cell {
+    r: i32
+    g: i32
+    b: i32
+    a: i32
+    n: u32
+}
+
+@inline
+priv fn Cell.channel(c: Cell, axis: u8) -> i32 {
+    match axis {
+        0 => c.r,
+        1 => c.g,
+        2 => c.b,
+        _ => c.a,
+    }
+}
+
+/// A run of cells, `order[lo..hi]`, that will share one palette colour.
+@derive(Copy)
+priv struct Span {
+    lo: u64
+    hi: u64
+    /// Weighted squared distance of its cells from their mean: what splitting it could save.
+    spread: f64
+    /// The channel it varies most along; it is cut at its mean there.
+    axis: u8
+    mean: [f64; 4]
+}
+
+priv fn span_of(cells: [Cell], order: [u32], lo: u64, hi: u64) -> Span {
+    let weight: f64 = 0.0
+    let sum = [0.0f64; 4]
+    let squares = [0.0f64; 4]
+    for k in lo..hi {
+        let c = cells[order[k].to_u64()]
+        let n = c.n.to_f64()
+        weight += n
+        for axis in 0..4u8 {
+            let v = c.channel(axis).to_f64()
+            sum[axis.to_u64()] = sum[axis.to_u64()] + n * v
+            squares[axis.to_u64()] = squares[axis.to_u64()] + n * v * v
+        }
+    }
+    let mean = [0.0f64; 4]
+    let spread: f64 = 0.0
+    let axis: u8 = 0
+    let widest: f64 = -1.0
+    for k in 0..4u8 {
+        let i = k.to_u64()
+        mean[i] = if weight > 0.0 { sum[i] / weight } else { 0.0 }
+        let variance = std.num.max(0.0, squares[i] - sum[i] * mean[i])
+        spread += variance
+        if variance > widest {
+            widest = variance
+            axis = k
+        }
+    }
+    Span { lo, hi, spread, axis, mean }
+}
+
+/// Moves the cells below the span's mean to its front and returns where the rest begin.
+priv fn partition(cells: [Cell], mut order: [u32], s: Span) -> u64 {
+    let cut = s.mean[s.axis.to_u64()]
+    let i = s.lo
+    let j = s.hi
+    while i < j {
+        if cells[order[i].to_u64()].channel(s.axis).to_f64() < cut {
+            i += 1
+        } else {
+            j -= 1
+            let held = order[i]
+            order[i] = order[j]
+            order[j] = held
+        }
+    }
+    i
+}
+
+/// Index of the centre nearest to `c`. Centres are four `i32` each, in sixteenths.
+@inline
+priv fn nearest(centres: [i32], count: u64, r: i32, g: i32, b: i32, a: i32) -> u64 {
+    let best: u64 = 0
+    let best_distance: i64 = std.i64.MAX
+    for k in 0..count {
+        let at = k * 4
+        let dr = (r - centres[at]).to_i64()
+        let dg = (g - centres[at + 1]).to_i64()
+        let db = (b - centres[at + 2]).to_i64()
+        let da = (a - centres[at + 3]).to_i64()
+        let d = dr * dr + dg * dg + db * db + da * da
+        if d < best_distance {
+            best_distance = d
+            best = k
+        }
+    }
+    best
+}
+
+/// Centres laid out a channel at a time for `nearest_wide`, padded to a multiple of eight
+/// with a centre nothing is ever nearest to.
+priv struct Planes {
+    r: Vec<i32>
+    g: Vec<i32>
+    b: Vec<i32>
+    a: Vec<i32>
+}
+
+/// Far enough from every colour (0 to 4080 a channel) to lose every comparison, near enough
+/// that its squared distance still fits 31 bits.
+priv const NOWHERE: i32 = 40000
+
+priv fn planes_of(centres: [i32], count: u64) -> Planes {
+    let padded = (count + 7) / 8 * 8
+    let p = Planes { r: Vec.filled(padded, NOWHERE), g: Vec.filled(padded, 0), b: Vec.filled(padded, 0), a: Vec.filled(padded, 0) }
+    for k in 0..count {
+        p.r[k] = centres[k * 4]
+        p.g[k] = centres[k * 4 + 1]
+        p.b[k] = centres[k * 4 + 2]
+        p.a[k] = centres[k * 4 + 3]
+    }
+    p
+}
+
+/// What `nearest` finds, eight centres a step: the hot loop of k-means. Each lane keeps the
+/// first closest centre it meets; the lanes are then settled by distance, and by index when
+/// distances tie, which is the order `nearest` breaks ties in.
+@overflow(wrap)
+priv fn nearest_wide(p: view Planes, r: i32, g: i32, b: i32, a: i32) -> u64 {
+    let vr = std.simd.i32x8.splat(r)
+    let vg = std.simd.i32x8.splat(g)
+    let vb = std.simd.i32x8.splat(b)
+    let va = std.simd.i32x8.splat(a)
+    let best_distance = std.simd.i32x8.splat(std.i32.MAX)
+    let best_index = std.simd.i32x8.splat(0)
+    let index = std.simd.i32x8.from_array([0, 1, 2, 3, 4, 5, 6, 7])
+    let eight = std.simd.i32x8.splat(8)
+    let at: u64 = 0
+    while at + 8 <= p.r.len() {
+        let dr = vr - std.simd.i32x8.load_slice(p.r, at)
+        let dg = vg - std.simd.i32x8.load_slice(p.g, at)
+        let db = vb - std.simd.i32x8.load_slice(p.b, at)
+        let da = va - std.simd.i32x8.load_slice(p.a, at)
+        let distance = dr * dr + dg * dg + db * db + da * da
+        let closer = distance < best_distance
+        best_distance = std.simd.i32x8.select(closer, distance, best_distance)
+        best_index = std.simd.i32x8.select(closer, index, best_index)
+        index = index + eight
+        at += 8
+    }
+    let distances = best_distance.to_array()
+    let indexes = best_index.to_array()
+    let lane: u64 = 0
+    for k in 1..8u64 {
+        if distances[k] < distances[lane] || (distances[k] == distances[lane] && indexes[k] < indexes[lane]) { lane = k }
+    }
+    indexes[lane].to_u64()
+}
+
+/// The colours of a picture gathered into cells, and the way back from a pixel to its cell.
+///
+/// Exact: a picture with at most `EXACT_LIMIT` distinct colours gets a cell for each, found
+/// through an open-addressed table, so soft gradients and flat art keep every shade they have.
+///
+/// Coarse: a busier picture is sorted into bins of five bits of each premultiplied colour
+/// channel and, when it has transparency, four of alpha. A bin keeps the sums of the bits its
+/// key drops, so its cell is the true mean of its pixels however coarse the key.
+priv struct Histogram {
+    cells: Vec<Cell>
+    exact: bool
+    opaque: bool
+    /// Exact: the colour in each table slot. Coarse: unused.
+    keys: Vec<u32>
+    /// Exact: a slot's cell plus one, 0 when empty. Coarse: a bin's cell.
+    slots: Vec<u32>
+}
+
+/// The most distinct colours that get a cell each, and the table that finds them.
+priv const EXACT_LIMIT: u64 = 16384
+priv const EXACT_SLOTS: u64 = 65536
+
+/// A pixel's premultiplied colour packed as R, G, B, A from the low byte up.
+@inline
+priv fn premultiplied(px: [u8], at: u64, opaque: bool) -> u32 {
+    if opaque { return std.bytes.load_u32_le(px, at) | 0xff00_0000 }
+    let a = px[at + 3].to_u32()
+    let r = (px[at].to_u32() * a + 127) / 255
+    let g = (px[at + 1].to_u32() * a + 127) / 255
+    let b = (px[at + 2].to_u32() * a + 127) / 255
+    r | (g << 8) | (b << 16) | (a << 24)
+}
+
+@inline
+priv fn bin_of(c: u32, opaque: bool) -> u64 {
+    let rgb = (((c & 255) >> 3).to_u64() << 10) | ((((c >> 8) & 255) >> 3).to_u64() << 5) | (((c >> 16) & 255) >> 3).to_u64()
+    if opaque { rgb } else { ((c >> 28).to_u64() << 15) | rgb }
+}
+
+@inline
+priv fn slot_of(c: u32) -> u64 {
+    (c.wrapping_mul(0x9e37_79b1) >> 16).to_u64()
+}
+
+/// A cell for every distinct colour, or `.None` when there are more than `EXACT_LIMIT`.
+priv fn exact_histogram(px: [u8], opaque: bool) -> Option<Histogram> {
+    let count = px.len() / 4
+    let keys: Vec<u32> = Vec.filled(EXACT_SLOTS, 0)
+    let slots: Vec<u32> = Vec.filled(EXACT_SLOTS, 0)
+    let cells: Vec<Cell> = []
+    let last: u32 = 0
+    let last_cell: u64 = 0
+    for i in 0..count {
+        let c = premultiplied(px, i * 4, opaque)
+        if i > 0 && c == last {
+            cells[last_cell].n = cells[last_cell].n + 1
+            continue
+        }
+        let cell: u64 = loop (slot: u64 = slot_of(c)) {
+            let held = slots[slot]
+            if held == 0 {
+                if cells.len() == EXACT_LIMIT { return .None }
+                keys[slot] = c
+                slots[slot] = (cells.len() + 1).to_u32()
+                cells.push(Cell {
+                    r: (c & 255).to_i32() * 16
+                    g: ((c >> 8) & 255).to_i32() * 16
+                    b: ((c >> 16) & 255).to_i32() * 16
+                    a: (c >> 24).to_i32() * 16
+                    n: 0
+                })
+                break cells.len() - 1
+            }
+            if keys[slot] == c { break (held - 1).to_u64() }
+            continue((slot + 1) % EXACT_SLOTS)
+        }
+        cells[cell].n = cells[cell].n + 1
+        last = c
+        last_cell = cell
+    }
+    .Some(Histogram { cells, exact: true, opaque, keys, slots })
+}
+
+priv fn coarse_histogram(px: [u8], opaque: bool) -> Histogram {
+    let count = px.len() / 4
+    let bins: u64 = if opaque { 32768 } else { 524288 }
+    let slots: Vec<u32> = Vec.filled(bins, 0)
+    let low: Vec<u32> = Vec.filled(bins * 4, 0)
+    {
+        let t = slots.view_of_mut()
+        let l = low.view_of_mut()
+        for i in 0..count {
+            let c = premultiplied(px, i * 4, opaque)
+            let key = bin_of(c, opaque)
+            t[key] = t[key] + 1
+            l[key * 4] = l[key * 4] + (c & 7)
+            l[key * 4 + 1] = l[key * 4 + 1] + ((c >> 8) & 7)
+            l[key * 4 + 2] = l[key * 4 + 2] + ((c >> 16) & 7)
+            l[key * 4 + 3] = l[key * 4 + 3] + ((c >> 24) & 15)
+        }
+    }
+    let cells: Vec<Cell> = []
+    for key in 0..bins {
+        let n = slots[key].to_u64()
+        if n == 0 { continue }
+        let half = n / 2
+        let r = ((((key >> 10) & 31) << 3) * n + low[key * 4].to_u64()) * 16
+        let g = ((((key >> 5) & 31) << 3) * n + low[key * 4 + 1].to_u64()) * 16
+        let b = (((key & 31) << 3) * n + low[key * 4 + 2].to_u64()) * 16
+        let a = if opaque { 255 * 16 * n } else { ((((key >> 15) & 15) << 4) * n + low[key * 4 + 3].to_u64()) * 16 }
+        slots[key] = cells.len().to_u32()
+        cells.push(Cell {
+            r: ((r + half) / n).to_i32()
+            g: ((g + half) / n).to_i32()
+            b: ((b + half) / n).to_i32()
+            a: ((a + half) / n).to_i32()
+            n: n.to_u32()
+        })
+    }
+    Histogram { cells, exact: false, opaque, keys: [], slots }
+}
+
+/// The cell a colour that was counted belongs to.
+@inline
+priv fn Histogram.cell_of(h: Histogram, c: u32) -> u64 {
+    if !h.exact { return h.slots[bin_of(c, h.opaque)].to_u64() }
+    loop (slot: u64 = slot_of(c)) {
+        if h.keys[slot] == c && h.slots[slot] != 0 { break (h.slots[slot] - 1).to_u64() }
+        continue((slot + 1) % EXACT_SLOTS)
+    }
+}
+
+/// How much nearest-centre work one k-means round may cost before rounds are dropped.
+priv const REFINE_BUDGET: u64 = 12_000_000
+priv const REFINE_ROUNDS: u64 = 3
+
+/// Palette indexes for every pixel by Floyd-Steinberg error diffusion: what a pixel loses to
+/// its palette entry is handed on to the neighbours not yet visited, so an area keeps its
+/// average colour and a soft gradient becomes fine grain instead of bands.
+///
+/// The nearest entry is looked up once for each coarse bin of colour and remembered. Fully
+/// transparent pixels take the entry nearest transparent black and hand nothing on, so no
+/// colour leaks into the empty part of a sprite.
+priv fn diffused(px: [u8], w: u64, h: u64, opaque: bool, centres: [i32], k_count: u64) -> Vec<u8> {
+    let indexes: Vec<u8> = Vec.filled(w * h, 0)
+    let dst = indexes.view_of_mut()
+    let bins: u64 = if opaque { 32768 } else { 524288 }
+    // A bin's nearest entry plus one; 0 until it has been looked up.
+    let known: Vec<u16> = Vec.filled(bins, 0)
+    let clear = nearest(centres, k_count, 0, 0, 0, 0).to_u8()
+    // What is owed to each pixel of this row and the next, four channels each, in
+    // sixteenths, with a pixel of margin either side.
+    let here: Vec<i32> = Vec.filled((w + 2) * 4, 0)
+    let below: Vec<i32> = Vec.filled((w + 2) * 4, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            let c = premultiplied(px, i * 4, opaque)
+            if c >> 24 == 0 {
+                dst[i] = clear
+                continue
+            }
+            let at = (x + 1) * 4
+            let r = std.num.clamp((c & 255).to_i32() * 16 + here[at], 0, 4080)
+            let g = std.num.clamp(((c >> 8) & 255).to_i32() * 16 + here[at + 1], 0, 4080)
+            let b = std.num.clamp(((c >> 16) & 255).to_i32() * 16 + here[at + 2], 0, 4080)
+            let a = std.num.clamp((c >> 24).to_i32() * 16 + here[at + 3], 0, 4080)
+            let packed = (r >> 4).to_u32() | ((g >> 4).to_u32() << 8) | ((b >> 4).to_u32() << 16) | ((a >> 4).to_u32() << 24)
+            let bin = bin_of(packed, opaque)
+            if known[bin] == 0 { known[bin] = (nearest(centres, k_count, r, g, b, a) + 1).to_u16() }
+            let k = (known[bin] - 1).to_u64()
+            dst[i] = k.to_u8()
+            let lost: [i32; 4] = [r - centres[k * 4], g - centres[k * 4 + 1], b - centres[k * 4 + 2], a - centres[k * 4 + 3]]
+            for ch in 0..4u64 {
+                let e = lost[ch]
+                here[at + 4 + ch] = here[at + 4 + ch] + e * 7 / 16
+                below[at - 4 + ch] = below[at - 4 + ch] + e * 3 / 16
+                below[at + ch] = below[at + ch] + e * 5 / 16
+                below[at + 4 + ch] = below[at + 4 + ch] + e / 16
+            }
+        }
+        let done = here
+        here = below
+        below = done
+        std.slice.fill(mut below.view_of_mut(), 0)
+    }
+    indexes
+}
+
+/// Reduces `source` to at most `colors` colours (clamped to 2..=256), each pixel taking the
+/// palette entry nearest the histogram cell it falls in. No dithering: flat areas stay flat
+/// and compress well, soft gradients may show bands. Fully transparent pixels all become
+/// transparent black. A picture that already has few enough colours comes back unchanged, as
+/// `exact_palette` gives it.
+pub fn quantize(source: view image.Image, colors: u32) -> Indexed fails { image.Error } {
+    reduce(source, colors, false)?
+}
+
+/// Like `quantize`, with the same palette, but pixels are assigned by Floyd-Steinberg error
+/// diffusion: gradients come out as fine grain instead of bands. Closer to the eye on
+/// painted pictures, and a larger file, since grain compresses worse than flat colour.
+pub fn quantize_dithered(source: view image.Image, colors: u32) -> Indexed fails { image.Error } {
+    reduce(source, colors, true)?
+}
+
+priv fn reduce(source: view image.Image, colors: u32, dither: bool) -> Indexed fails { image.Error } {
+    let _ = image.source_bytes(source, image.MAX_RASTER_PIXELS)?
+    let want = std.num.clamp(colors, 2, 256)
+    if exact_palette(source, want) is .Some(exact) { return exact }
+    let px = source.pixels.view_of()
+    let count = px.len() / 4
+    let opaque = image.opaque_fast(px)
+    let histogram = match exact_histogram(px, opaque) {
+        .Some(exact) => exact,
+        .None => coarse_histogram(px, opaque),
+    }
+    let cells = histogram.cells.view_of()
+    let total = cells.len()
+    let order: Vec<u32> = Vec.filled(total, 0)
+    for k in 0..total { order[k] = k.to_u32() }
+    // Split the span with the most to gain until there are enough, or none can be split.
+    let spans: Vec<Span> = [span_of(cells, order, 0, total)]
+    while spans.len() < want.to_u64() {
+        let pick: u64 = 0
+        for k in 1..spans.len() {
+            if spans[k].spread > spans[pick].spread { pick = k }
+        }
+        let s = spans[pick]
+        if s.spread <= 0.0 || s.hi - s.lo < 2 { break }
+        let mid = partition(cells, mut order.view_of_mut(), s)
+        if mid == s.lo || mid == s.hi {
+            spans[pick] = Span { spread: 0.0, ..s }
+            continue
+        }
+        spans[pick] = span_of(cells, order, s.lo, mid)
+        spans.push(span_of(cells, order, mid, s.hi))
+    }
+    let k_count = spans.len()
+    let centres: Vec<i32> = Vec.filled(k_count * 4, 0)
+    let owner: Vec<u8> = Vec.filled(total, 0)
+    for k in 0..k_count {
+        for axis in 0..4u64 { centres[k * 4 + axis] = std.f64.round(spans[k].mean[axis]).to_i32() }
+        for at in spans[k].lo..spans[k].hi { owner[order[at].to_u64()] = k.to_u8() }
+    }
+    // k-means: give each cell to its nearest centre, move each centre to the mean of its cells.
+    let rounds = std.num.min(REFINE_ROUNDS, REFINE_BUDGET / std.num.max(1, total * k_count))
+    for round in 0..rounds + 1 {
+        if total * k_count > REFINE_BUDGET * 4 { break }
+        let planes = planes_of(centres, k_count)
+        for i in 0..total {
+            let cell = cells[i]
+            owner[i] = nearest_wide(planes, cell.r, cell.g, cell.b, cell.a).to_u8()
+        }
+        if round == rounds { break }
+        let sums: Vec<f64> = Vec.filled(k_count * 5, 0.0)
+        for i in 0..total {
+            let cell = cells[i]
+            let at = owner[i].to_u64() * 5
+            let n = cell.n.to_f64()
+            sums[at] = sums[at] + n * cell.r.to_f64()
+            sums[at + 1] = sums[at + 1] + n * cell.g.to_f64()
+            sums[at + 2] = sums[at + 2] + n * cell.b.to_f64()
+            sums[at + 3] = sums[at + 3] + n * cell.a.to_f64()
+            sums[at + 4] = sums[at + 4] + n
+        }
+        for k in 0..k_count {
+            let n = sums[k * 5 + 4]
+            if n <= 0.0 { continue }
+            for axis in 0..4u64 { centres[k * 4 + axis] = std.f64.round(sums[k * 5 + axis] / n).to_i32() }
+        }
+    }
+    // Back to straight RGBA8.
+    let palette: Vec<u8> = Vec.with_capacity_u8(k_count * 4)
+    for k in 0..k_count {
+        let a = std.num.clamp((centres[k * 4 + 3] + 8) / 16, 0, 255)
+        for axis in 0..3u64 {
+            let p = centres[k * 4 + axis]
+            let straight = if a == 0 { 0 } else { (p * 255 + a * 8) / (a * 16) }
+            palette.push(std.num.clamp(straight, 0, 255).to_u8())
+        }
+        palette.push(a.to_u8())
+    }
+    if dither {
+        let indexes = diffused(px, source.w.to_u64(), source.h.to_u64(), opaque, centres, k_count)
+        return Indexed { w: source.w, h: source.h, palette, indexes }
+    }
+    let indexes: Vec<u8> = Vec.filled(count, 0)
+    let dst = indexes.view_of_mut()
+    let last: u32 = 0
+    let last_index: u8 = 0
+    for i in 0..count {
+        let c = premultiplied(px, i * 4, opaque)
+        if i == 0 || c != last {
+            last = c
+            last_index = owner[histogram.cell_of(c)]
+        }
+        dst[i] = last_index
+    }
+    Indexed { w: source.w, h: source.h, palette, indexes }
+}

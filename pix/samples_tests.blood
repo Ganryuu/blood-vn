@@ -1,0 +1,110 @@
+/// Pictures built in code for the tests of this package: the same on every run, no files.
+namespace pix
+
+/// A small generator of the same numbers every time.
+priv fn next_random(mut state: u64) -> i32 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    ((state >> 33) % 1000).to_i32()
+}
+
+priv fn channel(v: i32) -> u8 {
+    std.num.clamp(v, 0, 255).to_u8()
+}
+
+/// Smooth ramps of colour under fine texture: stands in for a photograph or a painted
+/// background. Opaque, and far more colours than a palette holds.
+priv fn sample_photo(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+    let seed: u64 = 7
+    for y in 0..h {
+        for x in 0..w {
+            let grain = next_random(mut seed) % 7 - 3
+            let across = (x * 255 / w).to_i32()
+            let down = (y * 255 / h).to_i32()
+            pixels.push(channel(across + grain))
+            pixels.push(channel((across + down) / 2 + grain))
+            pixels.push(channel(255 - down + grain))
+            pixels.push(255)
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+/// Four flat blocks of colour: stands in for a diagram or a flat illustration.
+priv fn sample_flat(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let left = x < w / 2
+            let top = y < h / 2
+            let rgb: [u8; 3] = if left && top { [230, 60, 50] } else if top { [250, 250, 245] } else if left { [40, 90, 200] } else { [20, 20, 24] }
+            pixels.push(rgb[0])
+            pixels.push(rgb[1])
+            pixels.push(rgb[2])
+            pixels.push(255)
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+/// A shaded disc with a soft edge on a transparent ground: stands in for a character sprite.
+priv fn sample_sprite(size: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(size.to_u64() * size.to_u64() * 4)
+    let mid = (size / 2).to_i32()
+    let radius = (size * 2 / 5).to_i32()
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x.to_i32() - mid
+            let dy = y.to_i32() - mid
+            let d2 = dx * dx + dy * dy
+            // Alpha falls from 255 to 0 across a rim four pixels wide.
+            let inner = (radius - 4) * (radius - 4)
+            let outer = radius * radius
+            let alpha = if d2 <= inner { 255 } else if d2 >= outer { 0 } else { 255 * (outer - d2) / (outer - inner) }
+            pixels.push(channel(200 + dx))
+            pixels.push(channel(120 + dy))
+            pixels.push(channel(90 - dx / 2))
+            pixels.push(channel(alpha))
+        }
+    }
+    image.Image { w: size, h: size, pixels }
+}
+
+/// Every pixel the same shade of grey, a different shade on each row.
+priv fn sample_gray(w: u32, h: u32, alpha: u8) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let v = channel(((y * 200 / h) + x % 3).to_i32())
+            pixels.push(v)
+            pixels.push(v)
+            pixels.push(v)
+            pixels.push(alpha)
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+/// `count` colours laid out in vertical bands; every `see_through`-th one is half transparent.
+priv fn sample_bands(w: u32, h: u32, count: u32, see_through: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+    for _ in 0..h {
+        for x in 0..w {
+            let k = x * count / w
+            pixels.push(channel((k * 37 % 256).to_i32()))
+            pixels.push(channel((k * 101 % 256).to_i32()))
+            pixels.push(channel((255 - k).to_i32()))
+            pixels.push(if see_through != 0 && k % see_through == 0 { 128 } else { 255 })
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+/// The picture as PNG bytes, for the calls that start from a file's contents.
+priv fn as_png(picture: image.Image) -> Vec<u8> fails { image.Error } {
+    image.png_encode(picture)?
+}
+
+priv fn close_to(got: f64, want: f64, slack: f64) -> bool {
+    std.f64.abs(got - want) <= slack
+}

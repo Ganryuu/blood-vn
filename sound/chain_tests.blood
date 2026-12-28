@@ -1,0 +1,157 @@
+namespace sound
+
+/// A voice line as it might arrive: quiet, with mains rumble under it, and dead air at both ends.
+priv fn raw_line(rate: u32) -> Vec<f32> {
+    let speech = bursts(rate, 3.0, 14)
+    let hum = tone(rate, 3.0, 30.0, 0.2)
+    let body: Vec<f32> = [speech[i] * 0.08 + hum[i] * 0.08 for i in 0..speech.len()]
+    joined(joined(hush(rate.to_u64() * 2 / 5), body), hush(rate.to_u64() * 3 / 5))
+}
+
+/// The last normalising step of a run, if there was one.
+priv fn Outcome.normalized(o: Outcome) -> Option<Done> {
+    let found: Option<Done> = .None
+    for d in o.done {
+        if d is .Normalize { .. } { found = .Some(d) }
+    }
+    found
+}
+
+priv fn names(o: Outcome) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in o.done {
+        out.push(match d {
+            .Mono => "mono"
+            .Stereo => "stereo"
+            .Highpass { .. } => "highpass"
+            .Trim { .. } => "trim"
+            .Resample { .. } => "resample"
+            .Fade { .. } => "fade"
+            .Loop { .. } => "loop"
+            .Gain { .. } => "gain"
+            .Normalize { .. } => "normalize"
+            .VocalCut => "vocal-cut"
+            .Mix { .. } => "mix"
+        })
+    }
+    out
+}
+
+test "the voice preset cuts the dead air, removes the rumble and lands on -16 LUFS" {
+    let x = raw_line(24000)
+    let c = Clip.from_mono(24000, x)
+    let before = measure(c)
+    assert before.lufs < -30.0
+    let o = run(mut c, Voice {}.steps(), .None)?
+    assert names(o) == ["highpass", "trim", "fade", "normalize"]
+    let after = measure(c)
+    assert close(after.lufs, -16.0, 0.1)
+    assert after.true_peak_db <= -1.0
+    assert c.channels == 1u8 && c.rate() == 24000u32
+    // About a second of silence is gone, less the 20 ms kept at each end.
+    assert c.frames() < x.len() - 20000 && c.frames() > x.len() - 24000 - 2000
+    assert c.audio.samples[0] == 0.0 && c.audio.samples[(c.frames() - 1) * 2] == 0.0
+    // Next to the gain everything got, the 30 Hz hum is 30 dB down.
+    let .Some(Done.Normalize { gain_db, on_target, .. }) = o.normalized() else { fail std.NotFound {} }
+    let hum = tone_amp(left(c), 24000, 30.0, 12000, 60000)
+    assert on_target && 20.0 * std.f64.log10(hum / 0.016) - gain_db < -30.0
+}
+
+test "a stereo voice is made one channel, and resampled when a rate is asked for" {
+    let x = raw_line(24000)
+    let c = stereo(24000, x, x)
+    let o = run(mut c, Voice { rate: 48000 }.steps(), .None)?
+    assert names(o) == ["mono", "highpass", "trim", "resample", "fade", "normalize"]
+    assert c.channels == 1u8 && c.rate() == 48000u32
+    assert close(measure(c).lufs, -16.0, 0.1) && measure(c).true_peak_db <= -1.0
+    // Left as two channels when asked.
+    let d = stereo(24000, x, x)
+    let kept = run(mut d, Voice { mono: false }.steps(), .None)?
+    assert names(kept) == ["highpass", "trim", "fade", "normalize"] && d.channels == 2u8
+    assert close(measure(d).lufs, -16.0, 0.1)
+}
+
+/// Eight seconds of something like music: two detuned chords, a pulse, and hiss.
+priv fn bed(rate: u32) -> Clip {
+    let n = rate.to_u64() * 8
+    let hiss = noise(n, 0.05, 77)
+    let l: Vec<f32> = Vec.with_capacity(n)
+    let r: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f64() / rate.to_f64()
+        let pulse = 0.5 + 0.5 * std.f64.sin(std.f64.TAU * 2.0 * t)
+        l.push((0.3 * pulse * std.f64.sin(std.f64.TAU * 220.0 * t) + 0.2 * std.f64.sin(std.f64.TAU * 330.0 * t)).to_f32() + hiss[i])
+        r.push((0.3 * pulse * std.f64.sin(std.f64.TAU * 221.0 * t) + 0.2 * std.f64.sin(std.f64.TAU * 440.0 * t)).to_f32() - hiss[i])
+    }
+    stereo(rate, l, r)
+}
+
+test "the soundtrack preset fades the ends and lands on -20 LUFS" {
+    let c = bed(16000)
+    let frames = c.frames()
+    let o = run(mut c, Soundtrack {}.steps(), .None)?
+    assert names(o) == ["fade", "normalize"]
+    assert c.frames() == frames && c.channels == 2u8
+    let after = measure(c)
+    assert close(after.lufs, -20.0, 0.01) && after.true_peak_db <= -1.0
+    assert c.audio.samples[0] == 0.0 && c.audio.samples[1] == 0.0 && c.audio.samples[frames * 2 - 1] == 0.0
+}
+
+test "the soundtrack preset can make a loop that joins without a click" {
+    let c = bed(16000)
+    let frames = c.frames()
+    assert c.audio.seam_delta() > 0.05
+    let o = run(mut c, Soundtrack { loop_ms: 500.0 }.steps(), .None)?
+    assert names(o) == ["loop", "normalize"]
+    assert c.frames() == frames - 8000
+    assert close(measure(c).lufs, -20.0, 0.01)
+    assert c.audio.stitched_wrap_clicks() == 0
+    assert o.done[0] is Done.Loop { crossfade_ms, seam } && crossfade_ms == 500.0 && seam < 0.05
+    // Not faded: a loop that dipped to silence each time round would not be one.
+    assert c.audio.samples[0] != 0.0
+}
+
+test "steps with nothing to do are left out, and a measurement handed in is used" {
+    let c = bed(16000)
+    let measured = loudness(c)
+    let steps: Vec<Step> = [.Stereo, .Resample { rate: 16000 }, .Resample { rate: 0 }, .Fade { in_ms: 0.0, out_ms: 0.0 }, .Highpass { hz: 0.0 }, .Normalize(Normalize { target_lufs: -24.0 })]
+    let o = run(mut c, steps, .Some(move measured))?
+    assert names(o) == ["normalize"]
+    assert close(measure(c).lufs, -24.0, 0.01)
+    // A gain is always reported, and so is a trim that found nothing to cut.
+    let more = run(mut c, [.Gain { db: -6.0 }, .Trim(Trim {})], .None)?
+    assert names(more) == ["gain", "trim"]
+    assert close(measure(c).lufs, -30.0, 0.01)
+    assert more.normalized().is_none()
+}
+
+test "steps that cannot be done stop the run and say why" {
+    let c = Clip.from_mono(16000, tone(16000, 0.5, 440.0, 0.3))
+    let why1: str = try { run(mut c, [.VocalCut], .None)?; "" } catch { e => e.message.clone() }
+    assert why1 == "a one-channel sound has no sides to subtract"
+    let why2: str = try { run(mut c, [.Resample { rate: 12 }], .None)?; "" } catch { e => e.message.clone() }
+    assert why2 == "a sample rate of 12 Hz is outside 8000 to 384000"
+    assert c.rate() == 16000u32
+}
+
+test "many threads and one thread run the same steps to the same samples" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let steps: Vec<Step> = [.Mono, .Highpass { hz: 60.0 }, .Resample { rate: 22050 }, .Fade { in_ms: 10.0, out_ms: 200.0 }, .Normalize(Normalize { target_lufs: -23.0 })]
+        let a = bed(16000)
+        let b = bed(16000)
+        let one = run(mut a, steps, .None)?
+        let many = run_par(mut b, steps, .None)?
+        assert names(one) == names(many) && names(many) == ["mono", "highpass", "resample", "fade", "normalize"]
+        assert a.audio.samples == b.audio.samples && a.rate() == 22050u32
+        // Through the limiter too: long enough for several pieces of limiting and of metering.
+        let c = stereo(16000, spiky(16000, 21.0), noise(336000, 0.03, 40))
+        let d = stereo(16000, spiky(16000, 21.0), noise(336000, 0.03, 40))
+        let hot: Vec<Step> = [.Normalize(Normalize { target_lufs: -16.0, ceiling_db: -1.0 })]
+        let serial = run(mut c, hot, .None)?
+        let spread = run_par(mut d, hot, .None)?
+        assert serial.normalized() is .Some(Done.Normalize { limited, on_target, .. }) && limited && on_target
+        assert spread.normalized() is .Some(Done.Normalize { limited, on_target, .. }) && limited && on_target
+        assert c.audio.samples == d.audio.samples
+        assert measure(d).true_peak_db <= -1.0 && close(measure(d).lufs, -16.0, 0.1)
+    }
+}

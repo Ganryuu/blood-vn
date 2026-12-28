@@ -1,0 +1,11 @@
+/// `sound`: the audio processor: prepares soundtracks and voice lines for stories.
+Package {
+    name: "sound"
+    version: "0.1.0"
+    entry: "sound.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "flac", source: .Blood }
+    ]
+}

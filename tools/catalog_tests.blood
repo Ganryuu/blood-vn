@@ -1,0 +1,86 @@
+namespace tools
+
+test "every tool has a name of its own, a summary, a description and a schema that parses" {
+    let seen: Set<str> = Set.new()
+    for s in specs() {
+        assert seen.insert(s.name.clone())
+        assert !s.summary.is_empty() && s.summary.len() <= 110 && !s.summary.contains("\n")
+        assert s.description.len() > 150
+        assert (try mcp.Schema.parse(s.schema)).is_ok()
+        // A tool that only reads does not replace files.
+        assert !(s.read_only && s.overwrites)
+        assert spec(s.name) is .Some(found) && found.family == s.family
+    }
+    assert seen.len() == 13 && spec("delete_everything") is .None
+    assert [s.name.clone() for s in specs() if s.online] == ["crawl_site", "download_file"]
+}
+
+test "no tool offers a switch for robots.txt or private addresses" {
+    for s in specs() {
+        assert !s.schema.contains("robots") && !s.schema.contains("private") && !s.schema.contains("any_host")
+    }
+}
+
+/// Every property the schema of the tool `name` has, with a value of the type it gives.
+priv fn filled(name: str) -> str fails { std.json.Bad } {
+    let schema: str = match spec(name) {
+        .Some(s) => s.schema.clone()
+        .None => "{}"
+    }
+    let v = std.json.Value.parse(schema)?
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if v.get_view("properties") is .Some(properties) {
+        if properties is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let kind: str = match values[i].get_view("type") {
+                    .Some(t) => t.as_str() ?? ""
+                    .None => ""
+                }
+                if kind == "integer" { w.field_u64(keys[i], 1) } else { w.field_str(keys[i], "x") }
+            }
+        }
+    }
+    w.end_object()
+    w.finish()
+}
+
+test "each schema names exactly the arguments its tool reads" {
+    // A value for every property decodes, so the schema names nothing the tool refuses.
+    assert (try std.json.decode<CrawlArgs>(filled("crawl_site")?)).is_ok()
+    assert (try std.json.decode<DownloadArgs>(filled("download_file")?)).is_ok()
+    assert (try std.json.decode<FileArgs>(filled("image_info")?)).is_ok()
+    assert (try std.json.decode<CompressArgs>(filled("compress_image")?)).is_ok()
+    assert (try std.json.decode<FileArgs>(filled("audio_info")?)).is_ok()
+    assert (try std.json.decode<VoiceArgs>(filled("prepare_voice")?)).is_ok()
+    assert (try std.json.decode<SoundtrackArgs>(filled("prepare_soundtrack")?)).is_ok()
+    assert (try std.json.decode<MixArgs>(filled("mix_voice_over_music")?)).is_ok()
+    assert (try std.json.decode<LookupArgs>(filled("lookup_word")?)).is_ok()
+    assert (try std.json.decode<ScanArgs>(filled("scan_text")?)).is_ok()
+    assert (try std.json.decode<SaveArgs>(filled("save_word")?)).is_ok()
+    assert (try std.json.decode<SavedArgs>(filled("saved_words")?)).is_ok()
+    assert (try std.json.decode<HardestArgs>(filled("hardest_words")?)).is_ok()
+    // And the property counts match the fields, so the tool reads nothing the schema hides.
+    assert filled("crawl_site")?.split("\":").len() == 7
+    assert filled("compress_image")?.split("\":").len() == 7
+    assert filled("save_word")?.split("\":").len() == 6
+    assert filled("mix_voice_over_music")?.split("\":").len() == 5
+}
+
+test "the catalogue is what the session lists, with hints about what each tool touches" {
+    let c = catalog()?
+    let tools = c.tools()
+    assert tools.len() == 13 && tools[0].name == "crawl_site" && tools[12].name == "hardest_words"
+    for t in tools {
+        assert t.description.is_some() && t.annotations.is_some()
+    }
+    assert tools[2].annotations is .Some(notes) && notes.read_only_hint == .Some(true) && notes.open_world_hint == .Some(false)
+    assert tools[1].annotations is .Some(notes) && notes.read_only_hint == .Some(false) && notes.destructive_hint == .Some(true) && notes.open_world_hint == .Some(true)
+}
+
+test "the listing has one line a tool, names first" {
+    let lines = listing().trim().lines()
+    assert lines.len() == 13
+    assert lines[0].starts_with("crawl_site            Crawl a website")
+    assert lines[7].starts_with("mix_voice_over_music  Lay a voice line over music")
+}

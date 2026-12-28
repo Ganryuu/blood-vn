@@ -1,0 +1,147 @@
+namespace sound
+
+/// Writes a clip into the test's file system and returns the size of the file.
+priv fn put(path: str, c: Clip, depth: Depth) -> u64 needs { std.sys.Fs } fails { Error } {
+    save(path, c, depth)?.bytes
+}
+
+priv fn failure(r: Result<Report, Error>) -> str {
+    match r {
+        .Ok(_) => ""
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "a voice line goes from file to file, and the report is what the file holds" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let size = put("in/line.wav", Clip.from_mono(24000, raw_line(24000)), .Pcm16)?
+        let r = convert("voice", "in/line.wav", "out/line.flac", Voice {}.steps(), .None)?
+        assert r.job == "voice" && r.input.bytes == size && r.input.container == Container.Wav
+        assert r.input.rate == 24000u32 && r.input.channels == 1u8 && r.input.depth == Depth.Pcm16 && r.input.bits == 16 && close(r.input.seconds, 4.0, 1.0e-9)
+        let .Some(out) = r.output else { fail std.NotFound {} }
+        assert out.container == Container.Flac && out.depth == Depth.Pcm16 && out.channels == 1u8 && out.bytes < size / 2
+        assert close(out.levels.lufs, -16.0, 0.1) && out.levels.true_peak_db <= -1.0
+        // The file on disk measures exactly as reported.
+        let back = load("out/line.flac")?
+        assert back.bytes == out.bytes && back.clip.frames() == out.frames
+        let found = measure(back.clip)
+        assert close(found.lufs, out.levels.lufs, 1.0e-9) && close(found.true_peak_db, out.levels.true_peak_db, 1.0e-9)
+
+        let json = r.to_json(false)
+        assert std.json.format_pretty(json)?.len() > json.len()
+        assert json.starts_with("{\"ok\":true,\"job\":\"voice\",\"input\":{\"path\":\"in/line.wav\",\"format\":\"wav\",\"samples\":\"pcm16\",\"bits\":16,")
+        assert json.contains("\"output\":{\"path\":\"out/line.flac\",\"format\":\"flac\"") && json.contains("{\"step\":\"highpass\",\"hz\":80.0}")
+        assert json.contains("\"limited\":") && json.contains("\"phases_ms\":{\"read\":")
+        assert r.to_json(true).contains("\n  \"steps\": [")
+    }
+}
+
+test "one thread writes the same file as many" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let _ = put("bed.wav", bed(16000), .Pcm24)?
+        let steps = Soundtrack { rate: 22050 }.steps()
+        let many = convert("soundtrack", "bed.wav", "a.wav", steps, .Some(.Pcm16))?
+        let one = convert_alone("soundtrack", "bed.wav", "b.wav", steps, .Some(.Pcm16))?
+        assert std.sys.Fs.read("a.wav")? == std.sys.Fs.read("b.wav")?
+        let .Some(a) = many.output else { fail std.NotFound {} }
+        let .Some(b) = one.output else { fail std.NotFound {} }
+        assert a.depth == Depth.Pcm16 && a.rate == 22050u32 && a.bytes == b.bytes && close(a.levels.lufs, b.levels.lufs, 1.0e-9)
+        assert close(a.levels.lufs, -20.0, 0.01)
+    }
+}
+
+test "a file is inspected without being changed, and a silent one has no loudness" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let x = tone(48000, 2.0, 1000.0, std.f64.pow(10.0, -23.0 / 20.0))
+        let _ = put("tone.flac", stereo(48000, x, x), .Pcm24)?
+        let r = inspect("tone.flac")?
+        assert r.job == "info" && r.output.is_none() && r.done.len() == 0
+        assert r.input.container == Container.Flac && r.input.depth == Depth.Pcm24 && r.input.frames == 96000
+        assert close(r.input.levels.lufs, -23.0, 0.05) && close(r.input.levels.sample_peak_db, -23.0, 0.01)
+        assert r.to_json(false).contains("\"rate\":48000,\"channels\":2,\"seconds\":2.000,\"lufs\":-2")
+
+        let _ = put("hush.wav", Clip.from_mono(8000, hush(8000)), .Pcm16)?
+        let quiet = inspect("hush.wav")?
+        assert quiet.input.levels.is_silent()
+        assert quiet.to_json(false).contains("\"lufs\":null,\"true_peak_db\":null,\"sample_peak_db\":null")
+    }
+}
+
+test "files that cannot be read or written say why" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert failure(try inspect("nowhere.wav")).starts_with("cannot read nowhere.wav: ")
+        std.sys.Fs.write("notes.wav", std.bytes.of_str("these are not samples"))?
+        assert failure(try inspect("notes.wav")) == "notes.wav is not a WAV or FLAC file"
+        let _ = put("ok.wav", Clip.from_mono(8000, tone(8000, 1.0, 440.0, 0.3)), .Pcm16)?
+        assert failure(try convert("trim", "ok.wav", "out.mp3", [.Trim(Trim {})], .None)) == "out.mp3: the name must end in .wav or .flac"
+        assert !std.sys.Fs.exists("out.mp3")?
+        assert failure(try convert("trim", "ok.wav", "./ok.wav", [.Trim(Trim {})], .None)) == "./ok.wav is the file being read; write to another name"
+        assert failure(try convert_alone("trim", "ok.wav", "ok.wav", [.Trim(Trim {})], .None)) == "ok.wav is the file being read; write to another name"
+        assert failure(try mix_files("ok.wav", "ok.wav", "ok.wav", MixJob {})) == "ok.wav is the file being read; write to another name"
+        // Floats cannot go into FLAC: the nearest depth is used and reported.
+        let _ = put("float.wav", Clip.from_mono(8000, tone(8000, 1.0, 440.0, 0.3)), .Float32)?
+        let r = convert("fade", "float.wav", "float.flac", [.Fade { in_ms: 10.0, out_ms: 10.0 }], .None)?
+        assert r.input.depth == Depth.Float32 && r.output is .Some(o) && o.depth == Depth.Pcm24
+        assert Error { message: "it \"broke\"" }.to_json(false) == "{\"ok\":false,\"error\":\"it \\\"broke\\\"\"}"
+    }
+}
+
+test "a voice is mixed over a bed from files at different rates" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let _ = put("bed.flac", bed(16000), .Pcm16)?
+        let line = Clip.from_mono(24000, bursts(24000, 3.0, 14))
+        let _ = put("line.wav", line, .Pcm16)?
+        let job = MixJob { duck: Duck { at_ms: 2000.0, depth_db: -15.0 }, ceiling_db: -3.0 }
+        let r = mix_files("bed.flac", "line.wav", "mix.wav", job)?
+        assert r.job == "mix" && r.voice is .Some(v) && v.rate == 24000u32 && v.channels == 1u8
+        let .Some(out) = r.output else { fail std.NotFound {} }
+        assert out.rate == 16000u32 && out.channels == 2u8 && out.frames == 128000 && out.levels.true_peak_db <= -3.0
+        assert r.done[0] is Done.Resample { from, to } && from == 24000u32 && to == 16000u32
+        // Down for about as long as the voice lasts, with its attack, hold and release.
+        assert r.done[1] is Done.Mix { ducked_ms, .. } && ducked_ms > 2500.0 && ducked_ms < 4500.0
+        assert r.to_json(false).contains("\"voice\":{\"path\":\"line.wav\"")
+
+        let to_level = mix_files("bed.flac", "line.wav", "mix.flac", MixJob { target_lufs: .Some(-18.0) })?
+        assert to_level.output is .Some(o) && close(o.levels.lufs, -18.0, 0.1) && o.levels.true_peak_db <= -1.0
+    }
+}
+
+test "a batch does every sound file in a folder, and one bad file does not stop the rest" {
+    provide { std.sys.MemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let _ = put("lines/b.wav", Clip.from_mono(24000, raw_line(24000)), .Pcm16)?
+        let _ = put("lines/a.flac", Clip.from_mono(16000, raw_line(16000)), .Pcm16)?
+        std.sys.Fs.write("lines/c.wav", std.bytes.of_str("RIFF....WAVEbroken"))?
+        std.sys.Fs.write("lines/readme.txt", std.bytes.of_str("not sound, not touched"))?
+        let done = batch("voice", "lines", "ready", Voice { rate: 24000 }.steps(), .Some(.Flac), .None, 0)?
+        assert done.items.len() == 3 && done.failed() == 1 && done.threads >= 1
+        assert done.items[0].input == "lines/a.flac" && done.items[1].input == "lines/b.wav" && done.items[2].input == "lines/c.wav"
+        assert done.items[2].report.is_none() && done.items[2].error.starts_with("lines/c.wav: ")
+        for i in 0..2 {
+            let .Some(r) = done.items[i].report else { fail std.NotFound {} }
+            assert r.output is .Some(o) && o.rate == 24000u32 && close(o.levels.lufs, -16.0, 0.1) && o.container == Container.Flac
+        }
+        assert std.sys.Fs.exists("ready/a.flac")? && std.sys.Fs.exists("ready/b.flac")? && !std.sys.Fs.exists("ready/c.flac")?
+        assert close(done.seconds(), 8.0, 1.0e-9)
+        let json = done.to_json(false)
+        assert json.starts_with("{\"ok\":false,\"job\":\"batch voice\",\"files\":3,\"failed\":1,")
+        assert json.contains("{\"ok\":false,\"input\":\"lines/c.wav\",\"error\":")
+        assert std.json.format_pretty(json)?.len() > json.len()
+
+        // Without a format each file keeps its own; one at a time gives the same files.
+        let again = batch("voice", "lines", "ready2", Voice { rate: 24000 }.steps(), .None, .None, 1)?
+        assert again.threads == 1 && again.failed() == 1
+        assert std.sys.Fs.exists("ready2/b.wav")?
+        assert std.sys.Fs.read("ready2/a.flac")? == std.sys.Fs.read("ready/a.flac")?
+        let missing: str = try { batch("voice", "nowhere", "x", [], .None, .None, 0)?; "" } catch { e => e.message.clone() }
+        assert missing.starts_with("cannot list nowhere: ")
+        let same: str = try { batch("voice", "lines", "./lines", [], .None, .None, 0)?; "" } catch { e => e.message.clone() }
+        assert same == "the folder to write is the folder being read; choose another"
+
+        // a.wav and a.flac both want to be a.flac: the first has the name, the second says so.
+        let _ = put("twins/a.wav", Clip.from_mono(16000, raw_line(16000)), .Pcm16)?
+        let _ = put("twins/a.flac", Clip.from_mono(16000, raw_line(16000)), .Pcm16)?
+        let twins = batch("trim", "twins", "twins-out", [.Trim(Trim {})], .Some(.Flac), .None, 0)?
+        assert twins.failed() == 1 && twins.items[0].report.is_some()
+        assert twins.items[1].error == "twins/a.wav: another file in the batch is written under the same name"
+    }
+}

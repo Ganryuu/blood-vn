@@ -1,0 +1,72 @@
+/// A window with one timer. `Go` (the button, or the `g` key) arms a 200 ms `Cmds.after`, and
+/// every `Tick` re-arms it, so once started the count should rise about five times a second
+/// with no further input. `q` quits, and the program then prints every message it handled with
+/// the time since start.
+///
+///   REPRO_LOOP=window   ui.Window.run_with (the default)
+///   REPRO_LOOP=app      ui.app.run
+///   REPRO_KICK=later    queue the first Tick before the loop starts, as upstream issue #2727 does
+///   REPRO_KICK=dispatch queue it with ui.dispatch_prepare / Cmds.after / ui.dispatch_commit instead
+///   REPRO_QUIT_AFTER=N  quit by itself after N ticks (for a display where no key can be sent)
+///   REPRO_WAIT=N        the wait_ms given to run_with (default 16)
+///   REPRO_EVERY=N       the timer's period in milliseconds (default 200)
+namespace repro
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Go, Tick, Quit }
+
+pub struct State {
+    pub ticks: u64 = 0
+    pub start_ns: u64 = 0
+    pub log: Vec<str>
+    pub quit_after: u64 = 0
+    pub every_ms: i64 = 200
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, Msg.Go)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods {}, Msg.Quit)
+    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.button("go", "Start timer", Msg.Go)
+        v.text("ticks", "ticks: ${s.ticks}", ui.StyleId.none())
+    }
+}
+
+/// Records `msg`. True when the timer should be armed again.
+fn note(mut s: State, msg: Msg) -> bool {
+    if msg == Msg.Tick { s.ticks += 1 }
+    let ms = (std.perf.now_ns() - s.start_ns) / 1000000
+    s.log.push("$ms ms: $msg")
+    msg != Msg.Quit && (s.quit_after == 0 || s.ticks < s.quit_after)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let kick: str = std.sys.Env.var("REPRO_KICK") ?? ""
+    let quit_after: u64 = (std.sys.Env.var("REPRO_QUIT_AFTER") ?? "0").parse_u64() ?? 0
+    let wait_ms: u64 = (std.sys.Env.var("REPRO_WAIT") ?? "16").parse_u64() ?? 16
+    let every_ms: i64 = (std.sys.Env.var("REPRO_EVERY") ?? "200").parse_i64() ?? 200
+    let s = State { start_ns: std.perf.now_ns(), log: [], quit_after, every_ms }
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(320.0, 140.0, "timer repro", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() {
+            std.sys.Stdio.eprintln("no window")
+            return 2
+        }
+        defer sh.close()
+        let w = ui.Scene.new<Msg>(320.0, 140.0)
+        if kick == "later" { w.later.push(ui.engine.Later<Msg> { due_ns: every_ms.to_u64() * 1000000, msg: Msg.Tick }) }
+        if kick == "dispatch" {
+            let cmds = ui.dispatch_prepare(mut w)
+            cmds.after(std.time.millis(200), Msg.Tick)
+            ui.dispatch_commit(mut w, move cmds)
+        }
+        std.sys.Stdio.eprintln("window open, ${w.later.len()} timer(s) queued")
+        sh.run_with(mut w, mut s, wait_ms, draw, { mut s, move msg, move cmds =>
+            if note(mut s, msg) { cmds.after(std.time.millis(s.every_ms), Msg.Tick) } else { cmds.quit() }
+            cmds
+        })
+    }
+    for line in s.log { std.sys.Stdio.eprintln(line) }
+    std.sys.Stdio.eprintln("ticks: ${s.ticks}")
+    0
+}

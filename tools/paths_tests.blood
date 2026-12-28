@@ -1,0 +1,131 @@
+namespace tools
+
+test "inside is the folder itself and what is under it, by whole names" {
+    assert within("/srv/stories", "/srv/stories")
+    assert within("/srv/stories", "/srv/stories/a.png")
+    assert within("/srv/stories", "/srv/stories/bg/deep/a.png")
+    // A sibling whose name only begins the same way is not inside.
+    assert !within("/srv/stories", "/srv/stories-private/a.png")
+    assert !within("/srv/stories", "/srv/storie")
+    assert !within("/srv/stories", "/srv")
+    assert !within("/srv/stories", "/etc/passwd")
+    assert within("/", "/etc/passwd")
+    // Relative text is never inside anything.
+    assert !within("/srv/stories", "srv/stories/a.png") && !within("stories", "/stories/a")
+}
+
+priv fn refusal(root: str, path: str) -> str {
+    try { as_written(root, path)?; "" } catch { Fault { message } => message }
+}
+
+test "a path as written stays in the folder or is refused" {
+    assert as_written("/srv/stories", "a.png")? == "/srv/stories/a.png"
+    assert as_written("/srv/stories", "bg/./deep/../a.png")? == "/srv/stories/bg/a.png"
+    assert as_written("/srv/stories", "/srv/stories/bg/a.png")? == "/srv/stories/bg/a.png"
+    assert as_written("/srv/stories", ".")? == "/srv/stories"
+    // Climbing back in after climbing out is still a path inside.
+    assert as_written("/srv/stories", "../stories/a.png")? == "/srv/stories/a.png"
+
+    assert refusal("/srv/stories", "../secret.txt").contains("outside the tool folder")
+    assert refusal("/srv/stories", "bg/../../secret.txt").contains("outside the tool folder")
+    assert refusal("/srv/stories", "../../../../../../etc/passwd").contains("outside the tool folder")
+    assert refusal("/srv/stories", "/etc/passwd").contains("outside the tool folder")
+    assert refusal("/srv/stories", "/srv/stories-private/a").contains("outside the tool folder")
+    assert refusal("/srv/stories", "").contains("empty") && refusal("/srv/stories", "   ").contains("empty")
+    assert refusal("/srv/stories", "a\nb.png").contains("line break")
+    assert refusal("/srv/stories", "a\0b.png").contains("NUL")
+}
+
+priv fn located(r: Root, path: str) -> str needs { std.sys.Fs } {
+    try { r.locate(path)?; "" } catch { Fault { message } => message }
+}
+
+test "symbolic links are followed before a path is judged" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("tools-paths")?
+        defer tmp.close_quiet()
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let inside = std.path.join(base, "root")
+        let outside = std.path.join(base, "outside")
+        std.sys.Fs.make_dir_all(std.path.join(inside, "bg"))?
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.write(std.path.join(outside, "secret.txt"), std.bytes.of_str("secret"))?
+        std.sys.Fs.write(std.path.join(inside, "bg/hill.png"), std.bytes.of_str("picture"))?
+        // A link to a file outside, a link to a folder outside, a link to nothing outside, and
+        // two links that stay inside.
+        std.sys.Fs.symlink(std.path.join(outside, "secret.txt"), std.path.join(inside, "leak.txt"))?
+        std.sys.Fs.symlink(outside, std.path.join(inside, "away"))?
+        std.sys.Fs.symlink(std.path.join(outside, "not-yet.png"), std.path.join(inside, "dangling.png"))?
+        std.sys.Fs.symlink("bg/hill.png", std.path.join(inside, "alias.png"))?
+        std.sys.Fs.symlink("bg", std.path.join(inside, "pictures"))?
+
+        let r = Root.open(inside)?
+        assert r.dir == inside
+
+        assert located(r, "leak.txt").contains("through a symbolic link")
+        assert located(r, "away/secret.txt").contains("through a symbolic link")
+        assert located(r, "away/new/file.png").contains("through a symbolic link")
+        assert located(r, "dangling.png").contains("through a symbolic link")
+        assert located(r, "../outside/secret.txt").contains("outside the tool folder")
+        assert located(r, std.path.join(outside, "secret.txt")).contains("outside the tool folder")
+
+        // Links that stay inside lead to the real file.
+        assert r.locate("alias.png")? == std.path.join(inside, "bg/hill.png")
+        assert r.locate("pictures/hill.png")? == std.path.join(inside, "bg/hill.png")
+        assert r.to_read("alias.png", 100)? == std.path.join(inside, "bg/hill.png")
+        // A file that is not there yet, in folders that are not there yet.
+        assert r.locate("new/deep/out.jpg")? == std.path.join(inside, "new/deep/out.jpg")
+        assert r.locate(std.path.join(inside, "bg/hill.png"))? == std.path.join(inside, "bg/hill.png")
+
+        // The secret was neither read through the link nor written over.
+        assert (try r.to_read("leak.txt", 100)).is_err() && (try r.to_write("leak.txt")).is_err()
+        assert std.sys.Fs.read_text(std.path.join(outside, "secret.txt"))? == "secret"
+        assert !(std.sys.Fs.exists(std.path.join(outside, "not-yet.png"))?)
+    }
+}
+
+test "reading needs a file, writing makes the folders, and neither takes a folder for a file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("tools-paths")?
+        defer tmp.close_quiet()
+        let r = Root.open(tmp.path())?
+        std.sys.Fs.make_dir_all(std.path.join(r.dir, "bg"))?
+        std.sys.Fs.write(std.path.join(r.dir, "bg/hill.png"), std.bytes.of_str("picture"))?
+
+        assert r.to_read("bg/hill.png", 7)? == std.path.join(r.dir, "bg/hill.png")
+        let missing: str = try { r.to_read("bg/none.png", 100)?; "" } catch { Fault { message } => message }
+        assert missing == "bg/none.png cannot be read: there is no such file or folder"
+        let folder: str = try { r.to_read("bg", 100)?; "" } catch { Fault { message } => message }
+        assert folder == "bg is a folder, not a file"
+        // The file is seven bytes: one less is too few to read it.
+        let large: str = try { r.to_read("bg/hill.png", 6)?; "" } catch { Fault { message } => message }
+        assert large == "bg/hill.png is 7 bytes; this tool reads at most 6"
+
+        let target = r.to_write("out/small/hill.jpg")?
+        assert target == std.path.join(r.dir, "out/small/hill.jpg")
+        assert std.sys.Fs.stat(std.path.join(r.dir, "out/small"))?.kind is .Dir
+        assert !(std.sys.Fs.exists(target)?)
+        // An existing file may be written over; a folder may not, and the root is not a file.
+        assert r.to_write("bg/hill.png")? == std.path.join(r.dir, "bg/hill.png")
+        assert (try r.to_write("bg")).is_err() && (try r.to_write(".")).is_err()
+
+        assert r.shown(target) == "out/small/hill.jpg" && r.shown(r.dir) == "."
+        assert r.shown("/somewhere/else") == "/somewhere/else"
+    }
+}
+
+test "the tool folder must be a folder that exists" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("tools-paths")?
+        defer tmp.close_quiet()
+        let file = std.path.join(tmp.path(), "file.txt")
+        std.sys.Fs.write(file, std.bytes.of_str("x"))?
+        assert (try Root.open(file)).is_err()
+        assert (try Root.open(std.path.join(tmp.path(), "nowhere"))).is_err()
+        // A link to a folder is opened as the folder it leads to.
+        let real = std.path.join(tmp.path(), "real")
+        std.sys.Fs.make_dir_all(real)?
+        std.sys.Fs.symlink(real, std.path.join(tmp.path(), "link"))?
+        assert Root.open(std.path.join(tmp.path(), "link"))?.dir == std.sys.Fs.resolve(real)?
+    }
+}

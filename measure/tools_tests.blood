@@ -1,0 +1,65 @@
+namespace measure
+
+test "a transcript shows the server's JSON on one line, numbers as it wrote them" {
+    let reply = "{\"ok\":true,\"seconds\":3.500,\n \"input\":{\"path\":\"bg/a.jpg\",\"n\":null},\"steps\":[1,2]}"
+    assert rendered(reply, false) == "{\"ok\": true, \"seconds\": 3.500, \"input\": {\"path\": \"bg/a.jpg\", \"n\": null}, \"steps\": [1, 2]}"
+    assert rendered("{\"term\":\"約束\",\"said\":\"a \\\"b\\\"\\n\"}", false) == "{\"term\": \"約束\", \"said\": \"a \\\"b\\\"\\n\"}"
+    assert rendered("[]", true) == "[]"
+    assert rendered("{}", true) == "{}"
+}
+
+test "a brief transcript cuts long lists and long strings, and says so" {
+    assert rendered("[1,2,3]", true) == "[1, 2, 3]"
+    assert rendered("[1,2,3,4,5]", true) == "[1, 2, 3, \"... 2 more\"]"
+    assert rendered("{\"a\":[[1,2,3,4],2,3,4]}", true) == "{\"a\": [[1, 2, 3, \"... 1 more\"], 2, 3, \"... 1 more\"]}"
+    let long = std.text.repeat("語", 161)
+    let cut = rendered("\"$long\"", true)
+    assert cut == "\"${std.text.repeat("語", 157)}...\""
+    let fits = std.text.repeat("語", 160)
+    assert rendered("\"$fits\"", true) == "\"$fits\""
+    assert rendered("\"$long\"", false) == "\"$long\""
+}
+
+test "damaged files are the ones the first measurements were made on" {
+    // 400 damaged copies of the same 6000 bytes: their length in all and their CRC-32, as the
+    // first harness gave them for the same seed and the same four kinds of damage.
+    let good: Vec<u8> = Vec.with_capacity(6000)
+    for i in 0..6000u64 { good.push(((i * 7 + 3) % 256).to_u8()) }
+    let dice = Twister.seeded(20261228)
+    let total: u64 = 0
+    let crc: u32 = 0
+    for _ in 0..400 {
+        let bad = damaged(mut dice, good)
+        total += bad.len()
+        crc = std.hash.crc32_from(crc, bad)
+    }
+    assert total == 1887928
+    assert crc == 2414223228
+}
+
+test "requests are JSON-RPC lines" {
+    assert call_request(3, "lookup_word", "{\"term\": \"約束\"}") == "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_word\",\"arguments\":{\"term\": \"約束\"}}}"
+    assert !initialize_request("timer").contains("\n")
+    let dashes: Vec<str> = ["root", "5", "a.jpg", "--", "server", "--root", "x"]
+    let parts = split_at_dashes(dashes)?
+    assert parts.0.len() == 3
+    assert parts.1.len() == 3
+    assert parts.1[0] == "server"
+}
+
+test "the scratch folder's checksums and escape calls are well formed" {
+    assert sha256_hex("top secret\n") == "492cb4e5121e0c160628ff636e10c0614240e540e90fcf52be576a76b433e4b4"
+    let calls = escape_calls("/tmp/w \"x\"")
+    let pairs = std.json.Cursor.new(calls)
+    let n: u64 = 0
+    let last: str = ""
+    loop {
+        let .Some(pair) = pairs.next_elem()? else { break }
+        last = pair.index(0)?.as_str()?
+        let _ = pair.index(1)?.kind()?
+        n += 1
+    }
+    assert n == 19
+    assert last == "no_such_tool"
+    assert std.json.Cursor.new(calls).index(1)?.index(1)?.field("path")?.as_str()? == "/tmp/w \"x\"/outside/outside.jpg"
+}

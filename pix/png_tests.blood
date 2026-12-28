@@ -1,0 +1,66 @@
+namespace pix
+
+/// The bit depth and colour type a PNG declares, bytes 24 and 25 of the file.
+priv fn png_kind(bytes: [u8]) -> (u8, u8) {
+    (bytes[24], bytes[25])
+}
+
+test "an indexed PNG comes back as the same pixels at every bit depth" {
+    // 2, 4, 16 and 200 colours need 1, 2, 4 and 8 bits a pixel. 13 wide, so rows end mid-byte.
+    for (count, depth) in [(2u32, 1u8), (4u32, 2u8), (16u32, 4u8), (200u32, 8u8)] {
+        let source = sample_bands(13 * count, 5, count, 0)
+        let .Some(indexed) = exact_palette(source, 256) else { fail std.NotFound {} }
+        assert indexed.colors() == count.to_u64()
+        let png = png_indexed(indexed, 9)?
+        assert png_kind(png) == (depth, 3)
+        let back = image.decode(png, image.Caps.default())?
+        assert back.w == source.w && back.h == source.h
+        assert back.pixels == source.pixels
+        assert image.inspect(png, image.Caps.default())?.format == image.Format.Png
+    }
+}
+
+test "an indexed PNG keeps the alpha of each palette entry" {
+    let source = sample_bands(120, 4, 12, 3)
+    let .Some(indexed) = exact_palette(source, 256) else { fail std.NotFound {} }
+    let png = png_indexed(indexed, 6)?
+    let back = image.decode(png, image.Caps.default())?
+    assert back.pixels == source.pixels
+    assert !is_opaque(back)
+    assert image.inspect(png, image.Caps.default())?.has_alpha
+}
+
+test "a lossless PNG picks the leanest layout and loses nothing" {
+    let cases: Vec<(image.Image, u8)> = [
+        (sample_gray(40, 30, 255), 0u8),
+        (sample_gray(40, 30, 77), 4u8),
+        (sample_photo(40, 30), 2u8),
+        (sample_sprite(40), 6u8),
+    ]
+    for (source, color) in cases {
+        let png = png_lossless(source, 9)?
+        assert png_kind(png) == (8, color)
+        let back = image.decode(png, image.Caps.default())?
+        assert back.w == source.w && back.h == source.h
+        assert back.pixels == source.pixels
+    }
+}
+
+test "greyscale and palettes beat the image package's own PNG on pictures that suit them" {
+    let gray = sample_gray(200, 150, 255)
+    assert png_lossless(gray, 9)?.len() < image.png_encode(gray)?.len()
+    let flat = sample_flat(200, 150)
+    let .Some(indexed) = exact_palette(flat, 256) else { fail std.NotFound {} }
+    assert png_indexed(indexed, 9)?.len() < image.png_encode(flat)?.len()
+}
+
+test "an indexed picture that does not add up is refused" {
+    let empty = Indexed { w: 2, h: 2, palette: [], indexes: [0, 0, 0, 0] }
+    assert (try png_indexed(empty, 6)) == .Err(image.Error.Unsupported)
+    let short = Indexed { w: 2, h: 2, palette: [1, 2, 3, 255], indexes: [0, 0, 0] }
+    assert (try png_indexed(short, 6)) == .Err(image.Error.Malformed)
+    let stray = Indexed { w: 2, h: 2, palette: [1, 2, 3, 255], indexes: [0, 0, 1, 0] }
+    assert (try png_indexed(stray, 6)) == .Err(image.Error.Malformed)
+    let none = image.Image { w: 0, h: 0, pixels: [] }
+    assert (try png_lossless(none, 6)).is_err()
+}

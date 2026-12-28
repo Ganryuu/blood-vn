@@ -1,0 +1,506 @@
+namespace words
+
+priv const TINY_INDEX: str = r#"{"title": "Tiny Test", "format": 3, "revision": "r1", "sequenced": true, "author": "a test", "attribution": "made up", "sourceLanguage": "ja", "targetLanguage": "en"}"#
+
+priv const TINY_BANK_1: str = r#"[
+["食べる", "たべる", "1 v1 vt", "v1", 100, [{"type": "structured-content", "content": {"tag": "ul", "content": [{"tag": "li", "content": "to eat"}, {"tag": "li", "content": "to devour"}]}}], 10, "P"],
+["食べる", "たべる", "2 v1 vt", "v1", 99, ["to live on (e.g. a salary)"], 10, "P"],
+["飲む", "のむ", "v5m vt", "v5", 90, ["to drink"], 20, ""],
+["書く", "かく", "v5k vt", "v5", 80, ["to write"], 30, ""],
+["高い", "たかい", "adj-i", "adj-i", 70, ["high", "expensive"], 40, ""],
+["する", "する", "vs-i", "vs", 500, ["to do"], 50, ""],
+["来る", "くる", "vk vi", "vk", 400, ["to come"], 60, ""],
+["着る", "きる", "v1 vt", "v1", 60, ["to wear"], 70, ""],
+["切る", "きる", "v5r vt", "v5", 65, ["to cut"], 80, ""],
+["勉強", "べんきょう", "n vs", "", 50, ["study"], 90, ""],
+["日本語", "にほんご", "n", "", 45, ["Japanese (language)"], 100, ""],
+["日本", "にほん", "n", "", 44, ["Japan"], 110, ""],
+["日", "ひ", "n", "", 43, ["day", "sun"], 120, ""]
+]"#
+
+priv const TINY_BANK_2: str = r#"[
+["橋", "はし", "n", "", 5, ["bridge"], 200, ""],
+["箸", "はし", "n", "", 3, ["chopsticks"], 210, ""],
+["端", "はし", "n", "", 9, ["edge"], 220, ""],
+["これ", "", "pn", "", 300, ["this"], 230, ""],
+["凝る", "こる", "v5r vi", "v5", 2, ["to grow stiff"], 240, ""],
+["を", "", "prt", "", 600, ["marks the object"], 250, ""],
+["猫", "ねこ", "n", "", 30, [{"type": "image", "path": "img/cat.png", "alt": "a cat"}, "cat"], 260, ""],
+["", "から", "n", "", 1, ["a row with no term"], 270, ""],
+["は", "", "prt", "", 1, ["marks the topic"], 280, ""],
+["刃", "は", "n", "", 50, ["edge of a blade"], 290, ""],
+["怖い", "こわい", "adj-i", "adj-i", 20, ["scary"], 300, ""]
+]"#
+
+/// A small dictionary in Yomitan's format, with a bank of every kind.
+priv fn tiny_zip() -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("term_bank_2.json", TINY_BANK_2, .Deflated)?
+    a.put("index.json", TINY_INDEX, .Deflated)?
+    a.put("term_bank_1.json", TINY_BANK_1, .Stored)?
+    a.put("tag_bank_1.json", r#"[["v1", "partOfSpeech", -3, "Ichidan verb", 0], ["P", "popular", -10, "popular term", 10]]"#, .Deflated)?
+    a.put("kanji_bank_1.json", r#"[["猫", "ビョウ", "ねこ", "jouyou", ["cat"], {"strokes": "11"}]]"#, .Deflated)?
+    a.put("term_meta_bank_1.json", r#"[["猫", "freq", 1200], ["猫", "pitch", {"reading": "ねこ", "pitches": [{"position": 1}]}]]"#, .Deflated)?
+    a.put("img/cat.png", "not really a picture", .Stored)?
+    zip.Archive.to_bytes(a)
+}
+
+/// A second dictionary with one word the first one has too.
+priv fn other_zip() -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("index.json", r#"{"title": "Autre", "revision": "1", "version": 3}"#, .Deflated)?
+    a.put("term_bank_1.json", r#"[["猫", "ねこ", "n", "", 2, ["chat"], 1, ""], ["犬", "いぬ", "n", "", 1, ["chien"], 2, ""]]"#, .Deflated)?
+    zip.Archive.to_bytes(a)
+}
+
+/// Writes an archive beside the data folder `dir` and imports it, as the program does.
+priv fn import_archive(dir: str, archive: Vec<u8>, opts: ImportOptions) -> DictInfo needs { std.sys.Fs } fails { Problem } {
+    let file = "$dir.zip"
+    std.sys.Fs.write(file, archive) catch { std.sys.IoError { .. } => fail Problem { message: "cannot write $file" } }
+    import_zip(dir, file, opts)?
+}
+
+/// The terms of `entries`, in order: "食べる 飲む".
+priv fn terms(entries: Vec<Entry>) -> str {
+    std.text.join([e.term.clone() for e in entries], " ")
+}
+
+/// Each hit as text, base and chain: "食べた=食べる(past)".
+priv fn shape(hits: Vec<Hit>) -> str {
+    let parts: Vec<str> = []
+    for h in hits {
+        parts.push("${h.text}=${h.base}(${std.text.join(h.chain, " < ")})")
+    }
+    std.text.join(parts, " ")
+}
+
+test "a folder name is made from a title" {
+    assert dict_name("JMdict [2026-12-27]") == "jmdict-2026-12-27"
+    assert dict_name("Tiny Test") == "tiny-test"
+    assert dict_name("大辞林 第四版") == "大辞林-第四版"
+    assert dict_name("../../etc/passwd") == "etc-passwd"
+    assert dict_name("***") == "dictionary"
+    assert dict_name("") == "dictionary"
+}
+
+test "bank files are told apart by name and ordered by number" {
+    assert bank_number("term_bank_12.json", "term_bank_") == .Some(12)
+    assert bank_number("term_bank_.json", "term_bank_") == .None
+    assert bank_number("term_bank_1.json.bak", "term_bank_") == .None
+    assert bank_number("term_meta_bank_1.json", "term_bank_") == .None
+    assert bank_number("x/term_bank_1.json", "term_bank_") == .None
+    let a = zip.Archive.new()
+    for n in ["term_bank_10.json", "term_bank_2.json", "index.json", "term_bank_1.json"] { a.put(n, "[]", .Stored)? }
+    assert banks(a, "term_bank_") == [3, 1, 0]
+}
+
+test "import reads what it can use and counts what it leaves out" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        assert installed(dir)?.len() == 0
+
+        let info = import_archive(dir, tiny_zip()?, ImportOptions { now: 1_800_000_000 })?
+        assert info.name == "tiny-test" && info.title == "Tiny Test" && info.revision == "r1"
+        assert info.attribution == "made up" && info.source_language == "ja" && info.sequenced
+        assert info.entries == 23 && info.skipped == 1
+        // 22 terms, and 14 readings that are not terms themselves: はし and きる are each shared,
+        // and は is a term as well as the reading of 刃.
+        assert info.keys == 36
+        assert info.tags == 2 && info.ignored_kanji == 1 && info.ignored_meta == 2 && info.ignored_files == 1
+        assert info.shards.len() == 1 && info.shards[0].keys == 36 && info.bytes == info.shards[0].bytes
+        assert info.imported_at == 1_800_000_000 && !info.compressed
+
+        assert installed(dir)? == [info]
+        assert std.sys.Fs.exists(std.path.join(dir, "dicts/tiny-test/0.sst"))?
+        // The scratch database is gone.
+        assert !std.sys.Fs.exists(std.path.join(dir, "tmp/tiny-test"))?
+        let tags = dict_tags(dir, "tiny-test")?
+        assert tags.len() == 2 && tags[0].name == "v1" && tags[1].notes == "popular term"
+        assert dict_tags(dir, "no-such")?.len() == 0
+    }
+}
+
+test "lookup finds a word by its spelling and by its reading, best score first" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), tiny_zip()?, ImportOptions {})?
+        let d = Dict.open(tmp.path())?
+        defer d.close()
+        assert !d.is_empty() && d.dicts().len() == 1
+
+        let eat = d.lookup("食べる")?
+        assert eat.len() == 2
+        assert eat[0] == Entry {
+            dict: "Tiny Test", term: "食べる", reading: "たべる", tags: "1 v1 vt", rules: "v1", score: 100,
+            glossary: ["to eat; to devour"], sequence: 10, term_tags: "P",
+        }
+        assert eat[1].glossary == ["to live on (e.g. a salary)"] && eat[1].score == 99
+
+        // By reading: the same two rows, found through the kana.
+        assert d.lookup("たべる")? == eat
+        // Three words read はし, the most common first.
+        let hashi = d.lookup("はし")?
+        assert terms(hashi) == "端 橋 箸"
+        assert hashi[0].reading == "はし" && hashi[0].glossary == ["edge"]
+        // きる is two different verbs.
+        assert terms(d.lookup("きる")?) == "切る 着る"
+        // A word in kana only is its own key, and has no reading beside it.
+        let suru = d.lookup("する")?
+        assert suru.len() == 1 && suru[0].reading == "" && suru[0].rules == "vs"
+        assert d.lookup("これ")?[0].gist() == "this"
+        // An image leaves its words, and the next definition follows.
+        assert d.lookup("猫")?[0].glossary == ["a cat", "cat"]
+
+        // は is spelled は before it is the reading of 刃, whatever their scores.
+        let ha = d.lookup("は")?
+        assert terms(ha) == "は 刃" && ha[0].score == 1 && ha[1].score == 50
+
+        assert d.lookup("食べ")?.len() == 0
+        assert d.lookup("食べるる")?.len() == 0
+        assert d.lookup("ない")?.len() == 0
+        assert d.lookup("")?.len() == 0
+        assert d.lookup("zebra")?.len() == 0
+        // The row with no term was left out, so its reading leads nowhere.
+        assert d.lookup("から")?.len() == 0
+    }
+}
+
+test "scan finds the longest word under the cursor and undoes inflection" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), tiny_zip()?, ImportOptions {})?
+        let d = Dict.open(tmp.path())?
+        defer d.close()
+
+        // Longest first: 日本語, then 日本, then 日.
+        let line = "日本語を勉強しています。"
+        let first = d.scan(line, 0)?
+        assert shape(first) == "日本語=日本語() 日本=日本() 日=日()"
+        assert first[0].start == 0 && first[0].len == 9 && first[0].chars == 3
+        assert first[0].entries[0].gist() == "Japanese (language)"
+        // を is one character at byte 9.
+        assert shape(d.scan(line, 9)?) == "を=を()"
+        // 勉強 is a noun: する after it is a word of its own.
+        assert shape(d.scan(line, 12)?) == "勉強=勉強()"
+        let doing = d.scan(line, 18)?
+        // して and し are forms of する too, and する is listed once, under the longest.
+        assert shape(doing) == "しています=する(-te < progressive or perfect < polite)"
+        assert doing[0].len == 15 && doing[0].chars == 5 && doing[0].start == 18
+        assert doing[0].entries.len() == 1 && doing[0].entries[0].term == "する"
+
+        assert shape(d.scan("食べさせられなかった", 0)?) == "食べさせられなかった=食べる(causative < potential or passive < negative < past)"
+        assert d.scan("食べさせられなかった", 0)?[0].entries.len() == 2
+        assert shape(d.scan("高くなかったです", 0)?) == "高くなかった=高い(negative < past)"
+        assert shape(d.scan("飲みたい", 0)?) == "飲みたい=飲む(-tai)"
+        assert shape(d.scan("飲み", 0)?) == "飲み=飲む(masu stem)"
+        assert shape(d.scan("書いて", 0)?) == "書いて=書く(-te)"
+        assert shape(d.scan("来ました", 0)?) == "来ました=来る(polite past)"
+        // 怖くて is a whole form: the い after it belongs to the next word.
+        assert shape(d.scan("怖くていい", 0)?) == "怖くて=怖い(-te)"
+    }
+}
+
+test "scan in kana, and the word class deciding between readings" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), tiny_zip()?, ImportOptions {})?
+        let d = Dict.open(tmp.path())?
+        defer d.close()
+
+        // たべた: found through the reading of 食べる.
+        let ate = d.scan("たべた", 0)?
+        assert shape(ate) == "たべた=たべる(past)"
+        assert ate[0].entries.len() == 2 && ate[0].entries[0].term == "食べる"
+
+        // きた is the past of ichidan 着る and of 来る, never of godan 切る, which says きった.
+        let kita = d.scan("きた", 0)?
+        assert shape(kita) == "きた=きる(past) きた=くる(past)"
+        assert terms(kita[0].entries) == "着る"
+        assert terms(kita[1].entries) == "来る"
+        assert terms(d.scan("きった", 0)?[0].entries) == "切る"
+        // The bare stem き fits ichidan 着る and 来る: the stem of 切る is きり.
+        let ki = d.scan("き", 0)?
+        assert shape(ki) == "き=きる(masu stem) き=くる(masu stem)"
+        assert terms(ki[0].entries) == "着る"
+        assert terms(d.scan("きり", 0)?[0].entries) == "切る"
+        // A word that is found as written is not listed again for a shorter inflected reading
+        // of the same entry, but other entries spelled the same way still are.
+        let kiru = d.scan("きるな", 0)?
+        assert shape(kiru) == "きるな=きる(imperative negative) き=くる(masu stem)"
+        assert terms(kiru[0].entries) == "切る 着る"
+
+        // これ is a word. It also ends like a command of 凝る and like the stem of これる, "can
+        // come": both are listed after it.
+        let kore = d.scan("これ", 0)?
+        assert shape(kore) == "これ=これ() これ=こる(imperative) これ=くる(potential < masu stem)"
+        assert terms(kore[1].entries) == "凝る"
+        // 勉強 has no rule identifiers, so nothing inflected can stand for it.
+        assert d.scan("勉強た", 0)?[0].text == "勉強"
+    }
+}
+
+test "scan takes any byte offset and stops at the end of a word" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), tiny_zip()?, ImportOptions {})?
+        let d = Dict.open(tmp.path())?
+        defer d.close()
+        let line = "猫、日本。"
+        // Bytes 1 and 2 are inside 猫: the character under the cursor is still 猫.
+        assert shape(d.scan(line, 1)?) == "猫=猫()"
+        assert d.scan(line, 2)?[0].start == 0
+        // On punctuation, at the end and past it: nothing.
+        assert d.scan(line, 3)?.len() == 0
+        assert d.scan(line, 12)?.len() == 0
+        assert d.scan(line, line.len())?.len() == 0
+        assert d.scan(line, 999)?.len() == 0
+        assert d.scan("", 0)?.len() == 0
+        // A word does not run across punctuation: 日本 here, not 日本語.
+        assert shape(d.scan("日本、語", 0)?) == "日本=日本() 日=日()"
+    }
+}
+
+test "words reads a whole sentence" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), tiny_zip()?, ImportOptions {})?
+        let d = Dict.open(tmp.path())?
+        defer d.close()
+        let got = d.words("猫は日本語を勉強しませんでした。")?
+        assert shape(got) == "猫=猫() は=は() 日本語=日本語() を=を() 勉強=勉強() しませんでした=する(polite past negative)"
+        assert got[1].entries[0].gist() == "marks the topic"
+        assert got[5].start == 24
+        assert d.words("。。")?.len() == 0
+    }
+}
+
+test "dictionaries sit side by side, and are replaced and removed by name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let _ = import_archive(dir, tiny_zip()?, ImportOptions {})?
+        let other = import_archive(dir, other_zip()?, ImportOptions {})?
+        assert other.name == "autre" && other.entries == 2
+        assert [i.name.clone() for i in installed(dir)?] == ["autre", "tiny-test"]
+        {
+            let d = Dict.open(dir)?
+            defer d.close()
+            // Dictionaries in the order of their names, since each has its own scale of scores.
+            let cats = d.lookup("ねこ")?
+            assert cats.len() == 2
+            assert cats[0].dict == "Autre" && cats[0].glossary == ["chat"] && cats[0].score == 2
+            assert cats[1].dict == "Tiny Test" && cats[1].score == 30
+            assert d.scan("犬", 0)?[0].entries[0].glossary == ["chien"]
+        }
+
+        // The same dictionary again is refused, unless it is to replace the old one.
+        let again = try import_archive(dir, other_zip()?, ImportOptions {})
+        assert again is .Err(p) && p.message.contains("installed already")
+        let _ = import_archive(dir, other_zip()?, ImportOptions { replace: true })?
+        assert installed(dir)?.len() == 2
+
+        assert remove_dict(dir, "Tiny Test")?
+        assert !remove_dict(dir, "tiny-test")?
+        assert [i.name.clone() for i in installed(dir)?] == ["autre"]
+        let d = Dict.open(dir)?
+        defer d.close()
+        assert d.lookup("食べる")?.len() == 0
+        assert terms(d.lookup("猫")?) == "猫"
+    }
+}
+
+test "an archive that is not a format 3 dictionary is refused and leaves nothing behind" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let not_zip = try import_archive(dir, std.bytes.of_str("these are not the bytes of an archive"), ImportOptions {})
+        let no_file = try import_zip(dir, tmp.join("no-such.zip")?, ImportOptions {})
+        assert no_file is .Err(p) && p.message.contains("cannot read")
+        assert not_zip is .Err(p) && p.message.contains("not a zip archive")
+
+        let bare = zip.Archive.new()
+        bare.put("readme.txt", "hello", .Stored)?
+        let no_index = try import_archive(dir, zip.Archive.to_bytes(bare), ImportOptions {})
+        assert no_index is .Err(p) && p.message.contains("index.json")
+
+        let old = zip.Archive.new()
+        old.put("index.json", r#"{"title": "Old", "revision": "1", "format": 1}"#, .Stored)?
+        old.put("term_bank_1.json", "[]", .Stored)?
+        let format_1 = try import_archive(dir, zip.Archive.to_bytes(old), ImportOptions {})
+        assert format_1 is .Err(p) && p.message.contains("format 1")
+
+        let empty = zip.Archive.new()
+        empty.put("index.json", r#"{"title": "Empty", "revision": "1", "format": 3}"#, .Stored)?
+        let no_terms = try import_archive(dir, zip.Archive.to_bytes(empty), ImportOptions {})
+        assert no_terms is .Err(p) && p.message.contains("no term banks")
+
+        let broken = zip.Archive.new()
+        broken.put("index.json", r#"{"title": "Broken", "revision": "1", "format": 3}"#, .Stored)?
+        broken.put("term_bank_1.json", r#"[["猫", "ねこ", "n", "", 1, ["cat"], 1, ""], ["犬", "#, .Stored)?
+        let cut_short = try import_archive(dir, zip.Archive.to_bytes(broken), ImportOptions {})
+        assert cut_short is .Err(p) && p.message.contains("term_bank_1.json")
+
+        assert installed(dir)?.len() == 0
+        assert !std.sys.Fs.exists(std.path.join(dir, "tmp/broken"))?
+        let d = Dict.open(dir)?
+        defer d.close()
+        assert d.is_empty() && d.lookup("猫")?.len() == 0 && d.scan("猫", 0)?.len() == 0
+    }
+}
+
+/// A dictionary of `n` made-up words, 語0 to 語(n-1), each read ご0 and so on.
+priv fn big_zip(n: u64) -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("index.json", r#"{"title": "Big", "revision": "1", "format": 3}"#, .Stored)?
+    let bank: str = "["
+    for i in 0..n {
+        if i > 0 { bank.push(",") }
+        bank.push("[\"語$i\", \"ご$i\", \"n\", \"\", $i, [\"meaning number $i, with enough words to take up some room\"], $i, \"\"]")
+    }
+    bank.push("]")
+    a.put("term_bank_1.json", bank, .Deflated)?
+    zip.Archive.to_bytes(a)
+}
+
+test "a dictionary split over several table files reads the same, compressed or not" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let plain_dir = tmp.join("plain")?
+        let small_dir = tmp.join("small")?
+        let packed_dir = tmp.join("packed")?
+        let archive = big_zip(3000)?
+        let plain = import_archive(plain_dir, archive, ImportOptions {})?
+        let small = import_archive(small_dir, archive, ImportOptions { shard_bytes: 40_000 })?
+        let packed = import_archive(packed_dir, archive, ImportOptions { shard_bytes: 40_000, compress: true })?
+        assert plain.shards.len() == 1 && plain.keys == 6000 && plain.entries == 3000
+        assert small.shards.len() > 4 && small.keys == 6000
+        assert packed.shards.len() > 1 && packed.keys == 6000 && packed.compressed
+        assert packed.bytes < small.bytes
+        // Every shard starts after the one before it, and their keys add up.
+        let total: u64 = 0
+        for i in 0..small.shards.len() {
+            total += small.shards[i].keys
+            if i > 0 { assert std.bytes.cmp(small.shards[i - 1].first, small.shards[i].first) is .Less }
+        }
+        assert total == 6000
+
+        let a = Dict.open(plain_dir)?
+        defer a.close()
+        let b = Dict.open(small_dir)?
+        defer b.close()
+        let c = Dict.open(packed_dir)?
+        defer c.close()
+        for i in 0..3000 {
+            let by_term = a.lookup("語$i")?
+            assert by_term.len() == 1 && by_term[0].score == i.to_i64() && by_term[0].reading == "ご$i"
+            assert b.lookup("語$i")? == by_term
+            assert c.lookup("語$i")? == by_term
+            assert b.lookup("ご$i")? == by_term
+            assert c.lookup("ご$i")? == by_term
+        }
+        assert b.lookup("語3000")?.len() == 0 && c.lookup("ご3000")?.len() == 0
+        assert b.lookup("あ")?.len() == 0 && b.lookup("龍")?.len() == 0
+    }
+}
+
+/// A dictionary where forty words are read こう, one word is spelled こう, and one is 行.
+priv fn homophone_zip() -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("index.json", r#"{"title": "Homophones", "revision": "1", "format": 3}"#, .Stored)?
+    let bank: str = "[[\"こう\", \"\", \"adv\", \"\", 3, [\"in this way\"], 1, \"\"]"
+    for i in 0..40 {
+        // Scores run 0, 7, 14, ... out of row order, so the best are not simply the first.
+        let score = (i * 7) % 40
+        bank.push(",[\"候$i\", \"こう\", \"n\", \"\", $score, [\"homophone $i\", \"second sense\"], $i, \"\"]")
+    }
+    bank.push(",[\"行\", \"こう\", \"n\", \"\", 100, [\"going\"], 99, \"\"]")
+    bank.push(",[\"行\", \"ぎょう\", \"n\", \"\", 900, [\"line of text\"], 98, \"\"]]")
+    a.put("term_bank_1.json", bank, .Deflated)?
+    zip.Archive.to_bytes(a)
+}
+
+test "the best few of many are the first few of all" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), homophone_zip()?, ImportOptions {})?
+        let d = Dict.open(tmp.path())?
+        defer d.close()
+
+        let all = d.lookup("こう")?
+        assert all.len() == 42
+        // The word spelled こう first, then the words read こう from the highest score down.
+        assert all[0].term == "こう" && all[0].score == 3
+        assert all[1].term == "行" && all[1].score == 100 && all[1].reading == "こう"
+        assert all[2].score == 39 && all[3].score == 38 && all[41].score == 0
+        // 行 read ぎょう is another word, however high its score.
+        assert !all.any({ e => e.reading == "ぎょう" })
+
+        let sizes: [u64; 7] = [1, 2, 3, 10, 41, 42, 50]
+        for n in sizes {
+            let top = d.lookup_top("こう", n)?
+            assert top.len() == std.num.min(n, 42)
+            for i in 0..top.len() { assert top[i] == all[i] }
+        }
+        assert d.lookup_top("こう", 0)?.len() == 0
+        assert d.lookup_top("ない", 5)?.len() == 0
+    }
+}
+
+test "a scan shares its limit between hits and says when entries were left out" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), tiny_zip()?, ImportOptions {})?
+        let _ = import_archive(tmp.path(), homophone_zip()?, ImportOptions {})?
+        let d = Dict.open(tmp.path())?
+        defer d.close()
+
+        // Three words long enough to take the whole limit between them: 日 is never reached.
+        assert shape(d.scan_with("日本語", 0, 2)?) == "日本語=日本語() 日本=日本()"
+        assert shape(d.scan_with("日本語", 0, 1)?) == "日本語=日本語()"
+        assert shape(d.scan_with("日本語", 0, 0)?) == "日本語=日本語() 日本=日本() 日=日()"
+        assert shape(d.scan("日本語", 0)?) == "日本語=日本語() 日本=日本() 日=日()"
+        assert !d.scan("日本語", 0)?[0].more
+
+        // Forty-two entries for こう: the default limit takes the best 32 and says there are more.
+        let kou = d.scan("こう", 0)?
+        assert kou.len() == 1 && kou[0].entries.len() == 32 && kou[0].more
+        assert kou[0].entries[0].term == "こう" && kou[0].entries[1].term == "行" && kou[0].entries[2].score == 39
+        let few = d.scan_with("こう", 0, 3)?
+        assert few[0].entries.len() == 3 && few[0].more
+        assert few[0].entries == d.lookup_top("こう", 3)?
+        let every = d.scan_with("こう", 0, 0)?
+        assert every[0].entries.len() == 42 && !every[0].more
+        assert every[0].entries == d.lookup("こう")?
+        // はし has three entries: two of them fit, and the hit says so.
+        let hashi = d.scan_with("はし", 0, 2)?
+        assert terms(hashi[0].entries) == "端 橋" && hashi[0].more
+    }
+}
+
+test "a dictionary can be open twice at once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let _ = import_archive(tmp.path(), tiny_zip()?, ImportOptions {})?
+        let a = Dict.open(tmp.path())?
+        defer a.close()
+        let b = Dict.open(tmp.path())?
+        defer b.close()
+        assert terms(a.lookup("猫")?) == "猫"
+        assert terms(b.lookup("猫")?) == "猫"
+        assert shape(a.scan("飲んだ", 0)?) == "飲んだ=飲む(past)"
+        assert shape(b.scan("飲んだ", 0)?) == "飲んだ=飲む(past)"
+    }
+}

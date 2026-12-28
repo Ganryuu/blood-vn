@@ -1,0 +1,331 @@
+/// `pix` on files and folders: the only part that touches the host.
+///
+/// `compress_file` does one picture, `batch` a whole folder with one task per picture, and
+/// `info_file` says what a file holds. A file is written whole or not at all.
+namespace pix
+
+/// A file that could not be handled, and why.
+@derive(std.Json, Eq, Show)
+pub struct Failure {
+    pub input: str
+    pub why: str
+}
+
+/// What a file holds, from its header and from decoding it.
+@derive(std.Json, Eq, Show)
+pub struct Info {
+    pub path: str = ""
+    pub format: str
+    pub mime: str
+    pub bytes: u64
+    pub width: u32
+    pub height: u32
+    pub megapixels: f64
+    /// Channels the file stores, and whether its header declares transparency.
+    pub channels: u32
+    pub declares_alpha: bool
+    /// Whether any decoded pixel is not fully opaque.
+    pub has_transparency: bool
+    /// Whether every pixel is a shade of grey.
+    pub gray: bool
+    /// Distinct RGBA colours when there are at most 256, otherwise 0.
+    pub colors: u32
+    pub decode_ms: f64
+}
+
+/// What `input` holds. Decodes it, so the answer is about the pixels and not only the header.
+pub fn describe(input: [u8], caps: image.Caps) -> Info fails { Error } {
+    let started = std.perf.now_ns()
+    let header = image.inspect(input, caps) catch { e => fail .Decode { why: image_error(e) } }
+    let picture = image.decode(input, caps) catch { e => fail .Decode { why: image_error(e) } }
+    let decoded = std.perf.now_ns()
+    let colors: u32 = match exact_palette(picture, 256) {
+        .Some(p) => p.colors().to_u32(),
+        .None => 0,
+    }
+    Info {
+        format: format_name(header.format)
+        mime: header.format.mime()
+        bytes: input.len()
+        width: header.w
+        height: header.h
+        megapixels: round_to(header.w.to_f64() * header.h.to_f64() / 1000000.0, 3)
+        channels: header.channels.to_u32()
+        declares_alpha: header.has_alpha
+        has_transparency: !is_opaque(picture)
+        gray: is_gray(picture.pixels.view_of())
+        colors
+        decode_ms: millis(started, decoded)
+    }
+}
+
+priv fn io_words(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "no such file or folder",
+        .Denied | .NotPermitted => "permission denied",
+        .IsDir => "it is a folder",
+        .NotDir => "it is not a folder",
+        other => "$other",
+    }
+}
+
+/// What the file at `path` holds.
+pub fn info_file(path: str) -> Info needs { std.sys.Fs } fails { Failure } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail Failure { input: path.clone(), why: "cannot read: ${io_words(kind)}" }
+    }
+    let info = describe(bytes, image.Caps.default()) catch {
+        e => fail Failure { input: path.clone(), why: e.message() }
+    }
+    Info { path: path.clone(), ..info }
+}
+
+priv fn read_picture(path: str) -> image.Image needs { std.sys.Fs } fails { Failure } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail Failure { input: path.clone(), why: "cannot read: ${io_words(kind)}" }
+    }
+    image.decode(bytes, image.Caps.default()) catch {
+        e => fail Failure { input: path.clone(), why: "cannot decode: ${image_error(e)}" }
+    }
+}
+
+/// How close one picture file is to another.
+@derive(std.Json, Eq, Show)
+pub struct Comparison {
+    pub expected: str
+    pub actual: str
+    pub width: u32
+    pub height: u32
+    /// True when no visible pixel differs.
+    pub identical: bool
+    pub psnr_db: f64
+    pub ssim: f64
+    pub ms_ssim: f64
+    pub max_delta: u32
+}
+
+/// Decodes both files and measures `actual` against `expected`, as `measure` does. They must
+/// be the same size. For checking by hand what a compressor, this one or another, cost.
+pub fn compare_files(expected: str, actual: str) -> Comparison needs { std.sys.Fs } fails { Failure } {
+    let want = read_picture(expected)?
+    let got = read_picture(actual)?
+    let q = measure(want, got) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail Failure {
+            input: actual.clone()
+            why: "is ${got.w}x${got.h}, but ${expected} is ${want.w}x${want.h}"
+        }
+    }
+    Comparison {
+        expected: expected.clone()
+        actual: actual.clone()
+        width: want.w
+        height: want.h
+        identical: q.max_delta == 0
+        psnr_db: round_to(q.psnr_db, 2)
+        ssim: round_to(q.ssim, 4)
+        ms_ssim: round_to(q.ms_ssim, 4)
+        max_delta: q.max_delta.to_u32()
+    }
+}
+
+/// Where the last path part's extension starts: the index of its dot, or the length.
+priv fn extension_at(path: str) -> u64 {
+    let b: [u8] = path
+    let at = b.len()
+    while at > 0 {
+        at -= 1
+        if b[at] == '/' { break }
+        if b[at] == '.' {
+            // A leading dot names a hidden file, not an extension.
+            if at == 0 || b[at - 1] == '/' { break }
+            return at
+        }
+    }
+    b.len()
+}
+
+/// `path` with its extension replaced by `ext` (given without the dot).
+pub fn with_extension(path: str, ext: str) -> str {
+    let out: str = path[0..extension_at(path)].clone()
+    out.push(".")
+    out.push(ext)
+    out
+}
+
+/// The extension of `path` in lower case, without the dot; empty when it has none.
+priv fn extension_of(path: str) -> str {
+    let at = extension_at(path)
+    let b: [u8] = path
+    let out = std.bytes.Bytes.new()
+    for i in at + 1..b.len() {
+        let c = b[i]
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    out.to_str() ?? ""
+}
+
+/// Whether a file name ends like a picture `image.decode` reads.
+pub fn is_picture_name(name: str) -> bool {
+    let ext = extension_of(name)
+    for known in ["png", "jpg", "jpeg", "gif", "webp", "bmp", "qoi", "ppm"] {
+        if ext == known { return true }
+    }
+    false
+}
+
+/// The extension a target is saved with; `.None` for `Auto`, which is only known afterwards.
+priv fn target_extension(t: Target) -> Option<str> {
+    match t {
+        .Auto => .None,
+        .Jpeg => .Some("jpg"),
+        .Png | .Png8 => .Some("png"),
+        .Webp => .Some("webp"),
+        .Gif => .Some("gif"),
+        .Qoi => .Some("qoi"),
+        .Bmp => .Some("bmp"),
+        .Ppm => .Some("ppm"),
+    }
+}
+
+priv fn write_whole(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir: str = std.path.parent(path) ?? ""
+    if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+/// Compresses the picture at `input` and writes it to `output`.
+///
+/// With `Target.Auto` the format is not known until the picture has been tried, so the
+/// extension of `output` is replaced by the chosen format's; `Report.output` is the path
+/// that was written. With any other target `output` is used as given.
+pub fn compress_file(input: str, output: str, options: Options) -> Report needs { std.sys.Fs } fails { Failure } {
+    let bytes = std.sys.Fs.read(input) catch {
+        std.sys.IoError { kind, .. } => fail Failure { input: input.clone(), why: "cannot read: ${io_words(kind)}" }
+    }
+    let done = compress(bytes, options) catch {
+        e => fail Failure { input: input.clone(), why: e.message() }
+    }
+    let path = if options.target == Target.Auto { with_extension(output, extension(done.format)) } else { output.clone() }
+    write_whole(path, done.bytes) catch {
+        std.sys.IoError { kind, .. } => fail Failure { input: input.clone(), why: "cannot write $path: ${io_words(kind)}" }
+    }
+    Report { input: input.clone(), output: path, ..done.report }
+}
+
+/// What happened to a folder of pictures.
+@derive(std.Json, Eq, Show)
+pub struct Batch {
+    pub input: str
+    pub output: str
+    /// Pictures written, in the order of their paths.
+    pub files: Vec<Report>
+    pub failed: Vec<Failure>
+    /// Files left alone because their names do not end like a picture.
+    pub skipped: Vec<str>
+    pub in_bytes: u64
+    pub out_bytes: u64
+    pub ratio: f64
+    pub saved_percent: f64
+    pub megapixels: f64
+    /// Tasks that ran at once, and the time from start to finish on the wall clock.
+    pub jobs: u64
+    pub wall_ms: f64
+    pub megapixels_per_second: f64
+}
+
+/// Paths under `dir`, relative to it, of every file in it and in the folders below.
+priv fn walk(dir: str, prefix: str, mut pictures: Vec<str>, mut skipped: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    entries.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
+    for e in entries {
+        let rel = if prefix.is_empty() { e.name.clone() } else { std.path.join(prefix, e.name) }
+        if e.kind == std.sys.FileKind.Dir {
+            walk(std.path.join(dir, e.name), rel, mut pictures, mut skipped)?
+        } else if e.kind == std.sys.FileKind.File && is_picture_name(e.name) {
+            pictures.push(rel)
+        } else {
+            skipped.push(rel)
+        }
+    }
+}
+
+/// One picture of a batch: where it is read from and where it goes.
+priv struct Job {
+    input: str
+    output: str
+}
+
+priv enum Outcome {
+    Done(Report),
+    Failed(Failure),
+}
+
+/// Compresses every picture under `in_dir` into the same place under `out_dir`, `jobs` at a
+/// time (0 for as many as the task pool is wide). Folders are followed; files whose names do
+/// not end like a picture are listed in `Batch.skipped`.
+///
+/// An output keeps its input's name with the extension of the format written. When two inputs
+/// would then collide (`a.png` and `a.jpg`), the later one keeps its old extension in its
+/// name: `a-jpg.jpg`. Fails only when `in_dir` cannot be listed; a picture that fails is in
+/// `Batch.failed` and the rest go on.
+pub fn batch(in_dir: str, out_dir: str, options: Options, jobs: u64) -> Batch needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+    let started = std.perf.now_ns()
+    let pictures: Vec<str> = []
+    let skipped: Vec<str> = []
+    walk(in_dir, "", mut pictures, mut skipped) catch {
+        std.sys.IoError { kind, path } => fail Failure { input: path, why: "cannot list: ${io_words(kind)}" }
+    }
+    let taken: Set<str> = Set.new()
+    let work: Vec<Job> = []
+    for rel in pictures {
+        let stem: str = rel[0..extension_at(rel)].clone()
+        if !taken.insert(stem.clone()) {
+            stem.push("-")
+            stem.push(extension_of(rel))
+            let _ = taken.insert(stem.clone())
+        }
+        // The extension here is a placeholder under `Auto`; `compress_file` sets the real one.
+        let named = with_extension(stem, target_extension(options.target) ?? "out")
+        work.push(Job { input: std.path.join(in_dir, rel), output: std.path.join(out_dir, named) })
+    }
+    let width = if jobs == 0 { std.tasks.Tasks.width() } else { jobs }
+    let at_once = std.num.max(1, std.num.min(width, work.len()))
+    let outcomes: Vec<Outcome> = std.tasks.for_n_bounded(work.len(), at_once) { i =>
+        try { Outcome.Done(compress_file(work[i].input, work[i].output, options)?) } catch {
+            Failure { input, why } => Outcome.Failed(Failure { input, why })
+        }
+    }
+    let files: Vec<Report> = []
+    let failed: Vec<Failure> = []
+    let in_bytes: u64 = 0
+    let out_bytes: u64 = 0
+    let megapixels: f64 = 0.0
+    for o in move outcomes {
+        match move o {
+            .Done(r) => {
+                in_bytes += r.in_bytes
+                out_bytes += r.out_bytes
+                megapixels += r.in_width.to_f64() * r.in_height.to_f64() / 1000000.0
+                files.push(r)
+            }
+            .Failed(f) => failed.push(f),
+        }
+    }
+    let finished = std.perf.now_ns()
+    let seconds = (finished - started).to_f64() / 1000000000.0
+    Batch {
+        input: in_dir.clone()
+        output: out_dir.clone()
+        files
+        failed
+        skipped
+        in_bytes
+        out_bytes
+        ratio: round_to(in_bytes.to_f64() / std.num.max(1, out_bytes).to_f64(), 2)
+        saved_percent: round_to(100.0 - 100.0 * out_bytes.to_f64() / std.num.max(1, in_bytes).to_f64(), 1)
+        megapixels: round_to(megapixels, 3)
+        jobs: at_once
+        wall_ms: millis(started, finished)
+        megapixels_per_second: if seconds > 0.0 { round_to(megapixels / seconds, 1) } else { 0.0 }
+    }
+}

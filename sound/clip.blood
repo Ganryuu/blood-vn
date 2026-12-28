@@ -1,0 +1,115 @@
+/// `sound`: prepares soundtracks and voice lines for stories.
+///
+/// Files arrive at any loudness, sample rate and length; this package makes them consistent and
+/// small. Everything in memory is a [[Clip]]. The files `clip`, `codec`, `meter`, `dsp`,
+/// `resample` and `chain` take no host access, so they run in tests as they run in the
+/// program; `files.blood` is where sounds are read from and written to disk.
+namespace sound
+
+/// Why a sound could not be read, changed or written, in words for whoever asked.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// How one sample is stored in a file.
+@derive(Copy, Eq, Show)
+pub enum Depth {
+    /// 16-bit signed integers.
+    Pcm16
+    /// 24-bit signed integers.
+    Pcm24
+    /// 32-bit floats. WAV only: FLAC holds integers.
+    Float32
+}
+
+/// The bits one sample takes in a file.
+pub fn Depth.bits(d: Depth) -> u64 {
+    match d {
+        .Pcm16 => 16
+        .Pcm24 => 24
+        .Float32 => 32
+    }
+}
+
+/// Reads "16", "24" or "32f" ("32" and "float" also mean floats).
+pub fn Depth.from_name(name: str) -> Option<Depth> {
+    if name == "16" { return .Some(.Pcm16) }
+    if name == "24" { return .Some(.Pcm24) }
+    if name == "32f" || name == "32" || name == "float" { return .Some(.Float32) }
+    .None
+}
+
+/// A sound in memory: 32-bit float samples in stereo frames, `[L0, R0, L1, R1, ...]`.
+///
+/// Blood's `audio` package works on stereo buffers, so a one-channel sound is held with the same
+/// signal on both sides. `channels` remembers that it is one channel: it is then measured and
+/// written as one.
+pub struct Clip {
+    pub audio: audio.Buffer
+    /// 1 or 2: how many channels the sound has when it is measured or written.
+    pub channels: u8
+    /// How the samples were stored where they came from, kept as the default for writing.
+    pub depth: Depth
+    /// The bits per sample of the file it was read from; 0 for a sound made in memory. This
+    /// can differ from `depth`: an 8-bit file is written back at 16.
+    pub file_bits: u8 = 0
+}
+
+/// A stereo sound from interleaved frames. An odd trailing sample is dropped.
+pub fn Clip.from_stereo(rate: u32, move samples: Vec<f32>) -> Clip {
+    if samples.len() % 2 == 1 { samples.truncate(samples.len() - 1) }
+    Clip { audio: audio.Buffer { sample_rate: rate, samples }, channels: 2, depth: .Float32 }
+}
+
+/// A one-channel sound from its samples.
+pub fn Clip.from_mono(rate: u32, mono: [f32]) -> Clip {
+    let samples: Vec<f32> = Vec.with_capacity(mono.len() * 2)
+    for x in mono {
+        samples.push(x)
+        samples.push(x)
+    }
+    Clip { audio: audio.Buffer { sample_rate: rate, samples }, channels: 1, depth: .Float32 }
+}
+
+/// Stereo frames in the sound.
+pub fn Clip.frames(c: Clip) -> u64 {
+    c.audio.samples.len() / 2
+}
+
+/// Samples per second.
+pub fn Clip.rate(c: Clip) -> u32 {
+    c.audio.sample_rate
+}
+
+/// Length in seconds.
+pub fn Clip.seconds(c: Clip) -> f64 {
+    if c.audio.sample_rate == 0 { return 0.0 }
+    c.frames().to_f64() / c.audio.sample_rate.to_f64()
+}
+
+/// The frame count of `ms` milliseconds at this sound's rate, rounded.
+pub fn Clip.ms_to_frames(c: Clip, ms: f64) -> u64 {
+    if !(ms > 0.0) { return 0 }
+    (ms * 0.001 * c.audio.sample_rate.to_f64() + 0.5).to_u64()
+}
+
+/// Milliseconds that `frames` frames last at this sound's rate.
+pub fn Clip.frames_to_ms(c: Clip, frames: u64) -> f64 {
+    if c.audio.sample_rate == 0 { return 0.0 }
+    frames.to_f64() * 1000.0 / c.audio.sample_rate.to_f64()
+}
+
+/// Decibels to a linear factor, exactly (`audio.db_to_lin` is a fast approximation).
+pub fn db_to_gain(db: f64) -> f64 {
+    std.f64.pow(10.0, db / 20.0)
+}
+
+/// A linear amplitude in decibels; silence is [[FLOOR_DB]].
+pub fn gain_to_db(amp: f64) -> f64 {
+    if !(amp > 1.0e-7) { return FLOOR_DB }
+    20.0 * std.f64.log10(amp)
+}
+
+/// What a level reads when there is nothing to measure.
+pub const FLOOR_DB: f64 = -140.0

@@ -1,0 +1,11 @@
+/// `crawl`: the web crawler: fetches pages fast and politely, and reports their links and media.
+Package {
+    name: "crawl"
+    version: "0.1.0"
+    entry: "crawl.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "html", source: .Blood }
+    ]
+}

@@ -1,0 +1,198 @@
+// Kernel: resample_frames runs audio.PolyphaseResampler's filter bank as SIMD dot products over a table of where each output frame reads.
+// Reference: sound/resample_tests.blood#reference
+// Test: sound/resample_tests.blood#the fast resampler matches audio.PolyphaseResampler frame for frame
+/// Sample-rate conversion with the filter bank of Blood's `audio.PolyphaseResampler`, a
+/// Blackman-windowed sinc with 32 lobes going up and 48 going down.
+///
+/// `audio` evaluates the bank one output frame at a time, in doubles, working out the position
+/// with three divisions and clamping every tap at the edges. Here the same weights are laid
+/// out so that one frame is a handful of eight-wide multiply-adds over the interleaved input,
+/// and the position comes from a table of one period of the ratio. Frames near the two ends,
+/// where taps would fall outside the sound, are left to `audio`.
+namespace sound
+
+/// Longest period of a rate ratio that gets a table. Ordinary ratios are far shorter (160
+/// output frames for 44.1 to 48 kHz); a ratio with a longer one is resampled by `audio`.
+priv const MAX_PERIOD: u64 = 65536
+
+/// A filter bank laid out for the wide loop.
+priv struct Taps {
+    priv bank: audio.PolyphaseResampler
+    /// Samples in one row: each weight twice, left and right, padded with zeros to whole
+    /// vectors of eight.
+    priv stride: u64
+    /// `(phases + 1)` rows of `stride` samples.
+    priv rows: Vec<f32>
+    /// Output frames after which the positions repeat, and the input frames that takes.
+    priv period: u64
+    priv advance: u64
+    /// For each output frame of one period: the input frame it sits on, the row of its phase,
+    /// and how far it is towards the next row.
+    priv offset: Vec<u32>
+    priv row: Vec<u32>
+    priv blend: Vec<f32>
+}
+
+priv fn rate_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+/// Lays out the bank for `from` to `to`, or `.None` when the ratio's period is too long.
+priv fn taps_for(from: u32, to: u32) -> Option<Taps> {
+    let bank = audio.PolyphaseResampler.new(from, to)
+    let inp = from.to_u64()
+    let den = to.to_u64()
+    let g = rate_gcd(inp, den)
+    let period = den / g
+    if period > MAX_PERIOD || bank.radius == 0 { return .None }
+    let width = bank.radius * 2
+    let stride = (width + 3) / 4 * 8
+    let rows: Vec<f32> = Vec.filled((bank.phases + 1) * stride, 0.0f32)
+    for p in 0..(bank.phases + 1) {
+        for j in 0..width {
+            let w = bank.weights[p * width + j]
+            rows[p * stride + j * 2] = w
+            rows[p * stride + j * 2 + 1] = w
+        }
+    }
+    let offset: Vec<u32> = Vec.with_capacity(period)
+    let row: Vec<u32> = Vec.with_capacity(period)
+    let blend: Vec<f32> = Vec.with_capacity(period)
+    for r in 0..period {
+        // The same arithmetic as `audio.PolyphaseResampler.sample_stereo`, for output frame `r`.
+        let at = r * inp
+        let phase = (at % den) * bank.phases
+        offset.push((at / den).to_u32())
+        row.push((phase / den).to_u32())
+        blend.push(((phase % den).to_f64() / den.to_f64()).to_f32())
+    }
+    .Some(Taps { bank: move bank, stride, rows, period, advance: inp / g, offset, row, blend })
+}
+
+/// The dot product of one row of weights with the input under it: eight sums, left in the
+/// even lanes and right in the odd. Four sums run side by side, so one multiply-add does not
+/// wait for the one before it. Both slices are one row long, a whole number of eights.
+@inline(always)
+priv fn dot(x: [f32], w: [f32]) -> simd<f32, 8> {
+    let n = std.num.min(x.len(), w.len())
+    let a = std.simd.f32x8.splat(0.0)
+    let b = std.simd.f32x8.splat(0.0)
+    let c = std.simd.f32x8.splat(0.0)
+    let d = std.simd.f32x8.splat(0.0)
+    let k: u64 = 0
+    while k + 32 <= n {
+        a = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, k), std.simd.f32x8.load_slice(w, k), a)
+        b = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, k + 8), std.simd.f32x8.load_slice(w, k + 8), b)
+        c = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, k + 16), std.simd.f32x8.load_slice(w, k + 16), c)
+        d = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, k + 24), std.simd.f32x8.load_slice(w, k + 24), d)
+        k += 32
+    }
+    while k + 8 <= n {
+        a = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, k), std.simd.f32x8.load_slice(w, k), a)
+        k += 8
+    }
+    std.simd.f32x8.add(std.simd.f32x8.add(a, b), std.simd.f32x8.add(c, d))
+}
+
+/// Fills `out` with the output frames that start at frame `first`, from the `frames` input
+/// frames of interleaved stereo `src`.
+priv fn resample_frames(p: Taps, src: [f32], frames: u64, first: u64, mut out: [f32]) {
+    let radius = p.bank.radius
+    let reach = p.stride / 2
+    let rows: [f32] = p.rows
+    let whole = first / p.period
+    let r = first % p.period
+    let base = whole * p.advance
+    for i in 0..(out.len() / 2) {
+        let offset = base + p.offset[r].to_u64()
+        // Tap `j` reads input frame `offset + j + 1 - radius`; the padded row reads `reach` of them.
+        if offset + 1 >= radius && offset + 1 - radius + reach <= frames {
+            let at = (offset + 1 - radius) * 2
+            let x: [f32] = src[at..at + p.stride]
+            let row = p.row[r].to_u64() * p.stride
+            let acc = dot(x, rows[row..row + p.stride])
+            let t = p.blend[r]
+            if t > 0.0 {
+                let next = dot(x, rows[row + p.stride..row + p.stride * 2])
+                acc = std.simd.f32x8.fma(std.simd.f32x8.sub(next, acc), std.simd.f32x8.splat(t), acc)
+            }
+            let lanes = std.simd.f32x8.to_array(acc)
+            out[i * 2] = lanes[0] + lanes[2] + lanes[4] + lanes[6]
+            out[i * 2 + 1] = lanes[1] + lanes[3] + lanes[5] + lanes[7]
+        } else {
+            let (l, right) = p.bank.sample_stereo(src, 0, frames, first + i)
+            out[i * 2] = l
+            out[i * 2 + 1] = right
+        }
+        r += 1
+        if r == p.period {
+            r = 0
+            base += p.advance
+        }
+    }
+}
+
+/// Fills `out` one frame at a time with `audio`'s own evaluation: the fallback for ratios
+/// with no table.
+priv fn resample_plain(bank: audio.PolyphaseResampler, src: [f32], frames: u64, first: u64, mut out: [f32]) {
+    for i in 0..(out.len() / 2) {
+        let (l, r) = bank.sample_stereo(src, 0, frames, first + i)
+        out[i * 2] = l
+        out[i * 2 + 1] = r
+    }
+}
+
+/// Rates outside this are refused: nothing a story plays needs them.
+priv const MIN_RATE: u32 = 8000
+priv const MAX_RATE: u32 = 384000
+
+priv fn check_rate(c: Clip, rate: u32) fails { Error } {
+    if rate < MIN_RATE || rate > MAX_RATE { fail Error { message: "a sample rate of $rate Hz is outside $MIN_RATE to $MAX_RATE" } }
+    if c.rate() == 0 { fail Error { message: "the sound has no sample rate" } }
+}
+
+/// Changes the sample rate, on the calling thread. Going down, what the new rate cannot hold
+/// is filtered out first.
+pub fn resample(mut c: Clip, rate: u32) fails { Error } {
+    check_rate(c, rate)?
+    if rate == c.rate() { return }
+    let frames = c.frames()
+    let out: Vec<f32> = Vec.filled(audio.resampled_frames(frames, c.rate(), rate) * 2, 0.0f32)
+    match taps_for(c.rate(), rate) {
+        .Some(p) => resample_frames(p, c.audio.samples, frames, 0, mut out.view_of_mut())
+        .None => resample_plain(audio.PolyphaseResampler.new(c.rate(), rate), c.audio.samples, frames, 0, mut out.view_of_mut())
+    }
+    c.audio = audio.Buffer { sample_rate: rate, samples: move out }
+}
+
+/// Output frames each task resamples: small enough that the threads share the work evenly.
+priv const RESAMPLE_CHUNK: u64 = 16384
+
+/// [[resample]] on every thread the scheduler has. Each output frame depends only on the
+/// input, so the samples are the same whatever the thread count.
+pub fn resample_par(mut c: Clip, rate: u32) needs { std.tasks.Tasks } fails { Error } {
+    check_rate(c, rate)?
+    if rate == c.rate() { return }
+    let frames = c.frames()
+    let out: Vec<f32> = Vec.filled(audio.resampled_frames(frames, c.rate(), rate) * 2, 0.0f32)
+    let src: [f32] = c.audio.samples
+    match taps_for(c.rate(), rate) {
+        .Some(p) => std.tasks.par_for_chunks_mut(mut out.view_of_mut(), RESAMPLE_CHUNK * 2, { (k: u64, mut part: [f32]) -> () =>
+            resample_frames(p, src, frames, k * RESAMPLE_CHUNK, mut part)
+        })
+        .None => {
+            let bank = audio.PolyphaseResampler.new(c.rate(), rate)
+            std.tasks.par_for_chunks_mut(mut out.view_of_mut(), RESAMPLE_CHUNK * 2, { (k: u64, mut part: [f32]) -> () =>
+                resample_plain(bank, src, frames, k * RESAMPLE_CHUNK, mut part)
+            })
+        }
+    }
+    c.audio = audio.Buffer { sample_rate: rate, samples: move out }
+}

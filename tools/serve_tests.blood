@@ -1,0 +1,453 @@
+/// The tools called as the server calls them, on real files in a temporary folder, and the web
+/// tools against a small site served from inside the test on 127.0.0.1. Nothing here leaves
+/// the machine.
+namespace tools
+
+/// The first text block of a result: the sentence, or the reason for an error.
+priv fn said(r: mcp.Tool.Result) -> str {
+    if r.content.len() > 0 && r.content[0] is .Text(text) { return text.clone() }
+    ""
+}
+
+/// The structured content of a result; an empty object when it has none.
+priv fn facts(r: mcp.Tool.Result) -> std.json.Value fails { std.json.Bad } {
+    match r.structured {
+        .Some(obj) => std.json.Value.parse(obj.as_str())?
+        .None => std.json.Value.parse("{}")?
+    }
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? ""
+        .None => ""
+    }
+}
+
+priv fn number_at(v: std.json.Value, key: str) -> u64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_u64() ?? 0
+        .None => 0
+    }
+}
+
+/// A gradient with a little grain: stands in for a painted background.
+priv fn sample_png(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            pixels.push((x * 255 / w).to_u8())
+            pixels.push(((x + y) * 255 / (w + h)).to_u8())
+            pixels.push((255 - y * 255 / h).to_u8())
+            pixels.push(255)
+        }
+    }
+    image.png_encode(image.Image { w, h, pixels })?
+}
+
+/// A sine wave with half a second of silence before and after it.
+priv fn sample_voice(rate: u32, seconds: f64) -> sound.Clip {
+    let quiet = (rate / 2).to_u64()
+    let n = (seconds * rate.to_f64()).to_u64()
+    let x: Vec<f32> = Vec.with_capacity(n + quiet * 2)
+    for _ in 0..quiet { x.push(0.0) }
+    for i in 0..n { x.push((0.1 * std.f64.sin(std.f64.TAU * 220.0 * i.to_f64() / rate.to_f64())).to_f32()) }
+    for _ in 0..quiet { x.push(0.0) }
+    sound.Clip.from_mono(rate, x)
+}
+
+/// A desk on a fresh folder: `root/` for files and `data/` for words.
+priv fn desk_in(tmp: std.test.TempDir) -> Desk needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let root = std.path.join(tmp.path(), "root")
+    std.sys.Fs.make_dir_all(root)?
+    Desk { root: Root.open(root)?, data: std.path.join(tmp.path(), "data") }
+}
+
+test "a picture is described, then compressed into the folder under the name its format gives it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("tools-pix")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+        std.sys.Fs.make_dir_all(std.path.join(desk.root.dir, "raw"))?
+        std.sys.Fs.write(std.path.join(desk.root.dir, "raw/hill.png"), sample_png(320, 180)?)?
+
+        let info = answer_pictures(desk, "image_info", r#"{"path":"raw/hill.png"}"#)
+        assert !info.is_error() && said(info).starts_with("raw/hill.png: png 320x180,")
+        let seen = facts(info)?
+        assert text_at(seen, "path") == "raw/hill.png" && text_at(seen, "format") == "png"
+        assert number_at(seen, "width") == 320 && number_at(seen, "height") == 180
+
+        // Auto picks the format, so the extension that was asked for is not the one written.
+        let done = answer_pictures(desk, "compress_image", r#"{"input":"raw/hill.png","output":"assets/bg/hill.png","max_width":160}"#)
+        assert !done.is_error()
+        let report = facts(done)?
+        let output = text_at(report, "output")
+        assert output.starts_with("assets/bg/hill.") && text_at(report, "input") == "raw/hill.png"
+        assert number_at(report, "width") == 160 && number_at(report, "height") == 90
+        let written = std.sys.Fs.read(std.path.join(desk.root.dir, output))?
+        assert written.len() == number_at(report, "bytes")
+        let back = image.decode(written, image.Caps.default())?
+        assert back.w == 160 && back.h == 90
+        assert said(done).starts_with("Wrote $output: ")
+
+        // A fixed format is written exactly where it was told.
+        let fixed = answer_pictures(desk, "compress_image", r#"{"input":"raw/hill.png","output":"assets/hill-small.jpg","format":"jpeg","quality":80,"max_height":90}"#)
+        assert !fixed.is_error() && text_at(facts(fixed)?, "output") == "assets/hill-small.jpg" && text_at(facts(fixed)?, "format") == "jpeg"
+        assert std.sys.Fs.exists(std.path.join(desk.root.dir, "assets/hill-small.jpg"))?
+    }
+}
+
+test "a picture tool that cannot do its work answers with a tool error that says why" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("tools-pix")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+        std.sys.Fs.write(std.path.join(desk.root.dir, "hill.png"), sample_png(64, 64)?)?
+        std.sys.Fs.write(std.path.join(desk.root.dir, "notes.png"), std.bytes.of_str("not a picture"))?
+        std.sys.Fs.write(std.path.join(tmp.path(), "outside.png"), sample_png(8, 8)?)?
+        std.sys.Fs.symlink(std.path.join(tmp.path(), "outside.png"), std.path.join(desk.root.dir, "link.png"))?
+
+        let missing = answer_pictures(desk, "image_info", r#"{"path":"nowhere.png"}"#)
+        assert missing.is_error() && said(missing) == "nowhere.png cannot be read: there is no such file or folder"
+        assert missing.structured is .None
+        let wrong = answer_pictures(desk, "image_info", r#"{"path":"notes.png"}"#)
+        assert wrong.is_error() && said(wrong).starts_with("notes.png: cannot decode")
+        let typo = answer_pictures(desk, "compress_image", r#"{"input":"hill.png","output":"out.png","maxWidth":10}"#)
+        assert typo.is_error() && said(typo).starts_with("the arguments are not what this tool takes")
+        let gif = answer_pictures(desk, "compress_image", r#"{"input":"hill.png","output":"out.gif","format":"gif"}"#)
+        assert gif.is_error() && said(gif).contains("must be one of auto, jpeg, png, png8, webp")
+
+        // Out of the folder by `..`, by an absolute path and by a link: read and write alike.
+        let up = answer_pictures(desk, "image_info", r#"{"path":"../outside.png"}"#)
+        assert up.is_error() && said(up).contains("outside the tool folder")
+        let abs = answer_pictures(desk, "image_info", "{\"path\":\"${std.path.join(tmp.path(), "outside.png")}\"}")
+        assert abs.is_error() && said(abs).contains("outside the tool folder")
+        let link = answer_pictures(desk, "image_info", r#"{"path":"link.png"}"#)
+        assert link.is_error() && said(link).contains("through a symbolic link")
+        let before = std.sys.Fs.read(std.path.join(tmp.path(), "outside.png"))?
+        let over = answer_pictures(desk, "compress_image", r#"{"input":"hill.png","output":"link.png","format":"png"}"#)
+        assert over.is_error() && said(over).contains("through a symbolic link")
+        let away = answer_pictures(desk, "compress_image", r#"{"input":"hill.png","output":"../escaped.png"}"#)
+        assert away.is_error() && said(away).contains("outside the tool folder")
+        assert std.sys.Fs.read(std.path.join(tmp.path(), "outside.png"))? == before
+        assert !(std.sys.Fs.exists(std.path.join(tmp.path(), "escaped.png"))?)
+        assert !(std.sys.Fs.exists(std.path.join(tmp.path(), "escaped.jpg"))?)
+    }
+}
+
+test "a voice line is measured, prepared and laid over music" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("tools-sound")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+        let _ = sound.save(std.path.join(desk.root.dir, "raw/line.wav"), sample_voice(24000, 1.0), sound.Depth.Pcm16)?
+        let _ = sound.save(std.path.join(desk.root.dir, "raw/theme.wav"), sample_voice(24000, 3.0), sound.Depth.Pcm16)?
+
+        let info = answer_sound(desk, "audio_info", r#"{"path":"raw/line.wav"}"#)
+        assert !info.is_error() && said(info).starts_with("raw/line.wav (wav, 24000 Hz, 1 channel, 2.000 s, ")
+        let .Some(input) = facts(info)?.get_view("input") else { assert false; return }
+        assert text_at(input, "path") == "raw/line.wav" && number_at(input, "rate") == 24000
+
+        let voice = answer_sound(desk, "prepare_voice", r#"{"input":"raw/line.wav","output":"assets/voice/line.flac"}"#)
+        assert !voice.is_error() && said(voice).starts_with("Wrote assets/voice/line.flac (flac, 24000 Hz, 1 channel, ")
+        let report = facts(voice)?
+        let .Some(output) = report.get_view("output") else { assert false; return }
+        assert text_at(output, "path") == "assets/voice/line.flac" && text_at(output, "format") == "flac"
+        // The silence at both ends is gone and the line is at the voice level.
+        let .Some(seconds) = output.get_view("seconds") else { assert false; return }
+        assert (seconds.as_f64() ?? 9.0) < 1.2
+        let .Some(lufs) = output.get_view("lufs") else { assert false; return }
+        assert std.f64.abs((lufs.as_f64() ?? 0.0) + 16.0) < 0.2
+        assert sound.load(std.path.join(desk.root.dir, "assets/voice/line.flac"))?.clip.channels == 1u8
+
+        let bed = answer_sound(desk, "prepare_soundtrack", r#"{"input":"raw/theme.wav","output":"assets/theme.flac","loop_ms":500}"#)
+        assert !bed.is_error() && std.sys.Fs.exists(std.path.join(desk.root.dir, "assets/theme.flac"))?
+        let mix = answer_sound(desk, "mix_voice_over_music", r#"{"music":"assets/theme.flac","voice":"assets/voice/line.flac","output":"preview.wav","at_ms":500}"#)
+        assert !mix.is_error() && std.sys.Fs.exists(std.path.join(desk.root.dir, "preview.wav"))?
+        assert said(mix).starts_with("Wrote preview.wav (wav, ") && said(mix).contains(", with assets/voice/line.flac (flac, ")
+
+        // What the library refuses comes back as a tool error, in the agent's own paths.
+        let same = answer_sound(desk, "prepare_voice", r#"{"input":"raw/line.wav","output":"raw/line.wav"}"#)
+        assert same.is_error() && said(same).contains("is the file being read") && !said(same).contains(desk.root.dir)
+        let mp3 = answer_sound(desk, "prepare_voice", r#"{"input":"raw/line.wav","output":"line.mp3"}"#)
+        assert mp3.is_error() && said(mp3) == "line.mp3: the output must end in .wav or .flac"
+        let away = answer_sound(desk, "prepare_voice", r#"{"input":"raw/line.wav","output":"../line.flac"}"#)
+        assert away.is_error() && said(away).contains("outside the tool folder")
+        assert !(std.sys.Fs.exists(std.path.join(tmp.path(), "line.flac"))?)
+    }
+}
+
+test "a word is saved, listed and ranked, in the data folder and nowhere else" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("tools-words")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+
+        // Reading the list of a reader who has saved nothing creates nothing.
+        let none = answer_words(desk, "saved_words", "{}")
+        assert !none.is_error() && number_at(facts(none)?, "total") == 0
+        assert !(std.sys.Fs.exists(desk.data)?)
+        let empty = answer_words(desk, "hardest_words", "{}")
+        assert !empty.is_error() && said(empty) == "No words are saved yet." && text_at(facts(empty)?, "practise") == ""
+
+        let first = answer_words(desk, "save_word", r#"{"word":"{約束|やくそく}","reading":"やくそく","meaning":"promise, vow","sentence":"約束を守る。","story":"last-sky"}"#)
+        assert !first.is_error() && said(first) == "Saved 約束 (やくそく): promise, vow"
+        let row = facts(first)?
+        assert text_at(row, "word") == "約束" && text_at(row, "story") == "last-sky" && number_at(row, "saved_at") > 1_700_000_000
+        let second = answer_words(desk, "save_word", r#"{"word":"守る","reading":"まもる","meaning":"to protect"}"#)
+        assert !second.is_error()
+
+        let list = answer_words(desk, "saved_words", r#"{"limit":1}"#)
+        let listed = facts(list)?
+        assert number_at(listed, "total") == 2
+        let .Some(shown) = listed.get_view("words") else { assert false; return }
+        assert shown.len() == 1
+
+        // The same table the app reads: count a miss there, and the ranking here follows.
+        {
+            let s = words.Saved.open(desk.data)?
+            defer s.close()?
+            let _ = s.missed("守る", 1_800_000_000)?
+        }
+        let hard = answer_words(desk, "hardest_words", r#"{"n":5}"#)
+        assert !hard.is_error()
+        assert text_at(facts(hard)?, "practise") == "守る:まもる:to protect,約束:やくそく:promise; vow"
+        assert said(hard) == "Words to practise: 守る:まもる:to protect,約束:やくそく:promise; vow"
+
+        // Nothing was written under the tool folder.
+        assert std.sys.Fs.list(desk.root.dir)?.len() == 0
+    }
+}
+
+test "with no dictionary installed a lookup says how to install one" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("tools-words")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+        let look = answer_words(desk, "lookup_word", r#"{"term":"約束"}"#)
+        assert look.is_error() && said(look).contains("no dictionary is installed") && said(look).contains("blood-vn-words import")
+        let scan = answer_words(desk, "scan_text", r#"{"text":"町は守られた。","at":2}"#)
+        assert scan.is_error() && said(scan).contains("no dictionary is installed")
+        let blank = answer_words(desk, "lookup_word", r#"{"term":"  "}"#)
+        assert blank.is_error() && said(blank).starts_with("term is empty")
+        // A word can still be saved; it just has no reading to borrow.
+        let saved = answer_words(desk, "save_word", r#"{"word":"約束"}"#)
+        assert !saved.is_error() && text_at(facts(saved)?, "reading") == ""
+    }
+}
+
+/// A dictionary of four words in Yomitan's format, installed in the desk's data folder.
+priv fn install_dictionary(desk: Desk) needs { std.sys.Fs } fails { zip.Error, words.Problem, std.sys.IoError } {
+    let a = zip.Archive.new()
+    a.put("index.json", r#"{"title": "Tiny Test", "format": 3, "revision": "r1", "sequenced": true}"#, .Deflated)?
+    a.put("term_bank_1.json", r#"[
+["守る", "まもる", "1 v5r vt", "v5", 100, ["to protect; to guard", "to keep (a promise)"], 10, "P"],
+["約束", "やくそく", "n vs", "", 90, ["promise; agreement\nused of appointments too"], 20, ""],
+["町", "まち", "n", "", 80, ["town"], 30, ""],
+["は", "", "prt", "", 70, ["marks the topic"], 40, ""]
+]"#, .Deflated)?
+    let file = "${desk.data}.zip"
+    std.sys.Fs.write(file, zip.Archive.to_bytes(a))?
+    let _ = words.import_zip(desk.data, file, words.ImportOptions {})?
+}
+
+test "a word is looked up, found in a sentence with its inflection undone, and saved from the dictionary" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("tools-dict")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+        install_dictionary(desk)?
+
+        let look = answer_words(desk, "lookup_word", r#"{"term":"約束"}"#)
+        assert !look.is_error() && said(look) == "1 entry for 約束. First: 約束 (やくそく): promise; agreement."
+        let .Some(entries) = facts(look)?.get_view("entries") else { assert false; return }
+        assert entries.len() == 1
+        let .Some(entry) = entries.at_view(0) else { assert false; return }
+        assert text_at(entry, "reading") == "やくそく" && text_at(entry, "dictionary") == "Tiny Test" && text_at(entry, "tags") == "n vs"
+        // By its reading, and with story markup around it.
+        assert said(answer_words(desk, "lookup_word", r#"{"term":"まもる"}"#)).starts_with("1 entry for まもる. First: 守る (まもる)")
+        assert said(answer_words(desk, "lookup_word", r#"{"term":"{守|まも}る","limit":1}"#)).starts_with("1 entry for 守る.")
+        let absent = answer_words(desk, "lookup_word", r#"{"term":"守られた"}"#)
+        assert !absent.is_error() && said(absent).contains("use scan_text")
+
+        // 町は守られた。 with furigana: character 2 is where 守られた begins once markup is gone.
+        let scan = answer_words(desk, "scan_text", r#"{"text":"{町|まち}は{守|まも}られた。","at":2}"#)
+        assert !scan.is_error()
+        assert said(scan) == "守られた is 守る (passive, past). First entry: 守る (まもる): to protect; to guard."
+        let found = facts(scan)?
+        assert text_at(found, "text") == "町は守られた。" && number_at(found, "at") == 2
+        let .Some(hits) = found.get_view("hits") else { assert false; return }
+        let .Some(hit) = hits.at_view(0) else { assert false; return }
+        assert text_at(hit, "text") == "守られた" && text_at(hit, "base") == "守る" && number_at(hit, "chars") == 4
+        let start = answer_words(desk, "scan_text", r#"{"text":"町は守られた。"}"#)
+        assert said(start).starts_with("町 is a word as written.")
+        let stop = answer_words(desk, "scan_text", r#"{"text":"町は守られた。","at":6}"#)
+        assert !stop.is_error() && said(stop).starts_with("No word starts at character 6")
+        let past = answer_words(desk, "scan_text", r#"{"text":"町","at":99}"#)
+        assert !past.is_error() && said(past).starts_with("No word starts at character 1")
+
+        // Saving with only the word borrows the reading and the first line of the meaning.
+        let saved = answer_words(desk, "save_word", r#"{"word":"約束","sentence":"約束を守る。"}"#)
+        assert !saved.is_error() && said(saved) == "Saved 約束 (やくそく): promise; agreement"
+        let hard = answer_words(desk, "hardest_words", "{}")
+        assert text_at(facts(hard)?, "practise") == "約束:やくそく:promise; agreement"
+    }
+}
+
+priv const INITIALIZE: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
+
+test "a call that arrives over the protocol is answered over it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.with_prefix("tools-mcp")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+        let session = mcp.Session.new(mcp.Session.Config.new("blood-vn-tools", "test"), catalog()?)?
+        assert session.feed(INITIALIZE) is .None
+        assert session.take_outbound().len() == 1
+        let _ = session.feed(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+
+        // The session lists the tools itself.
+        assert session.feed(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#) is .None
+        let listed = session.take_outbound()
+        assert listed.len() == 1
+        let list = std.json.Value.parse_bytes(listed[0].bytes.view_of())?
+        let .Some(result) = list.get_view("result") else { assert false; return }
+        let .Some(offered) = result.get_view("tools") else { assert false; return }
+        assert offered.len() == specs().len()
+
+        let event = session.feed(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_word","arguments":{"word":"約束","reading":"やくそく","meaning":"promise"}}}"#)
+        match move event {
+            .Some(.CallTool(call)) => {
+                assert call.name == "save_word"
+                assert session.reply_tool(call.id, answer_words(desk, call.name, call.arguments_raw)) == mcp.ReplyStatus.Queued
+            }
+            _ => assert false
+        }
+        let out = session.take_outbound()
+        assert out.len() == 1
+        let reply = std.json.Value.parse_bytes(out[0].bytes.view_of())?
+        assert number_at(reply, "id") == 3
+        let .Some(answer) = reply.get_view("result") else { assert false; return }
+        assert answer.get_view("isError") is .None
+        let .Some(structured) = answer.get_view("structuredContent") else { assert false; return }
+        assert text_at(structured, "word") == "約束" && text_at(structured, "meaning") == "promise"
+        let .Some(content) = answer.get_view("content") else { assert false; return }
+        assert content.len() == 2
+        let .Some(sentence) = content.at_view(0) else { assert false; return }
+        assert text_at(sentence, "type") == "text" && text_at(sentence, "text") == "Saved 約束 (やくそく): promise"
+
+        // A refused path comes back as a tool error in a normal reply, not as a protocol error.
+        let bad = session.feed(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"save_word","arguments":{"word":""}}}"#)
+        match move bad {
+            .Some(.CallTool(call)) => {
+                let _ = session.reply_tool(call.id, answer_words(desk, call.name, call.arguments_raw))
+            }
+            _ => assert false
+        }
+        let refused = session.take_outbound()
+        let wire = std.json.Value.parse_bytes(refused[0].bytes.view_of())?
+        let .Some(failed) = wire.get_view("result") else { assert false; return }
+        assert failed.get_view("isError") is .Some(flag) && flag.as_bool() == .Some(true)
+        assert wire.get_view("error") is .None
+
+        // A tool the catalogue does not have never reaches the tools.
+        assert session.feed(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_everything","arguments":{}}}"#) is .None
+        let unknown = std.json.Value.parse_bytes(session.take_outbound()[0].bytes.view_of())?
+        assert unknown.get_view("error").is_some()
+    }
+}
+
+/// The services the web tools need, as the program provides them.
+priv bundle TestNet = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, std.tasks.PoolTasks }
+
+/// What the site serves as a picture. The tools never look inside a download.
+priv const FILE_BODY: str = "not really a PNG, but bytes all the same"
+
+/// A site of two pages, a file, and a folder `robots.txt` closes.
+@derive(Copy)
+priv struct Site {
+    hits: u64
+}
+
+priv fn drop_site(move _site: Site) {}
+
+impl http.Handler for Site {
+    fn check_head(mut _site: Self, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool { true }
+
+    fn handle(mut site: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        site.hits += 1
+        let from = req.head.target.off.to_u64()
+        let path = std.text.from_utf8_lossy(rx[from..from + req.head.path_len.to_u64()])
+        match path {
+            "/" => http.write_bytes_response(mut tx, 200, "text/html; charset=utf-8", "<title>Free pictures</title><a href=\"/gallery\">gallery</a> <a href=\"/private/secret\">secret</a> <a href=\"/img/hill.png\">a file</a>", date, close)
+            "/gallery" => http.write_bytes_response(mut tx, 200, "text/html; charset=utf-8", "<title>Gallery</title><img src=\"/img/hill.png\" alt=\"A hill at dusk\"><img src=\"/img/town.png\"><audio src=\"/snd/theme.ogg\"></audio><p>Everything here is CC0.</p>", date, close)
+            "/private/secret" => http.write_bytes_response(mut tx, 200, "text/html", "<title>Secret</title>", date, close)
+            "/robots.txt" => http.write_bytes_response(mut tx, 200, "text/plain", "User-agent: *\nDisallow: /private/\n", date, close)
+            "/img/hill.png" => http.write_bytes_response(mut tx, 200, "image/png", FILE_BODY, date, close)
+            _ => http.write_bytes_response(mut tx, 404, "text/html", "<title>Not here</title>", date, close)
+        }
+    }
+}
+
+test "the web tools crawl a site and download from it, obeying its robots.txt" {
+    provide { TestNet, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.with_prefix("tools-web")?
+        defer tmp.close_quiet()
+        let local = Desk { allow_private: true, ..desk_in(tmp)? }
+        let strict = Desk { root: Root.open(local.root.dir)?, data: local.data.clone() }
+        let listeners = http.listen_shards(http.LOOPBACK, 0, 1)?
+        let port = listeners.port()
+        let borrowed = listeners.borrowed()
+        let stop: Atomic<bool> = Atomic.new(false)
+        let (crawled, fetched, secret, missing, escaped, refused) = scope {
+            let server = fork {
+                try http.serve_sharded_until<Site>(borrowed, stop, 2, { _ => Site { hits: 0 } }, { move site => drop_site(move site) })
+            }
+            let a = answer_web(local, "crawl_site", "{\"url\":\"http://127.0.0.1:$port/\",\"delay_ms\":250,\"max_media\":2}")
+            let b = answer_web(local, "download_file", "{\"url\":\"http://127.0.0.1:$port/img/hill.png\",\"path\":\"assets/bg/hill.png\"}")
+            let c = answer_web(local, "download_file", "{\"url\":\"http://127.0.0.1:$port/private/secret\",\"path\":\"secret.html\"}")
+            let d = answer_web(local, "download_file", "{\"url\":\"http://127.0.0.1:$port/none.png\",\"path\":\"none.png\"}")
+            let e = answer_web(local, "download_file", "{\"url\":\"http://127.0.0.1:$port/img/hill.png\",\"path\":\"../hill.png\"}")
+            // The same site through a server that was not started with --allow-private.
+            let f = answer_web(strict, "crawl_site", "{\"url\":\"http://127.0.0.1:$port/\"}")
+            stop.store(true, .Release)
+            let _ = server.join_ok()
+            (a, b, c, d, e, f)
+        }
+        listeners.close()
+        let _ = Atomic.into_inner(move stop)
+
+        assert !crawled.is_error()
+        let report = facts(crawled)?
+        assert number_at(report, "fetched") == 2 && number_at(report, "failed") == 0 && number_at(report, "media_found") == 4
+        let .Some(skipped) = report.get_view("skipped") else { assert false; return }
+        assert number_at(skipped, "by_robots_txt") == 1
+        let .Some(pages) = report.get_view("pages") else { assert false; return }
+        assert pages.len() == 2
+        let gallery_first = pages.at_view(0) is .Some(p) && text_at(p, "title") == "Gallery"
+        let .Some(gallery) = pages.at_view(if gallery_first { 0 } else { 1 }) else { assert false; return }
+        assert text_at(gallery, "title") == "Gallery" && number_at(gallery, "status") == 200 && number_at(gallery, "media_found") == 3
+        let .Some(media) = gallery.get_view("media") else { assert false; return }
+        assert media.len() == 2
+        let .Some(hill) = media.at_view(0) else { assert false; return }
+        assert text_at(hill, "url") == "http://127.0.0.1:$port/img/hill.png" && text_at(hill, "kind") == "image" && text_at(hill, "alt") == "A hill at dusk"
+        let .Some(hints) = gallery.get_view("hints") else { assert false; return }
+        assert hints.len() == 1
+        assert said(crawled).starts_with("Crawled 2 pages (2 answered, 0 failed)")
+
+        assert !fetched.is_error()
+        assert text_at(facts(fetched)?, "path") == "assets/bg/hill.png" && text_at(facts(fetched)?, "content_type") == "image/png"
+        let bytes = std.sys.Fs.read(std.path.join(local.root.dir, "assets/bg/hill.png"))?
+        assert bytes.len() == number_at(facts(fetched)?, "bytes") && bytes == std.bytes.of_str(FILE_BODY)
+
+        // robots.txt closes /private/ to a download too, a 404 writes nothing, and a path out
+        // of the folder is refused before the site is asked.
+        assert secret.is_error() && !(std.sys.Fs.exists(std.path.join(local.root.dir, "secret.html"))?)
+        assert missing.is_error() && said(missing).contains("answered HTTP 404; nothing was written")
+        assert !(std.sys.Fs.exists(std.path.join(local.root.dir, "none.png"))?)
+        assert escaped.is_error() && said(escaped).contains("outside the tool folder")
+        assert !(std.sys.Fs.exists(std.path.join(tmp.path(), "hill.png"))?)
+
+        assert refused.is_error() && said(refused).starts_with("nothing could be fetched from http://127.0.0.1:$port/")
+    }
+}

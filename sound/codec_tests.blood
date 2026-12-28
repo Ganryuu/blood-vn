@@ -1,0 +1,255 @@
+namespace sound
+
+/// Every 16-bit value that matters at the edges, then a spread of others.
+priv fn grid16() -> Vec<f32> {
+    let ints: Vec<i32> = [0, 1, -1, 2, -2, 32767, -32768, 32766, -32767, 12345, -23456, 255, 256, -256, -257]
+    let rng: u64 = 7
+    for _ in 0..4000 { ints.push((audio.rng_bipolar(mut rng) * 32767.0).to_i32()) }
+    [i.to_f32() / 32768.0 for i in ints]
+}
+
+priv fn grid24() -> Vec<f32> {
+    let ints: Vec<i32> = [0, 1, -1, 8388607, -8388608, 8388606, -8388607, 65536, -65537, 1234567, -7654321]
+    let rng: u64 = 11
+    for _ in 0..4000 { ints.push((audio.rng_bipolar(mut rng) * 8388607.0).to_i32()) }
+    [i.to_f32() / 8388608.0 for i in ints]
+}
+
+priv fn same_samples(a: Clip, b: Clip) -> bool {
+    if a.audio.samples.len() != b.audio.samples.len() { return false }
+    for i in 0..a.audio.samples.len() {
+        if std.f32.to_bits(a.audio.samples[i]) != std.f32.to_bits(b.audio.samples[i]) { return false }
+    }
+    true
+}
+
+test "16-bit WAV comes back bit for bit, in one channel and in two" {
+    let g = grid16()
+    let mono = Clip.from_mono(44100, g)
+    let bytes = encode(mono, .Wav, .Pcm16)?
+    // 44 bytes of header, then the integers themselves, little-endian.
+    assert bytes.len() == 44 + g.len() * 2
+    assert std.bytes.load_i16_le(bytes, 44 + 5 * 2) == 32767i16
+    assert std.bytes.load_i16_le(bytes, 44 + 6 * 2) == -32768i16
+    assert std.bytes.load_i16_le(bytes, 44 + 9 * 2) == 12345i16
+    let back = decode(bytes)?
+    assert back.channels == 1u8 && back.rate() == 44100u32 && back.depth == Depth.Pcm16
+    assert same_samples(mono, back)
+    assert encode(back, .Wav, .Pcm16)? == bytes
+
+    let rev: Vec<f32> = [g[g.len() - 1 - i] for i in 0..g.len()]
+    let two = stereo(48000, g, rev)
+    let bytes2 = encode(two, .Wav, .Pcm16)?
+    let back2 = decode(bytes2)?
+    assert back2.channels == 2u8 && back2.rate() == 48000u32
+    assert same_samples(two, back2)
+    assert encode(back2, .Wav, .Pcm16)? == bytes2
+}
+
+test "24-bit and float WAV come back bit for bit" {
+    let g = grid24()
+    let c = stereo(96000, g, grid24())
+    let bytes = encode(c, .Wav, .Pcm24)?
+    assert bytes.len() == 44 + g.len() * 6
+    assert std.bytes.load_i24_le(bytes, 44 + 3 * 6) == 8388607
+    assert std.bytes.load_i24_le(bytes, 44 + 4 * 6) == -8388608
+    let back = decode(bytes)?
+    assert back.depth == Depth.Pcm24 && same_samples(c, back)
+    assert encode(back, .Wav, .Pcm24)? == bytes
+
+    // Floats keep values no integer format could, including ones above full scale.
+    let odd: Vec<f32> = [0.1, -0.333333, 1.5, -2.25, 1.0e-9, 0.0]
+    let f = Clip.from_mono(22050, odd)
+    let fbytes = encode(f, .Wav, .Float32)?
+    let fback = decode(fbytes)?
+    assert fback.depth == Depth.Float32 && fback.channels == 1u8 && same_samples(f, fback)
+    assert encode(fback, .Wav, .Float32)? == fbytes
+}
+
+test "an odd number of 24-bit bytes is padded, as RIFF asks" {
+    let c = Clip.from_mono(48000, [0.5f32, -0.5, 0.25])
+    let bytes = encode(c, .Wav, .Pcm24)?
+    assert bytes.len() == 44 + 9 + 1
+    assert std.bytes.load_u32_le(bytes, 4) == 46u32 && std.bytes.load_u32_le(bytes, 40) == 9u32
+    assert same_samples(c, decode(bytes)?)
+}
+
+test "FLAC comes back bit for bit at 16 and 24 bits, and is smaller than the WAV" {
+    let a = tone(48000, 1.0, 440.0, 0.4)
+    let b = tone(48000, 1.0, 554.37, 0.3)
+    // Put the tones on the 16-bit grid first, so the WAV and the FLAC hold the same integers.
+    let c = decode(encode(stereo(48000, a, b), .Wav, .Pcm16)?)?
+    let wav = encode(c, .Wav, .Pcm16)?
+    let fl = encode(c, .Flac, .Pcm16)?
+    assert fl.len() * 2 < wav.len()
+    let back = decode(fl)?
+    assert back.channels == 2u8 && back.rate() == 48000u32 && back.depth == Depth.Pcm16
+    assert same_samples(c, back)
+    assert encode(back, .Wav, .Pcm16)? == wav
+
+    let g = Clip.from_mono(44100, grid24())
+    let back24 = decode(encode(g, .Flac, .Pcm24)?)?
+    assert back24.channels == 1u8 && back24.depth == Depth.Pcm24 && same_samples(g, back24)
+    let g16 = Clip.from_mono(8000, grid16())
+    assert same_samples(g16, decode(encode(g16, .Flac, .Pcm16)?)?)
+}
+
+test "sound that is off the 16-bit grid is dithered, the same way every time" {
+    let x = tone(48000, 0.5, 1000.0, 0.25)
+    let c = Clip.from_mono(48000, x)
+    let bytes = encode(c, .Wav, .Pcm16)?
+    assert encode(c, .Wav, .Pcm16)? == bytes
+    let back = decode(bytes)?
+    let worst: f64 = 0.0
+    let moved: u64 = 0
+    for i in 0..x.len() {
+        let d = (back.audio.samples[i * 2].to_f64() - x[i].to_f64()).abs() * 32768.0
+        if d > worst { worst = d }
+        if d > 0.5 { moved += 1 }
+    }
+    // Rounding alone stays within half a step; one step of triangular dither reaches 1.5.
+    assert worst <= 1.5
+    assert moved > x.len() / 10
+    // Written once, the samples are on the grid, and writing them again changes nothing.
+    assert encode(back, .Wav, .Pcm16)? == bytes
+}
+
+test "the dither is triangular: no bias, and half a step of noise" {
+    // A slow ramp crosses every position between two steps many times over.
+    let n: u64 = 200000
+    let x: Vec<f32> = [(i.to_f64() * 0.37 / n.to_f64() - 0.2).to_f32() for i in 0..n]
+    let c = Clip.from_mono(48000, x)
+    settle(mut c, .Pcm16)?
+    let sum: f64 = 0.0
+    let squares: f64 = 0.0
+    for i in 0..n {
+        let e = (c.audio.samples[i * 2].to_f64() - x[i].to_f64()) * 32768.0
+        sum += e
+        squares += e * e
+    }
+    // Rounding alone has a variance of 1/12 of a step squared; the dither adds 1/6.
+    assert (sum / n.to_f64()).abs() < 0.01
+    assert close(squares / n.to_f64(), 0.25, 0.01)
+}
+
+test "full scale clips to the largest integer instead of wrapping" {
+    let c = Clip.from_mono(48000, [1.0f32, -1.0, 2.0, -2.0])
+    let b16 = encode(c, .Wav, .Pcm16)?
+    assert std.bytes.load_i16_le(b16, 44) == 32767i16 && std.bytes.load_i16_le(b16, 46) == -32768i16
+    assert std.bytes.load_i16_le(b16, 48) == 32767i16 && std.bytes.load_i16_le(b16, 50) == -32768i16
+    let b24 = encode(c, .Wav, .Pcm24)?
+    assert std.bytes.load_i24_le(b24, 44) == 8388607 && std.bytes.load_i24_le(b24, 53) == -8388608
+    // Off the grid, so dithered: far over full scale still clips.
+    let over = encode(Clip.from_mono(48000, [1.7f32, -1.7, 0.1234]), .Wav, .Pcm16)?
+    assert std.bytes.load_i16_le(over, 44) == 32767i16 && std.bytes.load_i16_le(over, 46) == -32768i16
+}
+
+test "settling a sound makes it exactly what the file will hold" {
+    for depth in [Depth.Pcm16, Depth.Pcm24, Depth.Float32] {
+        let x = tone(48000, 0.2, 440.0, 0.3)
+        let a = stereo(48000, x, noise(x.len(), 0.9, 2))
+        let b = stereo(48000, x, noise(x.len(), 0.9, 2))
+        let direct = encode(a, .Wav, depth)?
+        settle(mut b, depth)?
+        // The same bytes whether it is settled first or not, and reading them gives the settled samples.
+        assert encode(b, .Wav, depth)? == direct
+        assert same_samples(b, decode(direct)?)
+    }
+    let m = Clip.from_mono(48000, tone(48000, 0.1, 440.0, 0.3))
+    settle(mut m, .Pcm16)?
+    for i in 0..m.frames() { assert m.audio.samples[i * 2] == m.audio.samples[i * 2 + 1] }
+    assert same_samples(m, decode(encode(m, .Flac, .Pcm16)?)?)
+}
+
+test "the format is told from the name and from the bytes" {
+    assert Container.of_path("a/b/Theme.WAV") == .Some(Container.Wav)
+    assert Container.of_path("line-01.flac") == .Some(Container.Flac)
+    assert Container.of_path("notes.txt").is_none() && Container.of_path("wav").is_none()
+    let c = Clip.from_mono(48000, tone(48000, 0.01, 440.0, 0.5))
+    assert Container.of_bytes(encode(c, .Wav, .Pcm16)?) == .Some(Container.Wav)
+    assert Container.of_bytes(encode(c, .Flac, .Pcm16)?) == .Some(Container.Flac)
+    assert Depth.Float32.for_container(.Flac) == Depth.Pcm24 && Depth.Float32.for_container(.Wav) == Depth.Float32
+    assert Depth.from_name("24") == .Some(Depth.Pcm24) && Depth.from_name("12").is_none()
+}
+
+priv fn why(r: Result<Clip, Error>) -> str {
+    match r {
+        .Ok(_) => ""
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "files that cannot be read say why" {
+    assert why(try decode("hello, this is not sound")) == "not a WAV or FLAC file"
+    // A WAV header that claims six channels.
+    let six = encode(Clip.from_mono(48000, [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0]), .Wav, .Pcm16)?
+    six[22] = 6u8
+    assert why(try decode(six)) == "the WAV file has 6 channels; one or two are supported"
+    let cut = encode(Clip.from_mono(48000, tone(48000, 0.1, 440.0, 0.5)), .Flac, .Pcm16)?
+    cut.truncate(cut.len() / 2)
+    assert why(try decode(cut)).starts_with("cannot read the FLAC file")
+
+    let c = Clip.from_mono(48000, [0.5f32])
+    let refused: str = try { encode(c, .Flac, .Float32)?; "" } catch { e => e.message.clone() }
+    assert refused.starts_with("FLAC holds integers")
+    let nan = Clip.from_mono(48000, [std.f32.from_bits(0x7FC0_0000u32)])
+    let bad: str = try { encode(nan, .Wav, .Pcm16)?; "" } catch { e => e.message.clone() }
+    assert bad == "the sound has a sample that is not a number"
+}
+
+test "settling and packing on many threads give the same bytes as on one" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        // Longer than two pieces, so the pieces' own dither seeds matter.
+        let x = tone(48000, 2.0, 440.0, 0.3)
+        for depth in [Depth.Pcm16, Depth.Pcm24, Depth.Float32] {
+            for mono in [true, false] {
+                let a = if mono { Clip.from_mono(48000, x) } else { stereo(48000, x, noise(x.len(), 0.9, 2)) }
+                let b = copy_of(a)
+                let serial = encode(a, .Wav, depth)?
+                assert encode_par(a, .Wav, depth)? == serial
+                settle(mut a, depth)?
+                settle_par(mut b, depth)?
+                assert same_samples(a, b)
+                assert encode_par(b, .Wav, depth)? == serial
+                if depth != Depth.Float32 { assert encode_par(b, .Flac, depth)? == encode(a, .Flac, depth)? }
+            }
+        }
+        let nan = Clip.from_mono(48000, [0.5f32, std.f32.from_bits(0x7FC0_0000u32)])
+        let bad: str = try { settle_par(mut nan, .Pcm16)?; "" } catch { e => e.message.clone() }
+        assert bad == "the sound has a sample that is not a number"
+    }
+}
+
+test "a WAV file unpacked on many threads is the same sound as on one" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        // Long enough for several pieces, and not a whole number of them.
+        let x = tone(48000, 1.7, 440.0, 0.3)
+        for depth in [Depth.Pcm16, Depth.Pcm24, Depth.Float32] {
+            for mono in [true, false] {
+                let c = if mono { Clip.from_mono(48000, x) } else { stereo(48000, x, noise(x.len(), 0.9, 2)) }
+                let bytes = encode(c, .Wav, depth)?
+                let one = decode(bytes)?
+                let many = decode_par(bytes)?
+                assert same_samples(one, many) && many.channels == one.channels && many.depth == depth && many.rate() == 48000u32
+            }
+        }
+        // A chunk the reader has no use for, between the format and the samples.
+        let plain = encode(Clip.from_mono(22050, x), .Wav, .Pcm16)?
+        let listed: Vec<u8> = plain[0..36].to_vec()
+        listed.push_bytes("LIST")
+        listed.push_u32_le(5u32)
+        listed.push_bytes("INFOx")
+        listed.push(0u8)
+        listed.push_bytes(plain[36..])
+        listed.put_u32_le(4, (listed.len() - 8).to_u32())
+        assert same_samples(decode(listed)?, decode_par(listed)?) && same_samples(decode(plain)?, decode_par(listed)?)
+        // FLAC, and anything unusual or broken, takes the one-thread path and says the same.
+        let fl = encode(Clip.from_mono(22050, x), .Flac, .Pcm16)?
+        assert same_samples(decode(fl)?, decode_par(fl)?)
+        let cut: Vec<u8> = plain[0..1000].to_vec()
+        assert why(try decode_par(cut)) == why(try decode(cut)) && why(try decode(cut)).starts_with("cannot read the WAV file")
+        let nan = encode(Clip.from_mono(8000, [0.5f32, 0.25]), .Wav, .Float32)?
+        nan.put_u32_le(44, 0x7FC0_0000u32)
+        assert why(try decode_par(nan)) == why(try decode(nan)) && why(try decode(nan)) == "cannot read the WAV file: non-finite WAV sample"
+    }
+}

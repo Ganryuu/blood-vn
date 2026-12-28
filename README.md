@@ -46,9 +46,49 @@ bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N
 | `agents/` | `agents` | Runs terminal agents (Claude Code, OpenCode, Codex, Antigravity, Hermes) with no person at the keyboard |
 | `studio/` | `studio` | The app, on Blood's `ui` toolkit: library, new-story form, and the stage a story plays on |
 | `cli/` | `vncli` | The command-line tool |
+| `crawl/` | `crawl` | Web crawler: finds pages, media and licence hints, politely |
+| `pix/` | `pix` | Image compressor: resize and re-encode pictures for stories |
+| `sound/` | `sound` | Audio processor: loudness, trimming, resampling, voice and soundtrack presets, FLAC |
+| `words/` | `words` | Dictionaries in Yomitan's format, lookup with inflection undone, and the reader's saved words |
+| `tools/` | `tools` | One MCP server that gives all four to any terminal agent |
 | `stories/` | | Story folders: a `story.json` and its `assets/` |
 
 `blood test` runs every test; `blood check && blood lint` is the gate before a change is done.
+
+## Tools for agents
+
+`blood-vn-tools` is one 5.4 MB program that serves thirteen tools over the Model Context Protocol:
+crawl a site, download a file, inspect and compress pictures, measure and prepare audio, look
+words up in a Yomitan-format dictionary, and keep the reader's saved words. Any agent that loads
+MCP servers can use them; file arguments are confined to one folder.
+
+```sh
+blood build tools.main -o bin/blood-vn-tools
+bin/blood-vn-tools --list                     # the tools
+bin/blood-vn-tools --config claude            # how to register it (also: codex, opencode)
+```
+
+Each tool is also a library and a program of its own (`bin/blood-vn-crawl`, `-pix`, `-sound`,
+`-words`); the package READMEs have usage, design and full measurements. Headline numbers on one
+desktop machine (Ryzen 7 7700X), each re-run after the packages were finished:
+
+| | Measured | With |
+|---|---|---|
+| Crawler | 50,001 local pages in 0.25 s (236,000 pages/s on 8 threads, 17 MB); 31,000 pages/s on one connection in 7 MB. `wget --mirror` took 8.3 s on the same site. | `crawl/README.md` |
+| Image compressor | The six backgrounds of `stories/last-sky`: 12.5 MB of PNG to 0.95 MB of JPEG in 0.12 s, each checked against a quality floor. | `pix/README.md` |
+| Audio processor | Loudness within 0.01 LU of ffmpeg's meter at 48 kHz; a 3-minute file normalised in 70 ms (the builder's figures, in `sound/README.md`). | `sound/README.md` |
+| Word table | JMdict (900,000 entries) imported in about a second; a lookup from a cold start in under 1 ms and 3.8 MB; 守られた resolves to 守る (passive, past). | `words/README.md` |
+| Tool server | Starts and answers `tools/list` in 0.6 ms, 5 MB idle (the builder's figures, in `tools/README.md`). | `tools/README.md` |
+| The app's own tool | `blood-vn-cli check` on a full story: about 1 ms, 2.8 MB. | |
+
+The desktop app does not use these yet: clicking a word to look it up, and having the story
+writer fetch pictures and music, are the next steps.
+
+## Notes on Blood
+
+[`docs/blood-feedback.md`](docs/blood-feedback.md) is what building this taught us about the
+language: how it differs from others, what we got wrong about it, and what is worth reporting
+upstream, with runnable examples in [`docs/upstream/`](docs/upstream/).
 
 ## A story
 

@@ -1,0 +1,89 @@
+/// Benchmarks of the parts of a crawl that do not touch the network: `blood bench crawl`.
+///
+/// Each works on one page of the test site (`crawl.benchsite.page_html`, about 1.4 kB with 13
+/// links, 4 media and a licence line), so a result in nanoseconds is the cost of that step for
+/// one such page.
+namespace crawl.bench
+
+priv fn sample() -> str {
+    crawl.benchsite.page_html(1234, 50000, 12)
+}
+
+/// The scanner alone: page bytes to spans, into a reused `Scan`.
+pub fn bench_scan_page(mut b: std.perf.Bencher) -> u64 {
+    let page = sample()
+    let scan = crawl.Scan.new()
+    let total: u64 = 0
+    while b.step() {
+        crawl.scan_into(page, mut scan)
+        total += scan.items.len()
+    }
+    total
+}
+
+/// Scanning plus making every address absolute and owned: page bytes to a `Found`.
+pub fn bench_extract_page(mut b: std.perf.Bencher) -> u64 {
+    let page = sample()
+    let at = crawl.Url.from_normal("http://127.0.0.1:8930/p/1234.html")
+    let x = crawl.Extractor.new()
+    let total: u64 = 0
+    while b.step() {
+        let found = x.extract(page, at)
+        total += found.links.len() + found.media.len()
+    }
+    total
+}
+
+/// Resolving one relative link against a page's address.
+pub fn bench_join_link(mut b: std.perf.Bencher) -> u64 {
+    let at = crawl.Url.from_normal("http://127.0.0.1:8930/p/1234.html")
+    let out = std.bytes.Bytes.with_capacity(128)
+    let total: u64 = 0
+    while b.step() {
+        out.clear()
+        if (try at.join_into("../img/bg-17.jpg?size=large#top", mut out)).is_ok() { total += out.len() }
+    }
+    total
+}
+
+/// Offering a page's 13 links to a frontier that has seen them all: the work done under the
+/// crawl's one lock for every page.
+pub fn bench_offer_links(mut b: std.perf.Bencher) -> u64 {
+    let limits = crawl.Limits { max_pages: 1000000, max_depth: 1000000, per_host: 8, delay_ms: 0, max_redirects: 5, obey_robots: false, any_host: false }
+    let frontier = crawl.Frontier.new(limits, [])
+    let _ = frontier.add_seed("http://127.0.0.1:8930/")
+    let x = crawl.Extractor.new()
+    let found = x.extract(sample(), crawl.Url.from_normal("http://127.0.0.1:8930/p/1234.html"))
+    let total: u64 = 0
+    while b.step() {
+        for link in found.links {
+            if frontier.offer(link, 1) == crawl.Admit.Queued { total += 1 }
+        }
+    }
+    total
+}
+
+/// Writing one page's JSON line.
+pub fn bench_page_json(mut b: std.perf.Bencher) -> u64 {
+    let x = crawl.Extractor.new()
+    let found = x.extract(sample(), crawl.Url.from_normal("http://127.0.0.1:8930/p/1234.html"))
+    let page = crawl.Page {
+        url: "http://127.0.0.1:8930/p/1234.html"
+        final_url: "http://127.0.0.1:8930/p/1234.html"
+        status: 200
+        content_type: "text/html; charset=utf-8"
+        bytes: 1416
+        title: found.title
+        links: found.links
+        media: found.media
+        hints: found.hints
+    }
+    let out = std.bytes.Bytes.with_capacity(4096)
+    let total: u64 = 0
+    while b.step() {
+        out.clear()
+        page.push_json(mut out)
+        total += out.len()
+    }
+    total
+}

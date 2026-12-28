@@ -1,0 +1,118 @@
+namespace crawl
+
+priv fn found(page: str, at: str) -> Found {
+    let u = Url.parse(at) catch { BadUrl { .. } => Url.from_normal("http://bad.example/") }
+    let x = Extractor.new()
+    x.extract(page, u)
+}
+
+priv fn media_lines(f: Found) -> str {
+    let out: str = ""
+    for m in f.media {
+        out.push("${m.kind.name()} ${m.via.name()} ${m.url}")
+        if !m.alt.is_empty() { out.push(" [${m.alt}]") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn hint_lines(f: Found) -> str {
+    let out: str = ""
+    for h in f.hints { out.push("${h.kind.name()} ${h.value}\n") }
+    out
+}
+
+test "links are made absolute, normalised and listed once" {
+    let page = r##"<a href="b.html">b</a> <a href="/c?x=1&amp;y=2#top">c</a> <a href="./b.html#again">b again</a>
+<a href="HTTP://Other.Example/d/../e">e</a> <a href="mailto:a@site.example">mail</a> <a href="#here">here</a>
+<a href="javascript:void(0)">js</a> <a href="//cdn.example/f">f</a>"##
+    let f = found(page, "https://site.example/dir/a.html")
+    assert f.links.len() == 4
+    assert f.links[0] == "https://site.example/dir/b.html"
+    assert f.links[1] == "https://site.example/c?x=1&y=2"
+    assert f.links[2] == "http://other.example/e"
+    assert f.links[3] == "https://cdn.example/f"
+}
+
+test "a base href moves what relative links are relative to" {
+    let f = found("<base href=\"/root/\"><a href=\"x\">x</a><img src=\"i.png\">", "http://site.example/deep/down/page")
+    assert f.links.len() == 1 && f.links[0] == "http://site.example/root/x"
+    assert f.media[0].url == "http://site.example/root/i.png"
+    let other = found("<base href=\"https://cdn.example/assets/\"><a href=\"x\">x</a>", "http://site.example/")
+    assert other.links[0] == "https://cdn.example/assets/x"
+    let broken = found("<base href=\"mailto:x\"><a href=\"x\">x</a>", "http://site.example/a/b")
+    assert broken.links[0] == "http://site.example/a/x"
+}
+
+test "the title is trimmed, its white space folded and its references decoded" {
+    assert found("<title>\n  Cats &amp; dogs\t&#8212; a   gallery </title>", "http://a.example/").title == "Cats & dogs — a gallery"
+    assert found("<p>none</p>", "http://a.example/").title == ""
+}
+
+test "a very long title is cut at a character boundary" {
+    let page: str = "<title>"
+    for _ in 0..200 { page.push("日本語 ") }
+    page.push("</title>")
+    let title = found(page, "http://a.example/").title
+    assert title.len() <= MAX_TEXT && title.len() > MAX_TEXT - 4 && title.starts_with("日本語 日本語")
+}
+
+test "media are listed once with their kind, where they were written and their alt text" {
+    let page = r#"<img src="/img/cat.jpg" alt="A  cat &amp; a hat"><img src="/img/cat.jpg" alt="again">
+<img srcset="small.png 1x, big.png 2x" alt="two sizes"><img src="data:image/png;base64,AAAA" alt="inline">
+<audio><source src="song.ogg"><source src="song.mp3"></audio><video src="film.webm" poster="still.jpg"></video>"#
+    let f = found(page, "http://site.example/p/")
+    let want = "image img http://site.example/img/cat.jpg [A cat & a hat]\nimage srcset http://site.example/p/small.png [two sizes]\nimage srcset http://site.example/p/big.png [two sizes]\naudio source http://site.example/p/song.ogg\naudio source http://site.example/p/song.mp3\nvideo video http://site.example/p/film.webm\nimage poster http://site.example/p/still.jpg\n"
+    assert media_lines(f) == want
+    assert f.links.len() == 0
+}
+
+test "a link straight to a picture or a sound is both a link and media" {
+    let page = r#"<a href="/full/cat.png"><img src="/thumb/cat.png" alt="cat"></a> <a href="/music/theme.ogg">theme</a> <a href="/page.html">page</a>"#
+    let f = found(page, "http://site.example/")
+    assert f.links.len() == 3
+    assert media_lines(f) == "image a http://site.example/full/cat.png\nimage img http://site.example/thumb/cat.png [cat]\naudio a http://site.example/music/theme.ogg\n"
+}
+
+test "licence hints come from rel, from links to Creative Commons and from the words on the page" {
+    let page = r#"<link rel="license" href="/terms.html">
+<p>Photos are <a rel="license" href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>,
+text is <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">CC BY-SA 4.0</a>; see
+<a href="https://creativecommons.org/licenses/by-sa/4.0/deed.ja">the deed</a>. Older scans are public domain.</p>"#
+    let f = found(page, "https://site.example/about")
+    let want = "rel-license https://site.example/terms.html\nrel-license https://creativecommons.org/publicdomain/zero/1.0/\ncc-link https://creativecommons.org/licenses/by-sa/4.0/deed.ja\nwords CC0\nwords CC BY-SA 4.0\nwords public domain\n"
+    assert hint_lines(f) == want
+    // The licence link tag is a hint, not somewhere a reader can go.
+    assert f.links.len() == 2 && f.links[0] == "https://creativecommons.org/publicdomain/zero/1.0/"
+}
+
+test "a page with nothing of interest gives nothing" {
+    let f = found("<html><body><p>Just words, no links.</p></body></html>", "http://a.example/")
+    assert f.title == "" && f.links.len() == 0 && f.media.len() == 0 && f.hints.len() == 0
+}
+
+test "one extractor reads page after page without mixing them" {
+    let x = Extractor.new()
+    let first = x.extract("<title>one</title><a href=\"/a\">a</a><a href=\"/b\">b</a>", Url.parse("http://a.example/")?)
+    let second = x.extract("<a href=\"/a\">a</a>", Url.parse("http://b.example/")?)
+    assert first.links.len() == 2 && first.title == "one"
+    assert second.links.len() == 1 && second.links[0] == "http://b.example/a" && second.title == ""
+}
+
+test "extensions tell media and other files from pages" {
+    assert media_kind("jpg") == .Some(Kind.Image) && media_kind("ogg") == .Some(Kind.Audio) && media_kind("webm") == .Some(Kind.Video)
+    assert media_kind("html") == .None && media_kind("") == .None
+    assert looks_like_page("http://a.example/") && looks_like_page("http://a.example/a/b.html") && looks_like_page("http://a.example/a.php?x=1")
+    assert looks_like_page("http://a.example/wiki/File:Cat.jpeg.info")
+    // A wiki's page about a file is a page, whatever the file is.
+    assert looks_like_page("https://commons.example/wiki/File:A_cat.jpg") && linked_media("https://commons.example/wiki/File:A_cat.jpg") == .None
+    assert looks_like_page("https://ja.wiki.example/wiki/%E3%83%95%E3%82%A1%E3%82%A4%E3%83%AB:Neko.ogg?uselang=ja")
+    assert !looks_like_page("https://a.example/a:b/cat.jpg") && linked_media("https://a.example/a:b/cat.jpg") == .Some(Kind.Image)
+    assert linked_media("https://a.example/theme.ogg?v=2") == .Some(Kind.Audio) && linked_media("https://a.example/page") == .None
+    assert !looks_like_page("http://a.example/a.JPG") && !looks_like_page("http://a.example/a.zip") && !looks_like_page("http://a.example/x/site.css?v=3")
+}
+
+test "content types are read for HTML whatever their case or parameters" {
+    assert is_html("text/html") && is_html("Text/HTML; charset=Shift_JIS") && is_html(" application/xhtml+xml ") && is_html("")
+    assert !is_html("text/plain") && !is_html("image/png") && !is_html("text/htmlx") && !is_html("application/json; charset=utf-8")
+}

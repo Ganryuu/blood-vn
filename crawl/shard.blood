@@ -1,0 +1,574 @@
+/// One thread of a crawl: a loop around its own `http.ClientReactorCore`.
+///
+/// Each turn of the loop has four beats. Handle what the reactor reports: a response head
+/// decides whether the body is worth reading, body chunks are gathered up to the cap, and a
+/// finished body is scanned on the spot. Visit the frontier once, to report every fetch that
+/// finished, offer the links found, and take as many new addresses as this thread has room for.
+/// Send their requests. Then sleep in the poller until a socket has news or a delay runs out.
+/// No fetch ever waits for another.
+namespace crawl
+
+/// How much of a body is asked for at a time.
+priv const READ_CHUNK: u64 = 65536
+
+/// The most of a body that is read only to free its connection for the next request. A longer
+/// one is cheaper to drop along with the connection.
+priv const DRAIN_MAX: u64 = 65536
+
+/// How long a thread with nothing to do waits before it looks at the frontier again, in
+/// nanoseconds, with fetches in flight and without.
+priv const BUSY_WAIT_NS: u64 = 2000000
+priv const IDLE_WAIT_NS: u64 = 1000000
+
+/// A fetch in flight.
+priv struct Flight {
+    job: Job
+    gen: u32
+    started_ns: u64
+    status: u16 = 0
+    content_type: str = ""
+    encoding: str = ""
+    location: str = ""
+    body: Vec<u8> = []
+    received: u64 = 0
+    /// The most of the body to take in.
+    cap: u64 = 0
+    /// Keep what is read. When false the body is read only to free the connection.
+    keep: bool = false
+    truncated: bool = false
+    retries: u64 = 0
+}
+
+/// What one thread keeps between fetches.
+priv struct Lane {
+    /// Fetches in flight, by the reactor slot they run in.
+    flights: Vec<Option<Flight>>
+    /// Jobs whose request was refused before it got a slot, awaiting the event that says why.
+    orphans: std.VecDeque<Job>
+    /// Addresses of hosts already looked up. An empty list is a lookup that failed.
+    dns: Map<str, Vec<str>>
+    extractor: Extractor
+    headers: http.ClientHeaders
+    reactor: http.ClientReactorConfig
+    timeout: http.ClientTimeout
+    /// The name `robots.txt` files know this crawler by.
+    token: str
+    active: u64 = 0
+    tally: Summary = Summary {}
+    /// Pages finished since the last visit to the frontier, on their way to the caller.
+    done: Vec<Page> = []
+    /// What the frontier is owed for them: told at the next visit, all under one lock.
+    owed: Vec<Owed> = []
+}
+
+/// A fetch that is over, which the frontier has not heard of yet.
+priv struct Owed {
+    /// The address that was fetched.
+    url: str
+    /// Which of `Lane.done` holds links to offer, or `NO_PAGE`.
+    page: u64
+    /// The depth those links are at.
+    depth: u64
+}
+
+priv const NO_PAGE: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn is_redirect(status: u16) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+/// Why a redirect was not followed, in words.
+priv fn redirect_refusal(verdict: Admit) -> str {
+    match verdict {
+        .Seen => "redirects to an address already fetched"
+        .OutOfScope => "redirects out of the crawl's scope"
+        .TooManyRedirects => "too many redirects"
+        _ => "redirect not followed"
+    }
+}
+
+/// Ends the fetch of `job` with nothing to show for it but `error`.
+priv fn give_up(mut lane: Lane, desk: Mutex<Desk>, job: Job, status: u16, error: str, started_ns: u64, now_ns: u64) {
+    if job.robots {
+        // No rules could be had: the RFC says to stay away.
+        let rules = Robots.deny_all()
+        rules.note = "robots.txt could not be fetched: $error"
+        let site = job.asked_url()
+        desk.with { mut d => d.frontier.robots_ready(origin_of(site), move rules) }
+        return
+    }
+    lane.tally.failed += 1
+    lane.owed.push(Owed { url: job.url.clone(), page: NO_PAGE, depth: 0 })
+    lane.done.push(Page {
+        url: job.asked_url()
+        final_url: job.url.clone()
+        status
+        depth: job.depth
+        fetch_ms: (now_ns - started_ns) / 1000000
+        error: error.clone()
+    })
+}
+
+/// Where in `lane.dns` the addresses of the host of `url` are, looking them up on first use.
+/// The list is empty when the host has none.
+priv fn addresses(mut lane: Lane, url: str) -> u64 needs { http.HostLookup } {
+    let host: view str = host_of(url)
+    if lane.dns.index_of_str_opt(host) is .Some(at) { return at }
+    let name = host.to_owned()
+    let found: Vec<str> = (try http.HostLookup.resolve(name)).ok() ?? []
+    lane.dns.insert(name, found)
+    lane.dns.len() - 1
+}
+
+/// Sends the request for `job`.
+priv fn begin(
+    mut core: http.ClientReactorCore,
+    mut lane: Lane,
+    mut roots: Option<Shared<tls.TrustStore>>,
+    desk: Mutex<Desk>,
+    move job: Job,
+    retries: u64,
+    started_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let now = std.sys.Clock.now()
+    let secure = job.url.starts_with("https://")
+    if secure && roots is .None {
+        match (try tls.TrustStore.system()) {
+            .Ok(store) => {
+                let old = std.mem.replace<Option<Shared<tls.TrustStore>>>(mut roots, .Some(Shared.new(move store)))
+                if move old is .Some(s) { Shared.release(move s) }
+            }
+            .Err(_) => {
+                give_up(mut lane, desk, job, 0, "the system's TLS certificates could not be loaded", started_ns, now)
+                return
+            }
+        }
+    }
+    let at = addresses(mut lane, job.url)
+    if lane.dns.values_view()[at].is_empty() {
+        give_up(mut lane, desk, job, 0, "the host name could not be resolved", started_ns, now)
+        return
+    }
+    let request = http.ClientRequest { method: .Get, url: job.url.clone(), headers: lane.headers.clone(), timeout: lane.timeout }
+    let trust: Option<Shared<tls.TrustStore>> = if secure {
+        match roots {
+            .Some(s) => .Some(Shared.share(s))
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    let prepared = try lane.reactor.prepare_request_shared(move request, move trust, lane.dns.values_view()[at])
+    match move prepared {
+        .Ok(prep) => {
+            let ticket = core.submit_open(move prep, now)
+            lane.active += 1
+            if ticket.gen == 0 {
+                lane.orphans.push_back(move job)
+            } else {
+                let slot = ticket.slot.to_u64()
+                if lane.flights.len() <= slot {
+                    lane.flights.reserve(slot + 1 - lane.flights.len())
+                    while lane.flights.len() <= slot { lane.flights.push(.None) }
+                }
+                lane.flights[slot] = .Some(Flight { job, gen: ticket.gen, started_ns, retries })
+            }
+        }
+        .Err(err) => give_up(mut lane, desk, job, 0, err.describe(), started_ns, now)
+    }
+}
+
+/// Takes the flight in `slot` out of the lane, when it is the one `gen` names.
+priv fn take_flight(mut lane: Lane, slot: u64, gen: u32) -> Option<Flight> {
+    if slot >= lane.flights.len() { return .None }
+    let held = std.mem.replace<Option<Flight>>(mut lane.flights[slot], .None)
+    match move held {
+        .Some(fl) => {
+            if fl.gen == gen { return .Some(fl) }
+            lane.flights[slot] = .Some(fl)
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// Reads a response head into `fl` and decides how much of the body to take.
+priv fn plan(mut fl: Flight, config: Config, status: u16, headers: http.ClientHeaders) {
+    fl.status = status
+    fl.content_type = headers.get("content-type") ?? ""
+    fl.encoding = std.text.ascii_lower_str(headers.get("content-encoding") ?? "")
+    let length: u64 = std.num.parse_u64((headers.get("content-length") ?? "").trim()) ?? 0
+    let good = status >= 200 && status < 300
+    if is_redirect(status) { fl.location = headers.get("location") ?? "" }
+    if fl.job.robots {
+        fl.keep = good
+        fl.cap = if good { MAX_ROBOTS_BYTES } else { DRAIN_MAX }
+    } else if is_redirect(status) {
+        fl.cap = DRAIN_MAX
+    } else if good && (config.keep_body || is_html(fl.content_type)) {
+        fl.keep = true
+        fl.cap = config.max_body
+    } else {
+        fl.cap = DRAIN_MAX
+    }
+    // A body known to be too long to drain is not read at all.
+    if !fl.keep && length > fl.cap { fl.cap = 0 }
+}
+
+/// The body of `fl` as the server meant it, undoing `Content-Encoding`.
+priv fn decoded(mut fl: Flight, limit: u64) -> Option<str> {
+    if fl.encoding.is_empty() || fl.encoding == "identity" || fl.body.is_empty() { return .None }
+    match (try http.decode_content(fl.encoding, fl.body, limit)) {
+        .Ok(plain) => {
+            fl.body = plain
+            .None
+        }
+        .Err(_) => .Some("the body's ${fl.encoding} encoding could not be undone")
+    }
+}
+
+/// How many redirects are followed to find a `robots.txt`: the five the RFC asks for.
+priv const ROBOTS_HOPS: u64 = 5
+
+/// Finishes a fetch whose response is all here: reads the page and reports it.
+priv fn complete(mut lane: Lane, config: Config, desk: Mutex<Desk>, move fl: Flight, now_ns: u64) {
+    lane.tally.bytes += fl.received
+    if fl.job.robots {
+        // The rules belong to the site first asked, wherever redirects led.
+        let site = fl.job.asked_url()
+        if is_redirect(fl.status) && !fl.location.is_empty() && fl.job.hops < ROBOTS_HOPS {
+            if (try Url.from_normal(fl.job.url).join(fl.location)) is .Ok(target) {
+                desk.with { mut d => d.frontier.robots_moved(origin_of(site), target.text()) }
+                return
+            }
+        }
+        let trouble = decoded(mut fl, MAX_ROBOTS_BYTES * 4)
+        let status: u16 = if trouble is .Some(_) { 500 } else { fl.status }
+        let rules = Robots.from_response(status, fl.body, lane.token)
+        if rules.denies_all() && !(status >= 200 && status < 300) { rules.note = "robots.txt answered HTTP ${fl.status}" }
+        lane.tally.robots_fetched += 1
+        desk.with { mut d =>
+            // What a redirect led to is some site's own robots.txt as well, more often than not.
+            if fl.job.hops > 0 && status < 500 { d.frontier.robots_learned(fl.job.url, rules) }
+            d.frontier.robots_ready(origin_of(site), move rules)
+        }
+        return
+    }
+    let page = Page {
+        url: fl.job.asked_url()
+        final_url: fl.job.url.clone()
+        status: fl.status
+        content_type: std.mem.take(mut fl.content_type)
+        bytes: fl.received
+        fetch_ms: (now_ns - fl.started_ns) / 1000000
+        depth: fl.job.depth
+        truncated: fl.truncated
+    }
+    if is_redirect(fl.status) && !fl.location.is_empty() {
+        let from = Url.from_normal(fl.job.url)
+        let target: str = match (try from.join(fl.location)) {
+            .Ok(u) => u.text()
+            .Err(_) => ""
+        }
+        if target.is_empty() {
+            lane.owed.push(Owed { url: fl.job.url.clone(), page: NO_PAGE, depth: 0 })
+            page.error = "redirects to something that is not an http or https URL"
+        } else {
+            let verdict = desk.with { mut d =>
+                let v = d.frontier.redirect(fl.job, target)
+                d.frontier.finish(fl.job.url)
+                v
+            }
+            // A redirect that is followed is reported once, by the fetch it leads to.
+            if verdict == Admit.Queued { return }
+            page.final_url = target
+            page.error = redirect_refusal(verdict)
+        }
+        lane.done.push(move page)
+        return
+    }
+    if fl.keep {
+        if decoded(mut fl, std.num.max(config.max_body, 1) * 8) is .Some(trouble) {
+            page.error = trouble
+            fl.body.clear()
+        }
+    }
+    let owed = Owed { url: fl.job.url.clone(), page: NO_PAGE, depth: fl.job.depth + 1 }
+    if fl.keep && !fl.body.is_empty() && is_html(page.content_type) {
+        let found = lane.extractor.extract(fl.body, Url.from_normal(fl.job.url))
+        lane.tally.parsed += 1
+        page.title = found.title
+        page.links = found.links
+        page.media = found.media
+        page.hints = found.hints
+        owed.page = lane.done.len()
+    }
+    if config.keep_body { page.body = std.mem.take(mut fl.body) }
+    lane.owed.push(owed)
+    lane.done.push(move page)
+}
+
+/// Tells the frontier of every fetch finished since the last visit, offering it the links they
+/// found, and takes up to `room` new jobs: one lock for all of it.
+priv fn visit(mut lane: Lane, config: Config, desk: Mutex<Desk>, now_ms: u64, room: u64, mut jobs: Vec<Job>, mut blocked: Vec<Job>) -> Next {
+    let next = desk.with { mut d =>
+        for o in lane.owed {
+            if o.page != NO_PAGE {
+                if o.depth <= config.max_depth {
+                    for link in lane.done[o.page].links {
+                        let _ = d.frontier.offer(link, o.depth)
+                    }
+                } else {
+                    d.frontier.skips.too_deep += lane.done[o.page].links.len()
+                }
+            }
+            d.frontier.finish(o.url)
+        }
+        if room > 0 { d.frontier.take(now_ms, room, mut jobs, mut blocked) } else { Next.Idle }
+    }
+    lane.owed.clear()
+    next
+}
+
+/// Gives up every fetch in flight on this thread, for `why`.
+priv fn abandon(mut lane: Lane, desk: Mutex<Desk>, why: str, now_ns: u64) {
+    for slot in 0..lane.flights.len() {
+        let held = std.mem.replace<Option<Flight>>(mut lane.flights[slot], .None)
+        if held is .Some(fl) { give_up(mut lane, desk, fl.job, fl.status, why, fl.started_ns, now_ns) }
+    }
+    while lane.orphans.pop_front() is .Some(job) {
+        give_up(mut lane, desk, job, 0, why, now_ns, now_ns)
+    }
+    lane.active = 0
+}
+
+/// Closes the body handle held for `slot`, if there is one. `abort` drops the connection too.
+priv fn release(mut core: http.ClientReactorCore, mut handles: Vec<Option<http.BodyHandle>>, slot: u64, abort: bool, now_ns: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    if slot >= handles.len_linear() { return }
+    let held = std.mem.replace<Option<http.BodyHandle>>(mut handles[slot], .None)
+    if move held is .Some(h) { let _ = core.submit_close(move h, abort, now_ns) }
+}
+
+/// Asks for the next piece of the body in `slot`. False when the reactor will not give one.
+priv fn read_on(mut core: http.ClientReactorCore, handles: Vec<Option<http.BodyHandle>>, slot: u64, now_ns: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    if handles[slot] is .Some(h) { return core.submit_read(h, READ_CHUNK, now_ns).is_ok() }
+    false
+}
+
+/// Runs one thread of the crawl until the frontier says the crawl is over.
+priv fn shard(config: Config, share: u64, desk: Mutex<Desk>, out: std.sync.Channel<Vec<Page>>, stop: Atomic<bool>, cancel: std.tasks.CancelToken)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let reactor = http.ClientReactorConfig {
+        allow_http: true
+        allow_private_ips: config.allow_private
+        max_idle_per_host: std.num.max(share, 1)
+        max_idle_total: std.num.max(share, 1)
+        read_chunk_bytes: READ_CHUNK
+    }
+    // `run` has checked that the user agent can be sent. A thread that cannot open a poller
+    // fetches nothing and leaves the work to the others; when it is the last of them, it says so
+    // for every address that is waiting, so that the crawl does not end in silence.
+    let headers = http.ClientHeaders.new()
+    let sendable = try {
+        headers.set("User-Agent", config.user_agent)?
+        headers.set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5")?
+        headers.set("Accept-Encoding", "gzip")?
+    }
+    let opened = try http.ClientReactorCore.open(reactor)
+    if sendable is .Err(_) || opened is .Err(_) {
+        if move opened is .Ok(unused) { http.ClientReactorCore.shutdown(move unused) }
+        let alone = desk.with { mut d =>
+            d.unable += 1
+            d.unable == d.planned
+        }
+        if alone { refuse_all(desk, out, "no poller could be opened") }
+        return
+    }
+    let .Ok(core) = move opened else { return }
+    desk.with { mut d => d.totals.threads += 1 }
+    let handles = Vec.new_linear<Option<http.BodyHandle>>()
+    let roots: Option<Shared<tls.TrustStore>> = .None
+    let lane = Lane {
+        flights: []
+        orphans: std.VecDeque.new()
+        dns: Map.new()
+        extractor: Extractor.new()
+        headers
+        reactor
+        timeout: http.ClientTimeout { connect_ms: config.connect_ms, headers_ms: config.timeout_ms, total_ms: config.timeout_ms, idle_ms: config.timeout_ms }
+        token: product_token(config.user_agent)
+    }
+    let jobs: Vec<Job> = []
+    let blocked: Vec<Job> = []
+    loop {
+        if stop.load(.Acquire) || cancel.is_cancelled() { break }
+        let events = core.take_events()
+        let had = events.len_linear() > 0
+        Vec.drain_with<http.ReactorEvent>(move events) { move ev =>
+            let at = std.sys.Clock.now()
+            match ev {
+                http.ReactorEvent.Opened { slot, gen, response } => {
+                    let (status, headers, body) = http.OpenedResponse.into_parts(move response)
+                    let s = slot.to_u64()
+                    match take_flight(mut lane, s, gen) {
+                        .None => { let _ = core.submit_close(move body, true, at) }
+                        .Some(fl) => {
+                            plan(mut fl, config, status, headers)
+                            if fl.cap == 0 {
+                                let _ = core.submit_close(move body, true, at)
+                                lane.active -= 1
+                                complete(mut lane, config, desk, move fl, at)
+                            } else if core.submit_read(body, READ_CHUNK, at).is_ok() {
+                                if handles.len_linear() <= s {
+                                    handles.reserve(s + 1 - handles.len_linear())
+                                    while handles.len_linear() <= s { handles.push_linear(.None) }
+                                }
+                                let old = std.mem.replace<Option<http.BodyHandle>>(mut handles[s], .Some(move body))
+                                if move old is .Some(h) { let _ = core.submit_close(move h, true, at) }
+                                lane.flights[s] = .Some(fl)
+                            } else {
+                                let _ = core.submit_close(move body, true, at)
+                                lane.active -= 1
+                                give_up(mut lane, desk, fl.job, status, "the response body could not be read", fl.started_ns, at)
+                            }
+                        }
+                    }
+                }
+                http.ReactorEvent.ReadDone { slot, gen, chunk } => {
+                    let s = slot.to_u64()
+                    if take_flight(mut lane, s, gen) is .Some(fl) {
+                        let http.ClientBodyChunk { data, done } = move chunk
+                        fl.received += data.len()
+                        let over = fl.received > fl.cap
+                        if fl.keep {
+                            if fl.body.is_empty() { fl.body = move data } else { fl.body.push_bytes(data) }
+                            if over {
+                                fl.body.truncate(fl.cap)
+                                fl.truncated = true
+                            }
+                        }
+                        if over || done {
+                            // A body read to its end leaves the connection free for the next request.
+                            release(mut core, mut handles, s, over, at)
+                            lane.active -= 1
+                            complete(mut lane, config, desk, move fl, at)
+                        } else if read_on(mut core, handles, s, at) {
+                            lane.flights[s] = .Some(fl)
+                        } else {
+                            release(mut core, mut handles, s, true, at)
+                            lane.active -= 1
+                            give_up(mut lane, desk, fl.job, fl.status, "the response body could not be read", fl.started_ns, at)
+                        }
+                    }
+                }
+                http.ReactorEvent.ReadFailed { slot, gen, err } => {
+                    let s = slot.to_u64()
+                    if take_flight(mut lane, s, gen) is .Some(fl) {
+                        release(mut core, mut handles, s, true, at)
+                        lane.active -= 1
+                        give_up(mut lane, desk, fl.job, fl.status, err.describe(), fl.started_ns, at)
+                    }
+                }
+                http.ReactorEvent.OpenFailed { slot, gen, err, retryable_stale } => {
+                    if gen == 0 {
+                        if lane.orphans.pop_front() is .Some(job) {
+                            lane.active -= 1
+                            give_up(mut lane, desk, job, 0, err.describe(), at, at)
+                        }
+                    } else if take_flight(mut lane, slot.to_u64(), gen) is .Some(fl) {
+                        lane.active -= 1
+                        if retryable_stale && fl.retries < 2 {
+                            // The server had closed a connection this request was sent on: ask again.
+                            let Flight { job, retries, started_ns, .. } = move fl
+                            begin(mut core, mut lane, mut roots, desk, move job, retries + 1, started_ns)
+                        } else {
+                            give_up(mut lane, desk, fl.job, 0, err.describe(), fl.started_ns, at)
+                        }
+                    }
+                }
+                http.ReactorEvent.Closed { .. } => {}
+            }
+        }
+        // One visit to the frontier settles everything those events finished and refills the lane.
+        let now = std.sys.Clock.now()
+        let room = if lane.active < share { share - lane.active } else { 0 }
+        let next = visit(mut lane, config, desk, now / 1000000, room, mut jobs, mut blocked)
+        let started = jobs.len()
+        for job in move std.mem.take(mut jobs) {
+            begin(mut core, mut lane, mut roots, desk, move job, 0, now)
+        }
+        for job in move std.mem.take(mut blocked) {
+            // Only a seed that may not be fetched is worth a line: the caller asked for it.
+            if job.depth == 0 {
+                lane.done.push(Page { url: job.asked_url(), final_url: job.url.clone(), error: job.note.clone() })
+            }
+        }
+        if !lane.done.is_empty() { let _ = out.send(std.mem.take(mut lane.done)) }
+        if lane.active == 0 && lane.owed.is_empty() && next == Next.Done { break }
+        // With news just handled or requests just sent, look for more without sleeping.
+        let wait: u64 = if had || started > 0 || !lane.owed.is_empty() {
+            0
+        } else {
+            match next {
+                .Wait(until_ms) => std.num.clamp(std.u64.saturating_sub(until_ms * 1000000, now), 1000, 50000000)
+                .Jobs => 0
+                _ => if lane.active > 0 { BUSY_WAIT_NS } else { IDLE_WAIT_NS }
+            }
+        }
+        if (try core.poll_once(.Some(wait))) is .Err(_) {
+            // A poller that fails cannot be waited on again: what is in flight here is lost.
+            abandon(mut lane, desk, "the poller failed", now)
+            let _ = visit(mut lane, config, desk, now / 1000000, 0, mut jobs, mut blocked)
+            if !lane.done.is_empty() { let _ = out.send(std.mem.take(mut lane.done)) }
+            break
+        }
+    }
+    let end = std.sys.Clock.now()
+    Vec.drain_with<Option<http.BodyHandle>>(move handles) { move held =>
+        if move held is .Some(h) { let _ = core.submit_close(move h, true, end) }
+    }
+    lane.tally.dials = core.dials()
+    lane.tally.reuses = core.reuses()
+    http.ClientReactorCore.shutdown(move core)
+    if move roots is .Some(s) { Shared.release(move s) }
+    let tally = lane.tally
+    desk.with { mut d =>
+        d.totals.parsed += tally.parsed
+        d.totals.failed += tally.failed
+        d.totals.bytes += tally.bytes
+        d.totals.dials += tally.dials
+        d.totals.reuses += tally.reuses
+        d.totals.robots_fetched += tally.robots_fetched
+    }
+}
+
+/// Reports every address still waiting as failed for `why`, emptying the frontier.
+priv fn refuse_all(desk: Mutex<Desk>, out: std.sync.Channel<Vec<Page>>, why: str) {
+    loop {
+        let jobs: Vec<Job> = []
+        let blocked: Vec<Job> = []
+        let next = desk.with { mut d =>
+            let n = d.frontier.take(std.u64.MAX / 2, 64, mut jobs, mut blocked)
+            for j in jobs {
+                if j.robots {
+                    let site = j.asked_url()
+                    d.frontier.robots_ready(origin_of(site), Robots.allow_all())
+                } else {
+                    d.frontier.finish(j.url)
+                }
+            }
+            n
+        }
+        let pages: Vec<Page> = []
+        for j in jobs {
+            if !j.robots { pages.push(Page { url: j.asked_url(), final_url: j.url.clone(), depth: j.depth, error: why.clone() }) }
+        }
+        if !pages.is_empty() { let _ = out.send(move pages) }
+        if !(next == Next.Jobs) { break }
+    }
+}

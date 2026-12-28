@@ -1,0 +1,11 @@
+/// `words`: the word table: dictionaries in Yomitan's format, lookups, and the words a reader saves.
+Package {
+    name: "words"
+    version: "0.1.0"
+    entry: "words.main"
+    caps: [.Fs, .Stdio, .Env, .Clock]
+    deps: [
+        Dep { name: "kv", source: .Blood, caps: [.Fs] }
+        Dep { name: "zip", source: .Blood }
+    ]
+}
