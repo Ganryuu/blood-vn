@@ -1,0 +1,254 @@
+/// The parts of the app that touch the machine: finding stories and agents, running an agent to
+/// write a story, and opening what it wrote.
+///
+/// The agent at work is passed in beside the app (`running`) instead of living in it, because
+/// it has to be read or stopped exactly once.
+namespace studio
+
+/// How long an agent may take over one round, in seconds.
+priv const TIMEOUT_S: u64 = 900
+
+/// Finds the stories and agents on this machine.
+pub fn look_around(mut s: App) needs { std.sys.Fs, std.sys.Env } {
+    s.shelf = scan(s.library)
+    s.writers = []
+    for f in agents.installed() { s.writers.push(f.agent.clone()) }
+    if s.form.writer >= s.writers.len() { s.form.writer = 0 }
+}
+
+priv fn load_book(folder: str) -> Book needs { std.sys.Fs } fails { Trouble } {
+    let story = read_story(folder)?
+    let report = vn.story.check(story, vn.jp.Kanji.standard())
+    if !report.ok { fail Trouble { message: "That story has ${report.errors} problems and cannot be opened." } }
+    Book.open(move story, folder) catch {
+        e => fail Trouble { message: "That story cannot be played: $e" }
+    }
+}
+
+/// Opens the story in `folder` at its title page, keeping the reader's display settings.
+pub fn open_story(mut s: App, folder: str) needs { std.sys.Fs } {
+    let book = load_book(folder) catch {
+        Trouble { message } => {
+            s.notice = message
+            return
+        }
+    }
+    if s.book is .Some(old) {
+        book.show_en = old.show_en
+        book.readings = old.readings
+    }
+    s.show(move book)
+}
+
+/// Puts `agent` to work, stopping whichever was there.
+priv fn seat(mut running: Option<agents.Running>, move agent: agents.Running) needs { std.sys.Process } {
+    match std.mem.replace(mut running, .Some(agent)) {
+        .Some(old) => old.stop()
+        .None => {}
+    }
+}
+
+/// Stops the agent at work, if there is one.
+pub fn halt(mut running: Option<agents.Running>) needs { std.sys.Process } {
+    match running.take() {
+        .Some(r) => r.stop()
+        .None => {}
+    }
+}
+
+/// Stops the agent at work, if there is one, for good: the app is closing.
+pub fn dismiss(move running: Option<agents.Running>) needs { std.sys.Process } {
+    match move running {
+        .Some(r) => r.stop()
+        .None => {}
+    }
+}
+
+priv fn count_lines(text: str) -> u64 {
+    let n: u64 = 0
+    for line in text.split("\n") {
+        if !line.trim().is_empty() { n += 1 }
+    }
+    n
+}
+
+/// Leaves the writing screen for the home screen, saying `why`.
+priv fn give_up(mut s: App, why: str) {
+    s.writing = .None
+    s.screen = Screen.Home
+    s.notice = why.clone()
+}
+
+/// Has the chosen agent begin the story the form describes.
+pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !s.can_write() || running.is_some() { return }
+    let writer = s.writers[s.form.writer].clone()
+    let folder = new_folder(s.library, s.form.prompt)
+    std.sys.Fs.make_dir_all(folder) catch {
+        std.sys.IoError { .. } => {
+            s.notice = "The folder $folder could not be made."
+            return
+        }
+    }
+    let session = vn.gen.Session.begin(s.form.request())
+    let started = agents.start(writer, session.prompt, folder, TIMEOUT_S) catch {
+        agents.Failed { why, .. } => {
+            s.notice = "${writer.name} could not begin: $why"
+            return
+        }
+    }
+    seat(mut running, move started)
+    let now = std.sys.Clock.now()
+    s.writing = .Some(Writing { folder, writer, session, began_ns: now, now_ns: now })
+    s.screen = Screen.Writing
+    s.notice = ""
+}
+
+/// Stops the story being written and returns to the home screen.
+pub fn cancel_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process } {
+    if s.screen != Screen.Writing { return }
+    halt(mut running)
+    // The folder was made for this story and holds nothing yet.
+    let left: str = ""
+    if s.writing is .Some(w) {
+        std.sys.Fs.remove(w.folder) catch {
+            std.sys.IoError { .. } => left = "Stopped. The empty folder ${w.folder} could not be removed."
+        }
+    }
+    give_up(mut s, left)
+}
+
+/// Looks at the agent at work. When it has answered, checks the story, then asks again, opens
+/// the finished story, or gives up and says why.
+pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if s.screen != Screen.Writing { return }
+    let now = std.sys.Clock.now()
+    let .Some(job) = s.writing.take() else {
+        halt(mut running)
+        give_up(mut s, "")
+        return
+    }
+    job.now_ns = now
+    let .Some(agent) = running.take() else {
+        give_up(mut s, "${job.writer.name} stopped before it answered.")
+        return
+    }
+    if !agent.finished() {
+        seat(mut running, move agent)
+        s.writing = .Some(job)
+        return
+    }
+    let reply = agent.reply() catch {
+        agents.Failed { why, .. } => {
+            give_up(mut s, "${job.writer.name} gave no story: $why")
+            return
+        }
+    }
+    job.session.take(vn.jp.Kanji.standard(), reply)
+    let draft_file = std.path.join(job.folder, "draft.json")
+
+    if job.session.draft.ok {
+        let file = std.path.join(job.folder, "story.json")
+        std.sys.write_text(file, job.session.draft.text) catch {
+            std.sys.IoError { .. } => {
+                give_up(mut s, "The story was written but $file could not be saved.")
+                return
+            }
+        }
+        let folder = job.folder.clone()
+        s.writing = .None
+        s.screen = Screen.Home
+        s.shelf = scan(s.library)
+        s.form.prompt = ""
+        open_story(mut s, folder)
+        return
+    }
+
+    let left = count_lines(job.session.draft.problems)
+    if job.session.done() {
+        let saved = try {
+            std.sys.write_text(draft_file, job.session.draft.text)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        let kept: str = if saved { " The last draft is in $draft_file." } else { "" }
+        give_up(mut s, "After ${job.session.draft.rounds} tries the story still had $left problems, so it was not added.$kept")
+        return
+    }
+
+    let again = agents.start(job.writer, job.session.prompt, job.folder, TIMEOUT_S) catch {
+        agents.Failed { why, .. } => {
+            give_up(mut s, "${job.writer.name} could not go on: $why")
+            return
+        }
+    }
+    seat(mut running, move again)
+    job.note = "The first draft had $left problems. ${job.writer.name} is fixing them."
+    s.writing = .Some(job)
+}
+
+/// Waits for the story being written, looking ten times a second. For scripts and tests.
+pub fn wait_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    while s.screen == Screen.Writing {
+        poll_writing(mut s, mut running)
+        if s.screen == Screen.Writing { std.time.sleep(std.time.millis(100)) }
+    }
+}
+
+/// Applies `msg`, doing whatever it needs of the machine. `Quit` is left to the window loop.
+pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    match msg {
+        .Write => begin_writing(mut s, mut running)
+        .Tick => poll_writing(mut s, mut running)
+        .Cancel => cancel_writing(mut s, mut running)
+        .Open(i) => {
+            if s.screen != Screen.Home || i >= s.shelf.len() { return }
+            if !s.shelf[i].trouble.is_empty() {
+                s.notice = "${vn.jp.strip(s.shelf[i].title)} ${s.shelf[i].trouble}"
+                return
+            }
+            open_story(mut s, s.shelf[i].folder.clone())
+        }
+        .Back => {
+            let was = s.screen
+            s.apply(msg)
+            if was == Screen.Story && s.screen == Screen.Home { look_around(mut s) }
+        }
+        _ => s.apply(msg)
+    }
+}
+
+/// Runs a script of key presses, for screenshots and tests. On the home screen: `g` writes the
+/// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf. In a
+/// story: `s` and a digit begins that start, `a` advances, `x` advances to the next choice or the
+/// end, `p` and a digit picks that option, `e` toggles English, `f` cycles readings. `b` steps
+/// back anywhere.
+pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let n = script.len()
+    let i: u64 = 0
+    while i < n {
+        let c = script.byte(i)
+        i += 1
+        if c == 'g' { handle(mut s, Msg.Write, mut running) }
+        if c == 'w' { wait_writing(mut s, mut running) }
+        if c == 'a' { handle(mut s, Msg.Advance, mut running) }
+        if c == 'x' && s.book.take() is .Some(book) {
+            let b = book
+            b.skip()
+            s.book = .Some(b)
+        }
+        if c == 'e' { handle(mut s, Msg.ToggleEnglish, mut running) }
+        if c == 'f' { handle(mut s, Msg.CycleReadings, mut running) }
+        if c == 'b' { handle(mut s, Msg.Back, mut running) }
+        if (c == 'o' || c == 's' || c == 'p') && i < n {
+            let d = script.byte(i)
+            i += 1
+            if d < '0' || d > '9' { continue }
+            let at = (d - '0').to_u64()
+            if c == 'o' { handle(mut s, Msg.Open(at), mut running) }
+            if c == 's' { handle(mut s, Msg.Begin(at), mut running) }
+            if c == 'p' { handle(mut s, Msg.Pick(at), mut running) }
+        }
+    }
+}

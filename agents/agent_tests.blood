@@ -15,3 +15,53 @@ test "arguments are filled in, and nothing else is touched" {
     assert a.fill("write {dir} a story", "/tmp/x") == ["run", "--dir", "/tmp/x", "write {dir} a story"]
     assert find("nobody").is_none()
 }
+
+priv fn shell(script: str) -> Agent {
+    Agent { id: "sh", name: "Shell", program: "/bin/sh", args: ["-c", script.clone()], basis: "checked" }
+}
+
+priv fn wait_for(mut r: Running) {
+    let tries: u64 = 0
+    while !r.finished() && tries < 20000 { tries += 1 }
+}
+
+test "a started agent is polled, then gives what it printed" {
+    provide { std.sys.SystemProcess } {
+        let r = start(shell("sleep 0.2; printf 'hello from %s' \"$0\""), "unused", ".", 30)?
+        assert !r.finished()
+        wait_for(mut r)
+        let said = r.reply()?
+        assert said == "hello from /bin/sh"
+    }
+}
+
+test "a started agent that prints more than a pipe holds still finishes" {
+    provide { std.sys.SystemProcess } {
+        let r = start(shell("head -c 300000 /dev/zero | tr '\\0' 'x'"), "unused", ".", 30)?
+        wait_for(mut r)
+        let said = r.reply()?
+        assert said.len() == 300000
+    }
+}
+
+test "a failing agent says why, and one that runs out of time is stopped" {
+    provide { std.sys.SystemProcess } {
+        let bad = start(shell("echo broken >&2; exit 3"), "unused", ".", 30)?
+        wait_for(mut bad)
+        let why: str = try { bad.reply()?; "" } catch { e => e.why.clone() }
+        assert why.contains("broken")
+
+        let slow = start(shell("sleep 30"), "unused", ".", 1)?
+        wait_for(mut slow)
+        let late: str = try { slow.reply()?; "" } catch { e => e.why.clone() }
+        assert late == "no answer after 1 seconds"
+    }
+}
+
+test "a stopped agent is gone" {
+    provide { std.sys.SystemProcess } {
+        let r = start(shell("sleep 30"), "unused", ".", 60)?
+        assert !r.finished()
+        r.stop()
+    }
+}

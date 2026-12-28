@@ -1,8 +1,31 @@
-/// What the app knows and how it changes: no drawing here, so it runs in tests without a window.
+/// What the app knows and how it changes: the home screen with its shelf and form, a story being
+/// written, and the open story. No drawing and no host access here, so it runs in tests; the
+/// messages that need files or processes are handled in `job.blood`.
 namespace studio
 
-@derive(Copy, Eq, Show)
+/// Why something could not be done, in words for the person at the window.
+pub struct Trouble {
+    pub message: str
+}
+
+@derive(Eq, Show)
 pub enum Msg {
+    // The form on the home screen.
+    Prompt(str)
+    Words(str)
+    Level(u64)
+    Length(u64)
+    Writer(u64)
+    /// Have the chosen agent write the story the form describes.
+    Write
+    /// Open the story at this place on the shelf.
+    Open(u64)
+
+    // While a story is being written.
+    Tick
+    Cancel
+
+    // An open story.
     /// Begin reading from the start at this index.
     Begin(u64)
     /// Move on from the current line.
@@ -11,109 +34,119 @@ pub enum Msg {
     Pick(u64)
     ToggleEnglish
     CycleReadings
-    ToTitle
+
+    /// Step back: from reading to the story's title, from there to the home screen.
+    Back
     Quit
 }
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Title, Reading }
+pub enum Screen { Home, Writing, Story }
+
+pub const LEVELS: [str; 5] = ["N5", "N4", "N3", "N2", "N1"]
+pub const LENGTHS: [str; 3] = ["Short", "Medium", "Long"]
+/// About how many lines a story of each length has.
+pub const LENGTH_LINES: [u64; 3] = [30, 60, 100]
+
+/// What the reader has asked for on the home screen.
+pub struct Form {
+    pub prompt: str = ""
+    /// Words to practise: `word:reading:meaning` items separated by commas.
+    pub words: str = ""
+    /// Index into `LEVELS`.
+    pub level: u64 = 1
+    /// Index into `LENGTHS`.
+    pub length: u64 = 1
+    /// Index into the app's `writers`.
+    pub writer: u64 = 0
+}
+
+/// The request the form describes.
+pub fn Form.request(f: Form) -> vn.gen.Request {
+    vn.gen.Request {
+        prompt: f.prompt.trim()
+        level: LEVELS[f.level].clone()
+        lines: LENGTH_LINES[f.length]
+        vocab: vn.gen.words(f.words, "")
+    }
+}
+
+/// A story being written.
+pub struct Writing {
+    /// Where the story will be saved.
+    pub folder: str
+    pub writer: agents.Agent
+    pub session: vn.gen.Session
+    /// The clock when the job began and at the last look, in nanoseconds.
+    pub began_ns: u64
+    pub now_ns: u64
+    /// What happened last, for the reader.
+    pub note: str = ""
+}
+
+/// Which round the agent is on, counting from 1.
+pub fn Writing.round(w: Writing) -> u64 {
+    w.session.draft.rounds + 1
+}
+
+/// Time spent so far, as "m:ss".
+pub fn Writing.elapsed(w: Writing) -> str {
+    let secs: u64 = if w.now_ns > w.began_ns { (w.now_ns - w.began_ns) / 1000000000 } else { 0 }
+    let s = secs % 60
+    let pad: str = if s < 10 { "0" } else { "" }
+    "${secs / 60}:$pad$s"
+}
 
 pub struct App {
-    pub story: vn.story.Story
-    pub table: vn.jp.Kanji
-    pub level: vn.jp.Level
-    pub player: vn.play.Player
-    pub screen: Screen = Screen.Title
-    pub show_en: bool = true
-    pub readings: vn.jp.Readings = vn.jp.Readings.Hard
-    /// The uploaded picture for each asset that loaded.
-    pub pictures: Map<str, ui.ImageId>
-    /// Something the reader should know, such as a story that cannot go on. "" when all is well.
-    pub problem: str = ""
+    pub screen: Screen = Screen.Home
+    /// The folder the shelf lists and new stories are saved in.
+    pub library: str
+    pub shelf: Vec<Entry>
+    /// The agents installed on this machine that can write a story.
+    pub writers: Vec<agents.Agent>
+    pub form: Form
+    pub writing: Option<Writing>
+    pub book: Option<Book>
+    /// Something the reader should know on the home screen, such as why no story was written.
+    pub notice: str = ""
+    /// Set when `book` has just been opened and its pictures are not loaded yet.
+    pub new_pictures: bool = false
     /// Ignore input. Set for offscreen renders, where the window host sends test key presses.
     pub frozen: bool = false
 }
 
-/// An app showing the title screen of `story`.
-pub fn App.open(move story: vn.story.Story) -> App fails { vn.play.Stuck } {
-    if story.starts.len() == 0 { fail vn.play.Stuck.UnknownStart("") }
-    let first = story.starts[0].id.clone()
-    let player = vn.play.Player.begin(story.clone(), first)?
-    let level = vn.jp.Level.from_name(story.level) ?? vn.jp.Level.N4
-    App { story, table: vn.jp.Kanji.standard(), level, player, pictures: Map.new() }
+pub fn App.new(library: str) -> App {
+    App { library: library.clone(), shelf: [], writers: [], form: Form {}, writing: .None, book: .None }
 }
 
-priv fn begin(mut s: App, i: u64) {
-    if i >= s.story.starts.len() { return }
-    let id = s.story.starts[i].id.clone()
-    try {
-        s.player = vn.play.Player.begin(s.story.clone(), id)?
-        s.screen = Screen.Reading
-        s.problem = ""
-    } catch {
-        e => s.problem = "This start cannot be played: $e"
-    }
+/// Whether the form can be sent: there is a request, something to write it, and no job running.
+pub fn App.can_write(s: App) -> bool {
+    s.screen == Screen.Home && !s.form.prompt.trim().is_empty() && s.form.writer < s.writers.len()
 }
 
-/// Applies `msg` to the app. `Quit` changes nothing here: the window loop handles it.
+/// Shows `book` at its title page.
+pub fn App.show(mut s: App, move book: Book) {
+    s.book = .Some(book)
+    s.new_pictures = true
+    s.screen = Screen.Story
+    s.notice = ""
+}
+
+/// Applies the messages that change only what the app knows. `Write`, `Open`, `Tick`, `Cancel`
+/// and `Quit` need the machine and are left to the caller.
 pub fn App.apply(mut s: App, msg: Msg) {
     match msg {
-        .Begin(i) => begin(mut s, i)
-        .Advance => {
-            if s.screen == Screen.Reading && s.player.phase == vn.play.Phase.Line {
-                try { s.player.advance()? } catch {
-                    e => s.problem = "The story cannot go on: $e"
-                }
-            }
-        }
-        .Pick(n) => {
-            if s.screen == Screen.Reading && s.player.phase == vn.play.Phase.Choice && n < s.player.picks.len() {
-                try { s.player.pick(n)? } catch {
-                    e => s.problem = "The story cannot go on: $e"
-                }
-            }
-        }
-        .ToggleEnglish => s.show_en = !s.show_en
-        .CycleReadings => s.readings = s.readings.next()
-        .ToTitle => s.screen = Screen.Title
-        .Quit => {}
-    }
-}
-
-/// Runs a script of key presses, for screenshots and tests: `a` advances, `x` advances to the
-/// next choice or the end, `p` and a digit picks that option, `e` toggles English, `f` cycles
-/// readings, `t` returns to the title.
-pub fn App.run_script(mut s: App, script: str) {
-    let n = script.len()
-    let i: u64 = 0
-    while i < n {
-        let c = script.byte(i)
-        i += 1
-        if c == 'a' { s.apply(Msg.Advance) }
-        if c == 'x' {
-            let guard: u64 = 0
-            while s.screen == Screen.Reading && s.player.phase == vn.play.Phase.Line && guard < 10000 {
-                s.apply(Msg.Advance)
-                guard += 1
-            }
-        }
-        if c == 'e' { s.apply(Msg.ToggleEnglish) }
-        if c == 'f' { s.apply(Msg.CycleReadings) }
-        if c == 't' { s.apply(Msg.ToTitle) }
-        if c == 'p' && i < n {
-            let d = script.byte(i)
-            i += 1
-            if d >= '0' && d <= '9' { s.apply(Msg.Pick((d - '0').to_u64())) }
+        .Prompt(text) => s.form.prompt = text.clone()
+        .Words(text) => s.form.words = text.clone()
+        .Level(i) => if i < LEVELS.len() { s.form.level = i }
+        .Length(i) => if i < LENGTHS.len() { s.form.length = i }
+        .Writer(i) => if i < s.writers.len() { s.form.writer = i }
+        _ => {
+            if s.screen != Screen.Story { return }
+            let .Some(book) = s.book.take() else { return }
+            let taken = book.apply(msg)
+            s.book = .Some(book)
+            if !taken && msg == Msg.Back { s.screen = Screen.Home }
         }
     }
-}
-
-/// The message a number key sends on the current screen, if any.
-pub fn App.number_key(s: App, n: u64) -> Option<Msg> {
-    if s.screen == Screen.Title {
-        if n < s.story.starts.len() { return .Some(Msg.Begin(n)) }
-        return .None
-    }
-    if s.player.phase == vn.play.Phase.Choice && n < s.player.picks.len() { return .Some(Msg.Pick(n)) }
-    .None
 }

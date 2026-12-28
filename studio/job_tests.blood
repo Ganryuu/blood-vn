@@ -1,0 +1,126 @@
+namespace studio
+
+/// A stand-in agent: a shell that runs `script` and ignores the prompt.
+priv fn shell(script: str) -> agents.Agent {
+    agents.Agent { id: "sh", name: "Shell", program: "/bin/sh", args: ["-c", script.clone()], basis: "checked" }
+}
+
+/// An app whose library is `library` and whose only writer is `writer`, with the form filled in.
+priv fn asking(library: str, move writer: agents.Agent) -> App {
+    let app = App.new(library)
+    app.writers = [writer]
+    app.form.prompt = "A quiet night, in a hangar!"
+    app
+}
+
+test "a story asked for on the home screen is written, saved, shelved and opened" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let good = std.sys.Fs.read_text("stories/last-sky/story.json")?
+        let reply = std.path.join(tmp.path(), "reply.txt")
+        std.sys.write_text(reply, "Here is your story.\n```json\n$good\n```\n")?
+        let library = std.path.join(tmp.path(), "stories")
+
+        let app = asking(library, shell("sleep 0.2; cat '$reply'"))
+        let running: Option<agents.Running> = .None
+        assert app.can_write()
+        handle(mut app, Msg.Write, mut running)
+        assert app.screen == Screen.Writing
+        assert app.writing is .Some(job) && job.round() == 1 && job.folder == std.path.join(library, "a-quiet-night-in-a-hangar")
+        handle(mut app, Msg.Tick, mut running)
+        assert app.screen == Screen.Writing
+
+        wait_writing(mut app, mut running)
+        let after = app.screen
+        handle(mut app, Msg.Back, mut running)
+        let back = app.screen
+        dismiss(move running)
+        assert after == Screen.Story && back == Screen.Home
+        assert app.notice == ""
+        assert app.book is .Some(b) && b.page == Page.Title && b.story.title_en == "The Last Sky"
+        assert app.new_pictures
+        assert app.form.prompt == ""
+        assert app.shelf.len() == 1 && app.shelf[0].trouble == "" && app.shelf[0].endings == 3
+        assert std.sys.Fs.exists(std.path.join(library, "a-quiet-night-in-a-hangar/story.json"))?
+    }
+}
+
+test "a draft with problems is sent back, and the job gives up after the last try" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let library = std.path.join(tmp.path(), "stories")
+        // Not a story at all, every time.
+        let app = asking(library, shell("echo '{\"title\": 3}'"))
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        dismiss(move running)
+        assert app.screen == Screen.Home
+        assert app.book.is_none()
+        assert app.notice.contains("After 3 tries") && app.notice.contains("draft.json")
+        assert app.shelf.len() == 0
+        assert std.sys.Fs.exists(std.path.join(library, "a-quiet-night-in-a-hangar/draft.json"))?
+    }
+}
+
+test "an agent that fails is reported, and cancelling stops it and leaves nothing behind" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let library = std.path.join(tmp.path(), "stories")
+
+        let app = asking(library, shell("echo 'not signed in' >&2; exit 1"))
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        assert app.screen == Screen.Home
+        assert app.notice.contains("Shell gave no story") && app.notice.contains("not signed in")
+
+        app.writers = [shell("sleep 30")]
+        handle(mut app, Msg.Write, mut running)
+        let began = app.screen == Screen.Writing && running.is_some()
+        handle(mut app, Msg.Cancel, mut running)
+        let stopped = running.is_none()
+        dismiss(move running)
+        assert began && app.screen == Screen.Home && stopped && app.notice == ""
+        assert !std.sys.Fs.exists(std.path.join(library, "a-quiet-night-in-a-hangar-2"))?
+    }
+}
+
+test "the form makes the request, and cannot be sent empty or with no agent" {
+    let app = App.new("stories")
+    assert !app.can_write()
+    app.apply(Msg.Prompt("  robots  "))
+    assert !app.can_write()
+    app.writers = [shell("true")]
+    assert app.can_write()
+    app.apply(Msg.Level(0))
+    app.apply(Msg.Length(2))
+    app.apply(Msg.Words("約束:やくそく:promise、守る"))
+    app.apply(Msg.Level(9))
+    let req = app.form.request()
+    assert req.prompt == "robots" && req.level == "N5" && req.lines == 100
+    assert req.vocab.len() == 2 && req.vocab[0].reading == "やくそく" && req.vocab[1].word == "守る" && req.vocab[1].meaning == ""
+}
+
+test "folder names come from the request" {
+    assert slug("A sad story about GIANT robots!") == "a-sad-story-about-giant-robots"
+    assert slug("ガンダムの話") == "story"
+    assert slug("  n4 ガンダム story ") == "n4-story"
+    assert slug("a sad story about giant robots, with action in the middle") == "a-sad-story-about-giant-robots-with"
+    assert slug("supercalifragilisticexpialidociousandthensomemore") == "story"
+}
+
+test "elapsed time reads as minutes and seconds" {
+    let w = Writing {
+        folder: "x"
+        writer: shell("true")
+        session: vn.gen.Session.begin(vn.gen.Request { prompt: "p", vocab: [] })
+        began_ns: 5000000000
+        now_ns: 72000000000
+    }
+    assert w.elapsed() == "1:07"
+    assert w.round() == 1
+}

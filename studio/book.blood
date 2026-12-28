@@ -1,0 +1,96 @@
+/// An open story and where the reader is in it. No drawing here, so it runs in tests.
+namespace studio
+
+@derive(Copy, Eq, Show)
+pub enum Page { Title, Reading }
+
+pub struct Book {
+    /// The story's folder, where its pictures are.
+    pub folder: str
+    pub story: vn.story.Story
+    pub table: vn.jp.Kanji
+    pub level: vn.jp.Level
+    pub player: vn.play.Player
+    pub page: Page = Page.Title
+    pub show_en: bool = true
+    pub readings: vn.jp.Readings = vn.jp.Readings.Hard
+    /// The uploaded picture for each asset that loaded.
+    pub pictures: Map<str, ui.ImageId>
+    /// Something the reader should know, such as a story that cannot go on. "" when all is well.
+    pub problem: str = ""
+}
+
+/// `story`, opened at its title page.
+pub fn Book.open(move story: vn.story.Story, folder: str) -> Book fails { vn.play.Stuck } {
+    if story.starts.len() == 0 { fail vn.play.Stuck.UnknownStart("") }
+    let first = story.starts[0].id.clone()
+    let player = vn.play.Player.begin(story.clone(), first)?
+    let level = vn.jp.Level.from_name(story.level) ?? vn.jp.Level.N4
+    Book { folder: folder.clone(), story, table: vn.jp.Kanji.standard(), level, player, pictures: Map.new() }
+}
+
+/// Begins reading from the start at index `i`.
+pub fn Book.begin(mut b: Book, i: u64) {
+    if i >= b.story.starts.len() { return }
+    let id = b.story.starts[i].id.clone()
+    try {
+        b.player = vn.play.Player.begin(b.story.clone(), id)?
+        b.page = Page.Reading
+        b.problem = ""
+    } catch {
+        e => b.problem = "This start cannot be played: $e"
+    }
+}
+
+/// Moves on from the current line.
+pub fn Book.advance(mut b: Book) {
+    if b.page != Page.Reading || b.player.phase != vn.play.Phase.Line { return }
+    try { b.player.advance()? } catch {
+        e => b.problem = "The story cannot go on: $e"
+    }
+}
+
+/// Chooses the option at index `n`.
+pub fn Book.pick(mut b: Book, n: u64) {
+    if b.page != Page.Reading || b.player.phase != vn.play.Phase.Choice || n >= b.player.picks.len() { return }
+    try { b.player.pick(n)? } catch {
+        e => b.problem = "The story cannot go on: $e"
+    }
+}
+
+/// Advances to the next choice or the end.
+pub fn Book.skip(mut b: Book) {
+    let guard: u64 = 0
+    while b.page == Page.Reading && b.player.phase == vn.play.Phase.Line && guard < 10000 {
+        b.advance()
+        guard += 1
+    }
+}
+
+/// What a number key does on the current page: begins a start or picks an option.
+pub fn Book.number_key(b: Book, n: u64) -> Option<Msg> {
+    if b.page == Page.Title {
+        if n < b.story.starts.len() { return .Some(Msg.Begin(n)) }
+        return .None
+    }
+    if b.player.phase == vn.play.Phase.Choice && n < b.player.picks.len() { return .Some(Msg.Pick(n)) }
+    .None
+}
+
+/// Applies a message meant for an open story. False when the story has no use for it, which for
+/// `Back` means the reader is already at the title page.
+pub fn Book.apply(mut b: Book, msg: Msg) -> bool {
+    match msg {
+        .Begin(i) => b.begin(i)
+        .Advance => b.advance()
+        .Pick(n) => b.pick(n)
+        .ToggleEnglish => b.show_en = !b.show_en
+        .CycleReadings => b.readings = b.readings.next()
+        .Back => {
+            if b.page != Page.Reading { return false }
+            b.page = Page.Title
+        }
+        _ => return false
+    }
+    true
+}

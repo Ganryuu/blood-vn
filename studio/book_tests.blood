@@ -1,0 +1,53 @@
+namespace studio
+
+priv fn opened() -> Book fails { std.json.Bad, vn.play.Stuck } {
+    Book.open(vn.story.from_json(vn.story.tiny_json())?, "stories/tiny")?
+}
+
+test "a story opens on its title page and a number key begins" {
+    let b = opened()?
+    assert b.page == Page.Title
+    assert b.number_key(0) == .Some(Msg.Begin(0))
+    assert b.number_key(1) == .None
+    assert b.apply(Msg.Begin(0))
+    assert b.page == Page.Reading
+    assert b.player.phase == vn.play.Phase.Line
+}
+
+test "number keys pick at a choice and do nothing on a line" {
+    let b = opened()?
+    b.begin(0)
+    assert b.number_key(0) == .None
+    b.skip()
+    assert b.player.phase == vn.play.Phase.Choice
+    assert b.number_key(1) == .Some(Msg.Pick(1))
+    assert b.number_key(2) == .None
+}
+
+test "a route plays through to its ending, and back returns to the title once" {
+    let b = opened()?
+    b.begin(0)
+    b.skip()
+    b.pick(1)
+    b.skip()
+    assert b.player.phase == vn.play.Phase.Ended
+    assert b.player.ending is .Some(e) && e.id == "lost"
+    assert b.problem == ""
+    assert b.apply(Msg.Back)
+    assert b.page == Page.Title
+    assert !b.apply(Msg.Back)
+}
+
+test "reading aids toggle" {
+    let b = opened()?
+    assert b.show_en && b.readings == vn.jp.Readings.Hard
+    assert b.apply(Msg.ToggleEnglish) && b.apply(Msg.CycleReadings)
+    assert !b.show_en && b.readings == vn.jp.Readings.All
+}
+
+test "colours read from hex, and anything else falls back" {
+    assert parse_color("#e06c75", 0) == 0xe06c75
+    assert parse_color("#FFFFFF", 0) == 0xffffff
+    assert parse_color("red", 7) == 7
+    assert parse_color("#12345g", 7) == 7
+}

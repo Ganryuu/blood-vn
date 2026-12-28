@@ -1,6 +1,6 @@
-namespace kataribe
+namespace vncli
 
-priv const USAGE: str = "usage: kataribe <command>
+priv const USAGE: str = "usage: blood-vn-cli <command>
   new <folder> \"what you want to read\" [--agent ID] [--level N4] [--starts 2] [--endings 3]
                [--lines 60] [--words 約束:やくそく:promise,怖い] [--rounds 3] [--timeout 900]
                                      have an agent write a story into <folder>
@@ -218,16 +218,10 @@ priv fn number_flag(args: Vec<str>, flag: str, fallback: u64) -> u64 fails { Pro
 
 /// Reads `--words`: comma-separated `word:reading:meaning`, the last two optional.
 priv fn words_flag(args: Vec<str>) -> Vec<vn.story.Word> {
-    let out: Vec<vn.story.Word> = []
-    let .Some(list) = flag_value(args, "--words") else { return out }
-    for item in list.split(",") {
-        let parts = item.trim().split(":")
-        if parts.len() == 0 || parts[0].trim().is_empty() { continue }
-        let reading: str = if parts.len() > 1 { parts[1].trim() } else { "" }
-        let meaning: str = if parts.len() > 2 { parts[2].trim() } else { "" }
-        out.push(vn.story.Word { word: parts[0].trim(), reading, meaning })
+    match flag_value(args, "--words") {
+        .Some(list) => vn.gen.words(list, "")
+        .None => []
     }
-    out
 }
 
 priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
@@ -238,10 +232,10 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.S
     if std.sys.Fs.exists(file)? { fail Problem { message: "$file already exists; choose another folder" } }
 
     let found = agents.installed()
-    if found.len() == 0 { fail Problem { message: "no terminal agent is installed; `kataribe agents` lists the ones this can use" } }
+    if found.len() == 0 { fail Problem { message: "no terminal agent is installed; `blood-vn-cli agents` lists the ones this can use" } }
     let agent = found[0].agent.clone()
     if flag_value(args, "--agent") is .Some(id) {
-        let .Some(known) = agents.find(id) else { fail Problem { message: "there is no agent called `$id`; see `kataribe agents`" } }
+        let .Some(known) = agents.find(id) else { fail Problem { message: "there is no agent called `$id`; see `blood-vn-cli agents`" } }
         if !found.any({ f => f.agent.id == id }) { fail Problem { message: "`${known.program}` is not installed" } }
         agent = known
     }
@@ -274,7 +268,7 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.S
     std.sys.write_text(file, draft.text)?
     if !draft.ok {
         std.sys.Stdio.eprintln("after ${draft.rounds} rounds the story still has problems:\n${draft.problems}")
-        std.sys.Stdio.eprintln("the draft is in $file; `kataribe check $folder` shows what is left to fix")
+        std.sys.Stdio.eprintln("the draft is in $file; `blood-vn-cli check $folder` shows what is left to fix")
         return 1
     }
     let story = load(folder)?
@@ -297,12 +291,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Proc
     let args = std.os.args()
     try { run(args)? } catch {
         Problem { message } => {
-            std.sys.Stdio.eprintln("kataribe: $message")
+            std.sys.Stdio.eprintln("blood-vn-cli: $message")
             2
         }
         std.sys.IoError { .. } => 1
         e => {
-            std.sys.Stdio.eprintln("kataribe: the story cannot be played: $e")
+            std.sys.Stdio.eprintln("blood-vn-cli: the story cannot be played: $e")
             3
         }
     }

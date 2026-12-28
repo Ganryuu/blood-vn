@@ -1,0 +1,105 @@
+/// The library: the folder of stories the home screen lists.
+namespace studio
+
+/// One story on the shelf.
+pub struct Entry {
+    /// The story's folder.
+    pub folder: str
+    pub title: str
+    pub title_en: str = ""
+    pub level: str = ""
+    pub synopsis: str = ""
+    pub scenes: u64 = 0
+    pub endings: u64 = 0
+    /// Why the story cannot be opened. "" when it can.
+    pub trouble: str = ""
+}
+
+/// Reads the story in `folder`. Fails with words for the reader when there is none to read.
+pub fn read_story(folder: str) -> vn.story.Story needs { std.sys.Fs } fails { Trouble } {
+    let file = std.path.join(folder, "story.json")
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => fail Trouble { message: "cannot read $file" }
+        std.Malformed { .. } => fail Trouble { message: "$file is not UTF-8 text" }
+    }
+    vn.story.from_json(text) catch {
+        e => fail Trouble { message: "$file is not a story: ${e.format_in(text)}" }
+    }
+}
+
+priv fn entry(folder: str, name: str) -> Entry needs { std.sys.Fs } {
+    let story = read_story(folder) catch {
+        Trouble { message } => return Entry { folder: folder.clone(), title: name.clone(), trouble: message }
+    }
+    let report = vn.story.check(story, vn.jp.Kanji.standard())
+    let trouble: str = if report.ok { "" } else { "has ${report.errors} problems; the checker lists them" }
+    Entry {
+        folder: folder.clone()
+        title: story.title.clone()
+        title_en: story.title_en.clone()
+        level: story.level.clone()
+        synopsis: story.synopsis.clone()
+        scenes: story.scenes.len()
+        endings: story.endings.len()
+        trouble
+    }
+}
+
+/// Every story in `library`, by folder name. A library that does not exist yet is empty.
+pub fn scan(library: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let listed = std.sys.Fs.list(library) catch {
+        std.sys.IoError { .. } => return []
+    }
+    for e in listed {
+        let has = std.sys.Fs.exists(std.path.join(std.path.join(library, e.name), "story.json")) catch {
+            std.sys.IoError { .. } => false
+        }
+        if has { names.push(e.name.clone()) }
+    }
+    names.sort()
+    let out: Vec<Entry> = []
+    for n in names { out.push(entry(std.path.join(library, n), n)) }
+    out
+}
+
+/// A folder name made from what the reader asked for: its ASCII words in lower case, joined by
+/// hyphens, as many whole words as fit in 40 letters. "story" when the request has none.
+pub fn slug(prompt: str) -> str {
+    let out: str = ""
+    let word: str = ""
+    let n = prompt.len()
+    for i in 0..=n {
+        let c: u8 = if i < n { prompt.byte(i) } else { ' ' }
+        let upper = c >= 'A' && c <= 'Z'
+        if upper || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            let lower: u8 = if upper { c + 32 } else { c }
+            word.push_byte(lower & 127)
+            continue
+        }
+        if word.is_empty() { continue }
+        let sep: u64 = if out.is_empty() { 0 } else { 1 }
+        if out.len() + sep + word.len() > 40 { break }
+        if sep == 1 { out.push("-") }
+        out.push(word)
+        word = ""
+    }
+    if out.is_empty() { return "story" }
+    out
+}
+
+/// A folder in `library` for a new story about `prompt`, one that does not exist yet.
+pub fn new_folder(library: str, prompt: str) -> str needs { std.sys.Fs } {
+    let base = slug(prompt)
+    let name = base.clone()
+    let n: u64 = 2
+    while n < 1000 {
+        let taken = std.sys.Fs.exists(std.path.join(library, name)) catch {
+            std.sys.IoError { .. } => false
+        }
+        if !taken { break }
+        name = "$base-$n"
+        n += 1
+    }
+    std.path.join(library, name)
+}

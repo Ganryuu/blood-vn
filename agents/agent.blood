@@ -144,3 +144,72 @@ pub fn ask(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> str needs { s
     }
     out.stdout
 }
+
+/// An agent at work on one prompt, for a caller that cannot wait inside `ask`. Ask `finished`
+/// now and then; end with `reply` or `stop`, one of which must be called.
+pub struct Running {
+    pub agent: Agent
+    pub timeout_s: u64
+    priv child: std.sys.IoChild
+    priv timed_out: bool = false
+}
+
+/// Starts `agent` on `prompt`, working in `dir`, and returns at once.
+pub fn start(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> Running needs { std.sys.Process } fails { Failed } {
+    if prompt.len() > MAX_PROMPT {
+        fail Failed { agent: agent.id.clone(), why: "the prompt is ${prompt.len()} bytes, too long to pass as one argument" }
+    }
+    let cmd = std.sys.command(agent.program)
+    cmd.args = agent.fill(prompt, dir)
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = timeout_s * 1000000000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { .. } => fail Failed { agent: agent.id.clone(), why: "`${agent.program}` could not be started" }
+    }
+    // Nothing is typed to it. Left open, some agents wait for input that never comes.
+    child.close_stdin()
+    Running { agent: agent.clone(), timeout_s, child }
+}
+
+/// Whether the agent has stopped, by itself or by running out of time. Returns within a
+/// millisecond, and keeps what the agent has printed so far from backing up.
+pub fn Running.finished(mut r: Running) -> bool {
+    if r.timed_out { return true }
+    let exit = r.child.wait_within(1000000) catch {
+        std.sys.IoError { .. } => {
+            r.timed_out = true
+            return true
+        }
+    }
+    exit.is_some()
+}
+
+/// What the agent printed. Call it once `finished` is true; before that it waits.
+pub fn Running.reply(move r: Running) -> str needs { std.sys.Process } fails { Failed } {
+    let Running { agent, timeout_s, child, timed_out } = move r
+    if timed_out {
+        child.abort()
+        fail Failed { agent: agent.id.clone(), why: "no answer after $timeout_s seconds" }
+    }
+    let out = child.close() catch {
+        std.sys.IoError { .. } => fail Failed { agent: agent.id.clone(), why: "`${agent.program}` stopped before its answer could be read" }
+    }
+    let clean = match out.status {
+        .Code { code } => code == 0
+        _ => false
+    }
+    if !clean {
+        let said: str = if out.stderr.trim().is_empty() { tail(out.stdout, 600) } else { tail(out.stderr, 600) }
+        fail Failed { agent: agent.id.clone(), why: "`${agent.program}` failed: $said" }
+    }
+    if out.stdout.trim().is_empty() {
+        fail Failed { agent: agent.id.clone(), why: "`${agent.program}` printed nothing. ${agent.note}" }
+    }
+    out.stdout
+}
+
+/// Stops the agent and whatever it started, and forgets its answer.
+pub fn Running.stop(move r: Running) needs { std.sys.Process } {
+    let Running { agent: _, timeout_s: _, child, timed_out: _ } = move r
+    child.abort()
+}

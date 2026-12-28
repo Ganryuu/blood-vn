@@ -1,15 +1,35 @@
-/// The desktop app's entry: `studio <story folder>` opens the story in a window.
+/// The app's entry. `blood-vn` opens the library: the shelf of stories and the form that has an
+/// agent write a new one. `blood-vn FOLDER` opens the story in FOLDER, or uses FOLDER as the
+/// library when it holds no story.
 ///
-/// For screenshots and tests it also takes `--start ID` and `--script KEYS` (see
-/// `App.run_script`), and the window host's own `--headless-render FILE.png --frames N`.
+/// For screenshots and tests it also takes `--script KEYS` (see `run_script`), flags that fill
+/// in the form, and the window host's own `--headless-render FILE.png --frames N`.
 namespace studio
 
 priv const WIDTH: f32 = 1280.0
 priv const HEIGHT: f32 = 720.0
 
+priv const USAGE: str = "usage: blood-vn [FOLDER] [options]
+
+With no FOLDER, opens the library: ./stories when it exists, else ~/.local/share/blood-vn/stories.
+FOLDER is a story to open, or a folder of stories to use as the library.
+
+  --library DIR    the folder new stories are saved in
+  --prompt TEXT    fill in what to read          --level N5..N1    fill in the level
+  --length NAME    short, medium or long         --words LIST      word:reading:meaning,...
+  --agent ID       the agent to write with: claude, opencode, codex, agy, hermes
+  --agent-cmd CMD  write with any other program: its words are split at spaces, and {prompt}
+                   and {dir} become the request and the story's folder; it must print the story
+  --start ID       begin FOLDER's story at this start
+  --script KEYS    press these keys before the window opens (g write, w wait, o0 open, ...)
+  --live-input     with --headless-render, act on the test input the window host sends"
+
 /// Flags whose next argument is their value, ours and the window host's.
 priv fn takes_value(arg: str) -> bool {
-    arg == "--start" || arg == "--script" || arg == "--headless-render" || arg == "--frames"
+    for f in ["--library", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
+        if arg == f { return true }
+    }
+    false
 }
 
 priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
@@ -20,7 +40,7 @@ priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
 }
 
 /// The first argument that is neither a flag nor a flag's value.
-priv fn story_folder(args: Vec<str>) -> Option<str> {
+priv fn operand(args: Vec<str>) -> Option<str> {
     let i: u64 = 0
     while i < args.len() {
         if takes_value(args[i]) {
@@ -33,28 +53,81 @@ priv fn story_folder(args: Vec<str>) -> Option<str> {
     .None
 }
 
-/// Why the app cannot start, in words for the person who ran it.
-pub struct Trouble {
-    pub message: str
-}
-
-priv fn load_story(folder: str) -> vn.story.Story needs { std.sys.Fs } fails { Trouble } {
-    let file = if folder.ends_with(".json") { folder.clone() } else { std.path.join(folder, "story.json") }
-    let text = std.sys.Fs.read_text(file) catch {
-        std.sys.IoError { .. } => fail Trouble { message: "cannot read $file" }
-        std.Malformed { .. } => fail Trouble { message: "$file is not UTF-8 text" }
-    }
-    vn.story.from_json(text) catch {
-        e => fail Trouble { message: "$file is not a story: ${e.format_in(text)}" }
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false
     }
 }
 
-/// Uploads every background and sprite that can be read. Files that are missing or cannot be
-/// decoded are named in `skipped`; the stage draws a stand-in for them.
+/// Where stories are kept when no folder is named.
+priv fn default_library() -> str needs { std.sys.Fs, std.sys.Env } {
+    if exists("stories") { return "stories" }
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(data) { return std.path.join(data, "blood-vn/stories") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    std.path.join(home, ".local/share/blood-vn/stories")
+}
+
+/// Whether `a` and `b` are the same apart from the case of their ASCII letters.
+priv fn same_word(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        let lx: u8 = if x >= 'A' && x <= 'Z' { x + 32 } else { x }
+        let ly: u8 = if y >= 'A' && y <= 'Z' { y + 32 } else { y }
+        if lx != ly { return false }
+    }
+    true
+}
+
+priv fn index_of(names: [str], name: str) -> Option<u64> {
+    for i in 0..names.len() {
+        if same_word(names[i], name) { return .Some(i) }
+    }
+    .None
+}
+
+/// The agent a `--agent-cmd` value describes, when it names a program.
+priv fn custom_agent(cmd: str) -> Option<agents.Agent> {
+    let words: Vec<str> = []
+    for w in cmd.split(" ") {
+        if !w.trim().is_empty() { words.push(w.trim()) }
+    }
+    if words.len() == 0 { return .None }
+    let args: Vec<str> = []
+    for i in 1..words.len() { args.push(words[i].clone()) }
+    let name: str = std.path.file_name(words[0]) catch {
+        std.NotFound { .. } => words[0].clone()
+    }
+    .Some(agents.Agent { id: "custom", name, program: words[0].clone(), args, basis: "yours" })
+}
+
+/// Fills in the form from the command line.
+priv fn prefill(mut s: App, args: Vec<str>) {
+    if flag_value(args, "--agent-cmd") is .Some(cmd) && custom_agent(cmd) is .Some(agent) {
+        let all: Vec<agents.Agent> = [agent]
+        for w in s.writers { all.push(w.clone()) }
+        s.writers = all
+        s.form.writer = 0
+    }
+    if flag_value(args, "--prompt") is .Some(text) { s.form.prompt = text }
+    if flag_value(args, "--words") is .Some(text) { s.form.words = text }
+    if flag_value(args, "--level") is .Some(name) && index_of(LEVELS, name) is .Some(i) { s.form.level = i }
+    if flag_value(args, "--length") is .Some(name) && index_of(LENGTHS, name) is .Some(i) { s.form.length = i }
+    if flag_value(args, "--agent") is .Some(id) {
+        for i in 0..s.writers.len() {
+            if s.writers[i].id == id { s.form.writer = i }
+        }
+    }
+}
+
+/// Uploads every background and sprite of `story` that can be read. Files that are missing or
+/// cannot be decoded are named in `skipped`; the stage draws a stand-in for them.
 priv fn load_pictures(mut sh: ui.Window, story: vn.story.Story, folder: str, mut skipped: Vec<str>) -> Map<str, ui.ImageId> needs { ui.WindowHost, std.sys.Fs } {
     let out: Map<str, ui.ImageId> = Map.new()
     for a in story.assets {
         if a.kind != "background" && a.kind != "sprite" { continue }
+        if !a.wanted.is_empty() && !exists(std.path.join(folder, a.path)) { continue }
         let path = std.path.join(folder, a.path)
         let bytes = std.sys.Fs.read(path) catch {
             std.sys.IoError { .. } => {
@@ -73,53 +146,96 @@ priv fn load_pictures(mut sh: ui.Window, story: vn.story.Story, folder: str, mut
     out
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+/// Loads the pictures of the story that has just been opened, letting go of the last story's.
+priv fn refresh_pictures(mut sh: ui.Window, mut s: App, mut held: Vec<ui.ImageId>) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    s.new_pictures = false
+    for id in held { sh.release_image(id) }
+    held.clear()
+    let .Some(book) = s.book.take() else { return }
+    let skipped: Vec<str> = []
+    book.pictures = load_pictures(mut sh, book.story, book.folder, mut skipped)
+    for id in book.pictures.values() { held.push(id) }
+    for line in skipped { std.sys.Stdio.eprintln("blood-vn: $line") }
+    s.book = .Some(book)
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
-    let .Some(arg) = story_folder(args) else {
-        std.sys.Stdio.eprintln("usage: studio <story folder>")
-        return 2
+    if args.any({ a => a == "--help" || a == "-h" }) {
+        std.sys.Stdio.write_out("$USAGE\n") catch {
+            std.sys.IoError { .. } => return 1
+        }
+        return 0
     }
-    let folder: str = if arg.ends_with(".json") { std.path.parent(arg) ?? "." } else { arg.clone() }
-    let story = load_story(arg) catch {
-        Trouble { message } => {
-            std.sys.Stdio.eprintln("studio: $message")
-            return 2
+    let library: str = flag_value(args, "--library") ?? default_library()
+    let opened: Option<str> = .None
+    if operand(args) is .Some(arg) {
+        let folder: str = if arg.ends_with(".json") { std.path.parent(arg) ?? "." } else { arg.clone() }
+        if exists(std.path.join(folder, "story.json")) {
+            if flag_value(args, "--library").is_none() { library = std.path.parent(folder) ?? "." }
+            opened = .Some(folder)
+        } else {
+            library = folder
         }
     }
-    let report = vn.story.check(story, vn.jp.Kanji.standard())
-    if !report.ok {
-        std.sys.Stdio.eprintln("studio: this story has errors and cannot be opened.\n${report.render()}")
-        return 1
-    }
-    let title = vn.jp.strip(story.title)
-    let app = studio.App.open(move story) catch {
-        e => {
-            std.sys.Stdio.eprintln("studio: the story cannot be played: $e")
+
+    let app = App.new(library)
+    look_around(mut app)
+    prefill(mut app, args)
+    let first: Option<u64> = .None
+    if opened is .Some(folder) {
+        open_story(mut app, folder)
+        let .Some(b) = app.book else {
+            std.sys.Stdio.eprintln("blood-vn: $folder: ${app.notice}")
             return 1
         }
+        if flag_value(args, "--start") is .Some(id) { first = b.story.starts.find_index({ st => st.id == id }) }
     }
-    if flag_value(args, "--start") is .Some(id) {
-        let index = app.story.starts.find_index({ st => st.id == id })
-        if index is .Some(i) { app.apply(Msg.Begin(i)) }
-    }
-    if flag_value(args, "--script") is .Some(script) { app.run_script(script) }
-    app.frozen = flag_value(args, "--headless-render").is_some()
+    let running: Option<agents.Running> = .None
+    if first is .Some(i) { handle(mut app, Msg.Begin(i), mut running) }
+    if flag_value(args, "--script") is .Some(script) { run_script(mut app, script, mut running) }
+    app.frozen = flag_value(args, "--headless-render").is_some() && !args.any({ a => a == "--live-input" })
 
-    provide { ui.WindowHost } {
-        let sh = ui.Window.open(WIDTH, HEIGHT, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
-        if !sh.is_open() {
-            std.sys.Stdio.eprintln("studio: no window could be opened (is there a display, and a Vulkan driver?)")
-            return 2
+    let code: u8 = provide { ui.WindowHost } {
+        // `ui.app.Runner` rather than a bare window loop: it wakes for its own timers, which a
+        // story being written needs while nobody touches the mouse.
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.font(ui.FACE_USER, "Noto Sans CJK JP", 0)
+        let held: Vec<ui.ImageId> = []
+        let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
+        let opened_window = false
+        loop {
+            let more = r.next(
+                mut app,
+                { s, mut sh =>
+                    sh.window(ui.app.MAIN, "blood-vn", WIDTH, HEIGHT)
+                    // While a story is being written, look at the agent four times a second.
+                    if s.screen == Screen.Writing && !s.frozen { sh.every("agent", std.time.millis(250), Msg.Tick) }
+                },
+                { _id, s, mut v => draw(s, mut v) },
+                { mut s, move msg, mut cmds =>
+                    if trace { std.sys.Stdio.eprintln("blood-vn: $msg (${s.screen})") }
+                    if !s.frozen {
+                        if msg == Msg.Quit { cmds.quit() }
+                        handle(mut s, msg, mut running)
+                    }
+                },
+            )
+            if !opened_window {
+                if !r.is_open(ui.app.MAIN) {
+                    std.sys.Stdio.eprintln("blood-vn: no window could be opened (is there a display, and a Vulkan driver?)")
+                    break 2
+                }
+                opened_window = true
+            }
+            if app.new_pictures {
+                let _ = r.with_window(ui.app.MAIN) { mut w => refresh_pictures(mut w, mut app, mut held) }
+                r.invalidate(ui.app.MAIN)
+            }
+            if !more { break 0 }
         }
-        defer sh.close()
-        if !sh.font(ui.FACE_USER, "Noto Sans CJK JP", 0) {
-            std.sys.Stdio.eprintln("studio: the font Noto Sans CJK JP is not installed; Japanese text will not show")
-        }
-        let skipped: Vec<str> = []
-        app.pictures = load_pictures(mut sh, app.story, folder, mut skipped)
-        for s in skipped { std.sys.Stdio.eprintln("studio: $s") }
-        let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
-        sh.run_with(mut scene, mut app, 16, draw, on)
-        0
     }
+    dismiss(move running)
+    code
 }

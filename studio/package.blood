@@ -1,11 +1,15 @@
-/// `studio`: the desktop app. Opens a story folder and plays it in a window.
+/// `studio`: the desktop app. The library of stories, the form that has an agent write a new one,
+/// and the stage a story plays on.
 Package {
     name: "studio"
     version: "0.1.0"
     entry: "studio.main"
+    caps: [.Fs, .Stdio, .Env, .Process, .Clock]
     deps: [
         Dep { name: "vn" }
+        Dep { name: "agents", caps: [.Clock, .Env, .Fs, .Process] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "image", source: .Blood }
     ]
 }

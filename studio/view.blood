@@ -1,4 +1,5 @@
-/// Draws the app: the title screen, and the stage with its dialogue, choices and endings.
+/// Draws an open story: its title page, and the stage with its dialogue, choices and endings.
+/// `draw` at the foot picks the screen.
 namespace studio
 
 priv const INK: u32 = 0xf2f4f8
@@ -44,14 +45,14 @@ priv fn latin(size: f32) -> ui.Font {
     ui.Font { size_pt: size }
 }
 
-priv fn character_color(s: App, who: str) -> u32 {
+priv fn character_color(s: Book, who: str) -> u32 {
     match s.story.character(who) {
         .Some(c) => parse_color(c.color, ACCENT)
         .None => ACCENT
     }
 }
 
-priv fn character_name(s: App, who: str) -> str {
+priv fn character_name(s: Book, who: str) -> str {
     match s.story.character(who) {
         .Some(c) => c.name.clone()
         .None => who.clone()
@@ -59,7 +60,7 @@ priv fn character_name(s: App, who: str) -> str {
 }
 
 /// Marked-up Japanese text, wrapped to `max_w`, with readings above the words that show one.
-priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: App, text: str, size: f32, color: ui.Color, max_w: f32) {
+priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: Book, text: str, size: f32, color: ui.Color, max_w: f32) {
     let segs = vn.jp.parse_lenient(text)
     let ps = vn.jp.pieces(segs, s.readings, s.level, s.table)
     let base_font = jp(size)
@@ -91,7 +92,7 @@ priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: App, text: str, size: f32, c
 }
 
 /// The background picture. When the story has none yet, a plain stage that says what is wanted.
-priv fn backdrop(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+priv fn backdrop(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
     if s.pictures.lookup_str(s.player.bg) is .Some(id) {
         v.image("bg", ui.Size { w, h }, id)
         return
@@ -108,7 +109,7 @@ priv fn backdrop(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
 }
 
 /// One character on stage: their sprite when the story has one, else a card in their colour.
-priv fn figure(s: App, mut v: ui.View<Msg>, actor: vn.play.Actor, speaking: bool, h: f32) {
+priv fn figure(s: Book, mut v: ui.View<Msg>, actor: vn.play.Actor, speaking: bool, h: f32) {
     let tall = h * 0.50
     let wide = tall * 0.56
     let dim: f32 = if speaking { 1.0 } else { 0.55 }
@@ -137,7 +138,7 @@ priv fn figure(s: App, mut v: ui.View<Msg>, actor: vn.play.Actor, speaking: bool
     }
 }
 
-priv fn actors(s: App, mut v: ui.View<Msg>, h: f32) {
+priv fn actors(s: Book, mut v: ui.View<Msg>, h: f32) {
     let speaker: str = match s.player.line {
         .Some(l) => l.who.clone()
         .None => ""
@@ -154,7 +155,7 @@ priv fn actors(s: App, mut v: ui.View<Msg>, h: f32) {
     }
 }
 
-priv fn hint_bar(s: App, mut v: ui.View<Msg>) {
+priv fn hint_bar(s: Book, mut v: ui.View<Msg>) {
     let small = v.style(ui.Style { color: .Some(rgba(INK, 0.62)), font: latin(13.0) })
     let title = v.style(ui.Style { color: .Some(rgba(INK, 0.78)), font: jp(14.0) })
     v.row("hints", ui.Box { align: .Center, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
@@ -165,7 +166,7 @@ priv fn hint_bar(s: App, mut v: ui.View<Msg>) {
 }
 
 /// The panel at the foot of the stage: who speaks, the line, its translation and word notes.
-priv fn dialogue(s: App, mut v: ui.View<Msg>, w: f32) {
+priv fn dialogue(s: Book, mut v: ui.View<Msg>, w: f32) {
     let panel = v.style(ui.Style {
         bg: .Some(rgba(NIGHT, 0.84))
         border: .Some(rgba(INK, 0.14))
@@ -205,11 +206,12 @@ priv fn dialogue(s: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-priv fn choices(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+priv fn choices(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
     let wide: f32 = if w < 900.0 { w - 120.0 } else { 760.0 }
+    // Solid, so the characters standing behind the options do not show through them.
     let option = v.style(ui.Style {
-        bg: .Some(rgba(NIGHT, 0.88))
-        hover_bg: .Some(rgba(0x1d2a3f, 0.96))
+        bg: .Some(rgb(0x0e1219))
+        hover_bg: .Some(rgb(0x1d2a3f))
         pressed_bg: .Some(rgba(0x263a59, 1.0))
         border: .Some(rgba(ACCENT, 0.55))
         border_w: 1.5
@@ -238,7 +240,7 @@ priv fn kind_color(kind: str) -> u32 {
     0xe5c07b
 }
 
-priv fn ending(s: App, mut v: ui.View<Msg>, w: f32) {
+priv fn ending(s: Book, mut v: ui.View<Msg>, w: f32) {
     let .Some(e) = s.player.ending else { return }
     let veil = v.style(ui.Style { bg: .Some(rgba(NIGHT, 0.72)) })
     let label = v.style(ui.Style { color: .Some(rgb(kind_color(e.kind))), font: latin(15.0) })
@@ -257,11 +259,11 @@ priv fn ending(s: App, mut v: ui.View<Msg>, w: f32) {
         v.text("label", "ENDING · ${e.kind}", label)
         ruby_text(mut v, "title", s, e.title, 52.0, rgb(INK), w - 160.0)
         if !e.summary.is_empty() { v.text_box("summary", e.summary, .Fixed(560.0), .Hug, summary) }
-        v.button_styled("again", "Back to the title", button, Msg.ToTitle)
+        v.button_styled("again", "Back to the title", button, Msg.Back)
     }
 }
 
-priv fn reading_screen(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+priv fn reading_screen(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
     backdrop(s, mut v, w, h)
     actors(s, mut v, h)
     v.col("hud", ui.Box { h: .Fill, pad: ui.Insets { left: 40.0, right: 40.0, bottom: 28.0 } }) { mut v =>
@@ -274,7 +276,7 @@ priv fn reading_screen(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     if s.player.phase == vn.play.Phase.Ended { ending(s, mut v, w) }
 }
 
-priv fn title_screen(s: App, mut v: ui.View<Msg>, w: f32) {
+priv fn title_screen(s: Book, mut v: ui.View<Msg>, w: f32) {
     let wide: f32 = if w < 900.0 { w - 120.0 } else { 720.0 }
     let english = v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(22.0) })
     let body = v.style(ui.Style { color: .Some(rgba(INK, 0.8)), font: latin(16.0), text_align: .Some(.Center) })
@@ -312,15 +314,15 @@ priv fn title_screen(s: App, mut v: ui.View<Msg>, w: f32) {
                 ruby_text(mut v, "label", s, label, 24.0, rgb(INK), 320.0)
             }
         }
-        v.text("hint", "Press a number to begin · F ${s.readings.label()} · Q quit", hint)
+        v.text("hint", "Press a number to begin · F ${s.readings.label()} · Esc library · Q quit", hint)
     }
 }
 
-priv fn keys(s: App, mut v: ui.View<Msg>) {
+priv fn story_keys(s: Book, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     v.key(ui.KeyIn.Space, none, Msg.Advance)
-    v.key(ui.KeyIn.Enter, none, if s.screen == Screen.Title { Msg.Begin(0) } else { Msg.Advance })
-    v.key(ui.KeyIn.Escape, none, Msg.ToTitle)
+    v.key(ui.KeyIn.Enter, none, if s.page == Page.Title { Msg.Begin(0) } else { Msg.Advance })
+    v.key(ui.KeyIn.Escape, none, Msg.Back)
     v.key(ui.KeyIn.Char { ch: 'e' }, none, Msg.ToggleEnglish)
     v.key(ui.KeyIn.Char { ch: 'f' }, none, Msg.CycleReadings)
     v.key(ui.KeyIn.Char { ch: 'q' }, none, Msg.Quit)
@@ -332,24 +334,30 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn story_screen(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
+    story_keys(s, mut v)
+    if s.page == Page.Title { title_screen(s, mut v, w) } else { reading_screen(s, mut v, w, h) }
+    if !s.problem.is_empty() { banner(mut v, s.problem) }
+}
+
+/// A red strip across the top for something that went wrong.
+priv fn banner(mut v: ui.View<Msg>, text: str) {
+    let alarm = v.style(ui.Style { bg: .Some(rgb(0x7a1f2b)), color: .Some(rgb(INK)), font: latin(15.0), pad: ui.Insets.xy(20.0, 10.0) })
+    v.col("problem", ui.Box { style: alarm }) { mut v =>
+        v.text("text", text, ui.StyleId.none())
+    }
+}
+
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     let w = v.width()
     let h = v.height()
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(NIGHT)) }) }) { mut v =>
-        keys(s, mut v)
-        if s.screen == Screen.Title { title_screen(s, mut v, w) } else { reading_screen(s, mut v, w, h) }
-        if !s.problem.is_empty() {
-            let alarm = v.style(ui.Style { bg: .Some(rgb(0x7a1f2b)), color: .Some(rgb(INK)), font: latin(15.0), pad: ui.Insets.xy(20.0, 10.0) })
-            v.col("problem", ui.Box { style: alarm }) { mut v =>
-                v.text("text", s.problem, ui.StyleId.none())
-            }
+        if s.screen == Screen.Story && s.book is .Some(b) {
+            story_screen(b, mut v, w, h)
+        } else if s.screen == Screen.Writing && s.writing is .Some(job) {
+            writing_screen(job, mut v, w)
+        } else {
+            home_screen(s, mut v, w, h)
         }
     }
-}
-
-pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    if s.frozen { return cmds }
-    if msg == Msg.Quit { cmds.quit() }
-    s.apply(msg)
-    cmds
 }

@@ -1,8 +1,8 @@
-/// `kataribe`: the command-line tool. Checks and plays stories, and has an agent write new ones.
+/// `vncli`: the command-line tool, built as `blood-vn-cli`. Checks and plays stories, and has an agent write new ones.
 Package {
-    name: "kataribe"
+    name: "vncli"
     version: "0.1.0"
-    entry: "kataribe.main"
+    entry: "vncli.main"
     caps: [.Fs, .Stdio, .Env, .Process, .Clock]
     deps: [
         Dep { name: "vn" }

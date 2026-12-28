@@ -1,0 +1,242 @@
+/// Draws the home screen (the form for a new story and the shelf of stories) and the screen shown
+/// while an agent writes.
+namespace studio
+
+priv const FORM_W: f32 = 580.0
+priv const EDGE: f32 = 56.0
+priv const GUTTER: f32 = 28.0
+
+priv fn label_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgba(INK, 0.72)), font: latin(14.0) })
+}
+
+priv fn hint_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgba(INK, 0.42)), font: jp(13.0) })
+}
+
+priv fn heading_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(INK)), font: latin(22.0) })
+}
+
+/// A row of choices, one of them chosen.
+priv fn options(mut v: ui.View<Msg>, key: str, labels: [str], chosen: u64, pick: u64 -> Msg) {
+    let on = v.style(ui.Style {
+        bg: .Some(rgba(ACCENT, 0.26))
+        border: .Some(rgba(ACCENT, 0.9))
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 7.0)
+        color: .Some(rgb(INK))
+        font: latin(15.0)
+    })
+    let off = v.style(ui.Style {
+        bg: .Some(rgba(INK, 0.05))
+        hover_bg: .Some(rgba(INK, 0.12))
+        border: .Some(rgba(INK, 0.16))
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 7.0)
+        color: .Some(rgba(INK, 0.78))
+        font: latin(15.0)
+    })
+    v.row(key, ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        for i in 0..labels.len() {
+            v.button_styled("o$i", labels[i], if i == chosen { on } else { off }, pick(i))
+        }
+    }
+}
+
+priv fn form(s: App, mut v: ui.View<Msg>) {
+    let panel = v.style(ui.Style {
+        bg: .Some(rgba(INK, 0.04))
+        border: .Some(rgba(INK, 0.10))
+        border_w: 1.0
+        radius: 18.0
+        pad: ui.Insets.all(26.0)
+    })
+    let box = v.style(ui.Style {
+        bg: .Some(rgba(NIGHT, 0.9))
+        border: .Some(rgba(INK, 0.22))
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        color: .Some(rgb(INK))
+        font: jp(17.0)
+    })
+    let spec = ui.FieldSpec { h: .Fixed(44.0), font: .Some(jp(17.0)), style: box }
+    let label = label_style(mut v)
+    let hint = hint_style(mut v)
+    v.col("form", ui.Box { w: .Fixed(FORM_W), h: .Fill, gap: 10.0, style: panel }) { mut v =>
+        v.text("h", "New story", heading_style(mut v))
+        v.text("ask", "What do you want to read?", label)
+        // An empty label: the toolkit draws a field's label inside it as bright as typed text.
+        v.field("prompt", "", s.form.prompt, spec, { move text => Msg.Prompt(text) })
+        v.text("ask_eg", "e.g. a sad story about giant robots, with some action in the middle", hint)
+        v.spacer("g1", .Fixed(1.0), .Fixed(6.0))
+
+        v.row("pick", ui.Box { gap: 26.0 }) { mut v =>
+            v.col("level_col", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                v.text("lv", "Your JLPT level", label)
+                options(mut v, "level", LEVELS, s.form.level, { i => Msg.Level(i) })
+            }
+            v.col("length_col", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                v.text("len", "Length", label)
+                options(mut v, "length", LENGTHS, s.form.length, { i => Msg.Length(i) })
+            }
+        }
+
+        v.spacer("g2", .Fixed(1.0), .Fixed(6.0))
+        v.text("wd", "Words to practise (optional)", label)
+        v.field("words", "", s.form.words, spec, { move text => Msg.Words(text) })
+        v.text("wd_eg", "e.g. 約束:やくそく:promise, 守る — commas between words", hint)
+
+        v.spacer("g3", .Fixed(1.0), .Fixed(6.0))
+        v.text("by", "Written by", label)
+        if s.writers.len() == 0 {
+            let warn = v.style(ui.Style { color: .Some(rgb(0xe5c07b)), font: latin(14.0) })
+            v.text_box("none", "No terminal agent was found on this machine. Install and sign in to Claude Code, OpenCode, Codex, Antigravity or Hermes Agent, then open this again.", .Fixed(FORM_W - 52.0), .Hug, warn)
+        } else {
+            let names: Vec<str> = []
+            for a in s.writers { names.push(a.name.clone()) }
+            options(mut v, "writer", names, s.form.writer, { i => Msg.Writer(i) })
+        }
+
+        v.space()
+        v.row("send", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            if s.can_write() {
+                let go = v.style(ui.Style {
+                    bg: .Some(rgba(ACCENT, 0.85))
+                    hover_bg: .Some(rgb(ACCENT))
+                    radius: 12.0
+                    pad: ui.Insets.xy(22.0, 12.0)
+                    color: .Some(rgb(NIGHT))
+                    font: latin(17.0)
+                })
+                v.button_styled("write", "Write my story", go, Msg.Write)
+                v.text("enter", "or press Enter", hint)
+            } else {
+                let idle = v.style(ui.Style {
+                    bg: .Some(rgba(INK, 0.06))
+                    radius: 12.0
+                    pad: ui.Insets.xy(22.0, 12.0)
+                    color: .Some(rgba(INK, 0.35))
+                    font: latin(17.0)
+                })
+                v.text("write_idle", "Write my story", idle)
+                let why: str = if s.writers.len() == 0 { "needs an agent" } else { "say what you want to read first" }
+                v.text("why", why, hint)
+            }
+        }
+    }
+}
+
+priv fn shelf(s: App, mut v: ui.View<Msg>, wide: f32) {
+    let card = v.style(ui.Style {
+        bg: .Some(rgba(INK, 0.04))
+        hover_bg: .Some(rgba(ACCENT, 0.12))
+        pressed_bg: .Some(rgba(ACCENT, 0.20))
+        border: .Some(rgba(INK, 0.10))
+        border_w: 1.0
+        radius: 16.0
+        pad: ui.Insets.xy(22.0, 16.0)
+    })
+    let title = v.style(ui.Style { color: .Some(rgb(INK)), font: jp(24.0) })
+    let english = v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(16.0) })
+    let body = v.style(ui.Style { color: .Some(rgba(INK, 0.62)), font: latin(14.0) })
+    let badge = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: latin(13.0) })
+    let bad = v.style(ui.Style { color: .Some(rgb(0xe06c75)), font: latin(13.0) })
+    v.col("shelf", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        v.text("h", "Your stories", heading_style(mut v))
+        if s.shelf.len() == 0 {
+            v.text_box("none", "No stories yet. Say what you want to read on the left, and it will appear here when it is written.", .Fixed(wide), .Hug, body)
+            return
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            for i in 0..s.shelf.len() {
+                v.col_ix(i, ui.Box { gap: 6.0, style: card }) { mut v =>
+                    v.on_click(Msg.Open(i))
+                    v.row("top", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                        v.text("title", vn.jp.strip(s.shelf[i].title), title)
+                        v.space()
+                        if s.shelf[i].trouble.is_empty() {
+                            v.text("badge", "${s.shelf[i].level} · ${s.shelf[i].scenes} scenes · ${s.shelf[i].endings} endings", badge)
+                        }
+                    }
+                    if !s.shelf[i].title_en.is_empty() { v.text("en", s.shelf[i].title_en, english) }
+                    if !s.shelf[i].synopsis.is_empty() { v.text_box("about", s.shelf[i].synopsis, .Fixed(wide - 46.0), .Hug, body) }
+                    if !s.shelf[i].trouble.is_empty() { v.text_box("bad", s.shelf[i].trouble, .Fixed(wide - 46.0), .Hug, bad) }
+                }
+            }
+        }
+    }
+}
+
+priv fn home_screen(s: App, mut v: ui.View<Msg>, w: f32, _h: f32) {
+    if s.can_write() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Write) }
+    let name = v.style(ui.Style { color: .Some(rgb(INK)), font: latin(30.0) })
+    let tag = v.style(ui.Style { color: .Some(rgba(INK, 0.55)), font: latin(15.0) })
+    let shelf_w = w - 2.0 * EDGE - FORM_W - GUTTER
+    v.col("home", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets { left: EDGE, right: EDGE, top: 34.0, bottom: 34.0 } }) { mut v =>
+        v.row("head", ui.Box { gap: 16.0, align: .End }) { mut v =>
+            v.text("name", "blood-vn", name)
+            v.text("tag", "visual novels written for your Japanese level", tag)
+        }
+        if !s.notice.is_empty() {
+            let note = v.style(ui.Style {
+                bg: .Some(rgba(0xe5c07b, 0.12))
+                border: .Some(rgba(0xe5c07b, 0.5))
+                border_w: 1.0
+                radius: 12.0
+                pad: ui.Insets.xy(18.0, 12.0)
+                color: .Some(rgb(0xf0d9a0))
+                font: latin(15.0)
+            })
+            v.col("notice", ui.Box { style: note }) { mut v =>
+                v.text_box("text", s.notice, .Fixed(w - 2.0 * EDGE - 40.0), .Hug, ui.StyleId.none())
+            }
+        }
+        v.row("body", ui.Box { h: .Fill, gap: GUTTER }) { mut v =>
+            form(s, mut v)
+            shelf(s, mut v, shelf_w)
+        }
+    }
+}
+
+priv fn writing_screen(job: Writing, mut v: ui.View<Msg>, w: f32) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Cancel)
+    let wide: f32 = if w < 900.0 { w - 120.0 } else { 720.0 }
+    let head = v.style(ui.Style { color: .Some(rgb(INK)), font: latin(34.0) })
+    let quote = v.style(ui.Style { color: .Some(rgba(INK, 0.82)), font: jp(19.0), text_align: .Some(.Center) })
+    let badge = v.style(ui.Style {
+        color: .Some(rgb(ACCENT))
+        font: latin(13.0)
+        border: .Some(rgba(ACCENT, 0.5))
+        border_w: 1.0
+        radius: 999.0
+        pad: ui.Insets.xy(12.0, 5.0)
+    })
+    let count = v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(20.0) })
+    let note = v.style(ui.Style { color: .Some(rgb(0xe5c07b)), font: latin(15.0), text_align: .Some(.Center) })
+    let hint = v.style(ui.Style { color: .Some(rgba(INK, 0.45)), font: latin(14.0), text_align: .Some(.Center) })
+    let button = v.style(ui.Style {
+        bg: .Some(rgba(INK, 0.06))
+        hover_bg: .Some(rgba(INK, 0.14))
+        border: .Some(rgba(INK, 0.22))
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(20.0, 10.0)
+        color: .Some(rgb(INK))
+        font: latin(15.0)
+    })
+    v.col("writing", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 18.0 }) { mut v =>
+        v.text("badge", "JLPT ${job.session.req.level} · about ${job.session.req.lines} lines", badge)
+        v.text("who", "${job.writer.name} is writing your story", head)
+        v.text_box("ask", "“${job.session.req.prompt}”", .Fixed(wide), .Hug, quote)
+        v.spacer("gap", .Fixed(1.0), .Fixed(6.0))
+        v.text("round", "Draft ${job.round()} of ${job.session.limit()} · ${job.elapsed()}", count)
+        if !job.note.is_empty() { v.text_box("note", job.note, .Fixed(wide), .Hug, note) }
+        v.text_box("hint", "A draft takes a minute or two. Each one is checked against your level before you see it, and sent back if a kanji above it has no reading.", .Fixed(560.0), .Hug, hint)
+        v.spacer("gap2", .Fixed(1.0), .Fixed(6.0))
+        v.button_styled("cancel", "Cancel", button, Msg.Cancel)
+    }
+}

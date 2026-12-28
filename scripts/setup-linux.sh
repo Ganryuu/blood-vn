@@ -20,7 +20,7 @@ LLVM=20
 WGPU_URL=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
 WGPU_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 
-PREFIX="${KATARIBE_TOOLCHAIN:-$HOME/.local/opt/clang-$LLVM}"
+PREFIX="${BLOOD_VN_TOOLCHAIN:-$HOME/.local/opt/clang-$LLVM}"
 L="$PREFIX/usr/lib/llvm-$LLVM"      # Clang's own prefix; Blood trusts headers under $L/include
 U="$PREFIX/usr/lib/blood-ui"        # libraries the desktop app links against
 
@@ -88,7 +88,7 @@ fi
 say "Unpacking Clang $LLVM into $PREFIX"
 # Only ever replace a folder this script made.
 if [ -e "$PREFIX" ] && [ ! -d "$L" ] && [ -n "$(ls -A "$PREFIX" 2>/dev/null)" ]; then
-    die "$PREFIX exists and is not a toolchain this script made; move it away or set KATARIBE_TOOLCHAIN"
+    die "$PREFIX exists and is not a toolchain this script made; move it away or set BLOOD_VN_TOOLCHAIN"
 fi
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX/debs" "$PREFIX/sysroot" "$U"
@@ -183,7 +183,6 @@ cat <<EOF
   . ./env.sh
   blood pkg fetch
   blood test
-  blood build kataribe.main -o bin/kataribe
-  blood build studio.main -o bin/studio
-  bin/studio stories/last-sky
+  blood build studio.main -o bin/blood-vn
+  bin/blood-vn
 EOF

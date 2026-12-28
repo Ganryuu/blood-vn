@@ -216,32 +216,75 @@ priv fn judge(req: Request, table: vn.jp.Kanji, json: str) -> Verdict fails { st
     Verdict { text: vn.story.to_json(story), ok: problems.is_empty(), problems }
 }
 
+/// One writing job taken a reply at a time, for a caller that cannot wait inside `write`: a window
+/// that must keep drawing while the agent thinks. Send `prompt`, hand the reply to `take`, and
+/// repeat until `done`.
+pub struct Session {
+    pub req: Request
+    /// What to send the agent next.
+    pub prompt: str
+    /// The story so far. It is the result once `done` is true.
+    pub draft: Draft
+}
+
+pub fn Session.begin(move req: Request) -> Session {
+    let prompt = brief(req)
+    Session { req, prompt, draft: Draft { text: "", ok: false, problems: "the agent was never asked", rounds: 0 } }
+}
+
+/// How many times the agent may be asked.
+pub fn Session.limit(s: Session) -> u64 {
+    if s.req.rounds == 0 { 1 } else { s.req.rounds }
+}
+
+/// Whether the job is over: the story is sound, or the agent has been asked as often as allowed.
+pub fn Session.done(s: Session) -> bool {
+    s.draft.ok || s.draft.rounds >= s.limit()
+}
+
+/// Takes the agent's reply to `prompt`, checks it, and sets `prompt` to what to send next.
+pub fn Session.take(mut s: Session, table: vn.jp.Kanji, reply: str) {
+    s.draft.rounds += 1
+    let .Some(json) = extract_json(reply) else {
+        s.draft.text = reply.clone()
+        s.draft.ok = false
+        s.draft.problems = "error[no_json] reply: the reply held no JSON object\n"
+        s.prompt = brief(s.req)
+        return
+    }
+    let verdict = judge(s.req, table, json) catch {
+        bad => Verdict {
+            text: json.clone()
+            ok: false
+            problems: "error[not_a_story] story: the JSON does not fit the story format: ${bad.format_in(json)}\n"
+        }
+    }
+    s.draft.text = verdict.text
+    s.draft.ok = verdict.ok
+    s.draft.problems = verdict.problems
+    if !s.draft.ok { s.prompt = repair_brief(s.req, s.draft.text, s.draft.problems) }
+}
+
 /// Asks `ask` for a story and sends problems back, at most `req.rounds` times.
 pub fn write(req: Request, table: vn.jp.Kanji, ask: str -> str fails E) -> Draft fails E {
-    let prompt = brief(req)
-    let draft = Draft { text: "", ok: false, problems: "the agent was never asked", rounds: 0 }
-    let limit: u64 = if req.rounds == 0 { 1 } else { req.rounds }
-    for round in 1..=limit {
-        let reply = ask(prompt)?
-        draft.rounds = round
-        let .Some(json) = extract_json(reply) else {
-            draft.text = reply
-            draft.problems = "error[no_json] reply: the reply held no JSON object\n"
-            prompt = brief(req)
-            continue
-        }
-        let verdict = judge(req, table, json) catch {
-            bad => Verdict {
-                text: json.clone()
-                ok: false
-                problems: "error[not_a_story] story: the JSON does not fit the story format: ${bad.format_in(json)}\n"
-            }
-        }
-        draft.text = verdict.text
-        draft.ok = verdict.ok
-        draft.problems = verdict.problems
-        if draft.ok { return draft }
-        prompt = repair_brief(req, draft.text, draft.problems)
+    let s = Session.begin(req.clone())
+    while !s.done() {
+        let reply = ask(s.prompt)?
+        s.take(table, reply)
     }
-    draft
+    s.draft
+}
+
+/// Reads a list of words to practise: `word:reading:meaning` items separated by commas, where
+/// the reading and the meaning may be left out. Japanese commas work too.
+pub fn words(text: str, from: str) -> Vec<vn.story.Word> {
+    let out: Vec<vn.story.Word> = []
+    for item in text.replace("、", ",").replace("，", ",").split(",") {
+        let parts = item.trim().replace("：", ":").split(":")
+        if parts.len() == 0 || parts[0].trim().is_empty() { continue }
+        let reading: str = if parts.len() > 1 { parts[1].trim() } else { "" }
+        let meaning: str = if parts.len() > 2 { parts[2].trim() } else { "" }
+        out.push(vn.story.Word { word: parts[0].trim(), reading, meaning, from: from.clone() })
+    }
+    out
 }
