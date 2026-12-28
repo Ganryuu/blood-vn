@@ -1,0 +1,80 @@
+namespace vn.jp
+
+test "plain text is one run" {
+    let segs = parse("こんにちは")?
+    assert segs == [Seg { base: "こんにちは" }]
+}
+
+test "readings split the text into runs" {
+    let segs = parse("{日本語|にほんご}の{勉強|べんきょう}は{楽|たの}しい！")?
+    assert segs.len() == 6
+    assert segs[0] == Seg { base: "日本語", ruby: "にほんご" }
+    assert segs[1] == Seg { base: "の" }
+    assert segs[5] == Seg { base: "しい！" }
+    assert plain(segs) == "日本語の勉強は楽しい！"
+    assert spoken(segs) == "にほんごのべんきょうはたのしい！"
+}
+
+priv fn fault_of(text: str) -> Option<RubyFault> {
+    try {
+        let _ = parse(text)?
+        .None
+    } catch { b => .Some(b.why) }
+}
+
+test "broken markup says what is wrong" {
+    assert fault_of("{日本") == .Some(RubyFault.Unclosed)
+    assert fault_of("{日本}") == .Some(RubyFault.NoReading)
+    assert fault_of("{|にほん}") == .Some(RubyFault.EmptyBase)
+    assert fault_of("{日本|}") == .Some(RubyFault.EmptyReading)
+    assert fault_of("{日{本|ほん}|に}") == .Some(RubyFault.Nested)
+    assert fault_of("日本}") == .Some(RubyFault.StrayClose)
+    assert fault_of("{日本|にほん}") == .None
+}
+
+test "strip removes markup and leaves broken text alone" {
+    assert strip("{東京|とうきょう}に{行|い}く") == "東京に行く"
+    assert strip("{東京") == "{東京"
+}
+
+test "the standard table has every level" {
+    let k = Kanji.standard()
+    assert k.len() == 2211
+}
+
+priv fn first_scalar(s: str) -> u32 {
+    for c: u32 in s.chars() { return c }
+    0
+}
+
+test "kanji ranks follow the lists" {
+    let k = Kanji.standard()
+    assert k.rank(first_scalar("日")) == 1
+    assert k.rank(first_scalar("会")) == 2
+    assert k.rank(first_scalar("機")) == 3
+    assert k.rank(first_scalar("𠮷")) == RANK_UNLISTED
+    assert !is_kanji(first_scalar("あ"))
+    assert is_kana(first_scalar("ア"))
+    assert is_kanji(first_scalar("語"))
+}
+
+test "hard kanji are found, with or without a reading" {
+    let k = Kanji.standard()
+    let segs = parse("{機動|きどう}兵器が{来|く}る")?
+    let hard = hard_kanji(segs, Level.N4, k)
+    // 機 and 動: 動 is N4, 機 is N3 (has a reading); 兵 and 器 are bare and above N4.
+    let bare: Vec<str> = []
+    for h in hard {
+        if !h.has_reading { bare.push(h.kanji.clone()) }
+    }
+    assert bare == ["兵", "器"]
+    assert hard_kanji(segs, Level.N1, k).len() == 0
+}
+
+test "levels read from names" {
+    assert Level.from_name("N4") == .Some(Level.N4)
+    assert Level.from_name(" n5 ") == .Some(Level.N5)
+    assert Level.from_name("N9") == .None
+    assert Level.N4.name() == "N4"
+    assert Level.N1.rank() == 5
+}

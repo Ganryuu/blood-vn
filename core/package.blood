@@ -1,0 +1,7 @@
+/// `vn`: the visual novel core. Story format, Japanese text, validation and playback.
+/// Pure Blood with no host access, so every part of it runs in tests and in any front end.
+Package {
+    name: "vn"
+    version: "0.1.0"
+    caps: []
+}

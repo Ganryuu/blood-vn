@@ -1,0 +1,17 @@
+namespace agents
+
+test "every built-in agent takes the prompt, and ids are unique" {
+    let seen: Set<str> = Set.new()
+    for a in builtin() {
+        assert a.args.contains("{prompt}")
+        assert a.basis == "checked" || a.basis == "docs"
+        assert seen.insert(a.id.clone())
+    }
+    assert seen.len() == 5
+}
+
+test "arguments are filled in, and nothing else is touched" {
+    let .Some(a) = find("opencode") else { fail std.NotFound {} }
+    assert a.fill("write {dir} a story", "/tmp/x") == ["run", "--dir", "/tmp/x", "write {dir} a story"]
+    assert find("nobody").is_none()
+}

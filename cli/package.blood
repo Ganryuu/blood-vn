@@ -1,0 +1,11 @@
+/// `kataribe`: the command-line tool. Checks and plays stories, and has an agent write new ones.
+Package {
+    name: "kataribe"
+    version: "0.1.0"
+    entry: "kataribe.main"
+    caps: [.Fs, .Stdio, .Env, .Process, .Clock]
+    deps: [
+        Dep { name: "vn" }
+        Dep { name: "agents", caps: [.Clock, .Env, .Fs, .Process] }
+    ]
+}

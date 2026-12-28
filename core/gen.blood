@@ -1,0 +1,247 @@
+/// Has an agent write a story: builds the brief, reads the story out of the reply, checks it,
+/// and sends the problems back until the story is sound.
+///
+/// The agent itself is a function from prompt to reply, so this works with any of them, and with
+/// none in tests.
+namespace vn.gen
+
+/// What the learner asked for.
+pub struct Request {
+    /// In their own words: "a story about giant robots, sad, with action in the middle".
+    pub prompt: str
+    /// Their JLPT level, "N5" to "N1".
+    pub level: str = "N4"
+    /// How many places the story can begin.
+    pub starts: u64 = 2
+    pub endings: u64 = 3
+    /// About how many spoken and narrated lines.
+    pub lines: u64 = 60
+    /// Words the story must use, such as the ones the learner keeps forgetting.
+    pub vocab: Vec<vn.story.Word>
+    /// How many times to send problems back before giving up.
+    pub rounds: u64 = 3
+}
+
+/// The story format, as told to the agent.
+priv const FORMAT_GUIDE: str = r##"STORY FORMAT
+
+A story is ONE JSON object with these keys:
+
+  "format": 1
+  "title": Japanese title, readings marked up        "title_en": English title
+  "synopsis": one or two English sentences            "level": the reader's JLPT level, e.g. "N4"
+  "cast": [ {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75"} ]
+  "assets": [ {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.png",
+               "wanted": "a dark robot hangar at night, wide shot, no people"} ]
+  "starts": [ {"id": "rin", "title": "リンの{夜|よる}", "scene": "hangar_night"} ]
+  "scenes": [ {"id": "hangar_night", "title": "The night before", "act": "act1",
+               "beats": [ ...beats... ], "next": { ...next... }} ]
+  "endings": [ {"id": "home", "title": "{帰|かえ}り{道|みち}", "kind": "good",
+                "summary": "One English sentence."} ]
+  "vocab": [ {"word": "約束", "reading": "やくそく", "meaning": "promise"} ]
+
+A scene plays its beats in order, then follows "next". Each beat is one of:
+
+  {"do": "say", "who": "rin", "text": "...", "en": "...",
+   "notes": [{"word": "敵", "reading": "てき", "meaning": "enemy"}]}
+  {"do": "narrate", "text": "...", "en": "..."}
+  {"do": "bg", "asset": "bg_hangar"}
+  {"do": "enter", "who": "rin", "at": "left"}        "at" is "left", "center" or "right"
+  {"do": "exit", "who": "rin"}
+  {"do": "set", "flag": "met_kai", "value": 1}
+  {"do": "add", "flag": "trust", "by": 1}
+
+"next" is one of:
+
+  {"kind": "goto", "scene": "morning"}
+  {"kind": "choice", "prompt": "リンはどうする？", "en": "What does Rin do?", "options": [
+      {"text": "...", "en": "...", "scene": "scene_a", "effects": [{"flag": "trust", "op": "add", "value": 1}]},
+      {"text": "...", "en": "...", "scene": "scene_b"} ]}
+  {"kind": "branch", "cases": [ {"only_if": [{"flag": "trust", "op": ">=", "value": 1}], "scene": "scene_c"} ],
+   "otherwise": "scene_d"}
+  {"kind": "end", "ending": "home"}
+
+Flags are whole numbers that start at 0. An effect "op" is "add" or "set". A condition "op" is
+one of >= <= > < == != and every condition in "only_if" must hold. A branch takes its first case
+that holds, else "otherwise". An option may carry "only_if" to be offered only then.
+
+RULES THE CHECKER ENFORCES
+
+- Every id is unique within its kind. Every "who" is in the cast. Every scene, asset and ending
+  that is named exists.
+- Every scene must be able to reach an ending. No start may lead into a loop with no way out.
+- Japanese text marks readings inline as {漢字|かんじ}: braces around the word, a bar, then the
+  reading in hiragana. Never nest braces. Mark a reading on EVERY word written with kanji, in
+  "text", titles, names, prompts and options. A kanji above the reader's level with no reading
+  is an error.
+- "en" is the English translation. Every say, narrate and option needs one.
+- An asset "path" stays inside the story folder: no leading slash and no "..".
+- "kind" of an ending is "good", "bittersweet", "bad" or "true".
+"##
+
+priv fn vocab_lines(words: Vec<vn.story.Word>) -> str {
+    let out: str = ""
+    for w in words {
+        out.push("  - ${w.word}")
+        if !w.reading.is_empty() { out.push(" (${w.reading})") }
+        if !w.meaning.is_empty() { out.push(": ${w.meaning}") }
+        if w.from == "anki" { out.push("  [the learner keeps forgetting this one]") }
+        out.push("\n")
+    }
+    out
+}
+
+/// What the story must be, apart from being well formed.
+priv fn assignment(req: Request) -> str {
+    let out: str = "THE LEARNER ASKED FOR\n\n  ${req.prompt}\n\n"
+    out.push("WHAT TO WRITE\n\n")
+    out.push("- A visual novel in Japanese for a learner at JLPT ${req.level}. Set \"level\" to \"${req.level}\".\n")
+    out.push("- Use grammar and vocabulary a ${req.level} learner knows. Short sentences. Natural, spoken Japanese.\n")
+    out.push("- About ${req.lines} lines of dialogue and narration in all.\n")
+    out.push("- Exactly ${req.starts} starts: different characters or points of view on the same events.\n")
+    out.push("- At least ${req.endings} endings, of different kinds, including a sad one. Earn them: the\n")
+    out.push("  reader's choices set flags, and a branch near the end reads those flags.\n")
+    out.push("- Three acts, named in each scene's \"act\": act1 sets up, act2 is the turning point, act3 resolves.\n")
+    out.push("  If the learner asked for action, put the big action scene in act2.\n")
+    out.push("- At least three choices, each with two or three options that matter later.\n")
+    out.push("- Original characters and names. Do not use characters, names or settings from existing works.\n")
+    out.push("- Put the words a learner should take away in \"vocab\", and add \"notes\" to lines that use a\n")
+    out.push("  word above ${req.level}.\n")
+    out.push("- For each place, add a background asset with a \"wanted\" description and show it with a \"bg\"\n")
+    out.push("  beat. Leave \"source\" and \"license\" out: the pictures are found later.\n")
+    if req.vocab.len() > 0 {
+        out.push("\nWORDS THE STORY MUST USE\n\nUse each of these in the story text, written exactly like this, and list each in \"vocab\":\n\n")
+        out.push(vocab_lines(req.vocab))
+    }
+    out
+}
+
+/// The first prompt: the assignment and the format.
+pub fn brief(req: Request) -> str {
+    let out: str = "You are writing a visual novel for someone learning Japanese.\n\n"
+    out.push(assignment(req))
+    out.push("\n")
+    out.push(FORMAT_GUIDE)
+    out.push("\nYOUR REPLY\n\nReply with the story as one JSON object and nothing else: no explanation, no code fence.\n")
+    out
+}
+
+/// The prompt for another round: what was wrong with `story_json`.
+pub fn repair_brief(req: Request, story_json: str, problems: str) -> str {
+    let out: str = "You wrote a visual novel for someone learning Japanese. A checker found problems in it.\n"
+    out.push("Fix every problem and keep everything else as it is.\n\nPROBLEMS\n\n")
+    out.push(problems)
+    out.push("\n")
+    out.push(assignment(req))
+    out.push("\n")
+    out.push(FORMAT_GUIDE)
+    out.push("\nYOUR STORY\n\n")
+    out.push(story_json)
+    out.push("\n\nYOUR REPLY\n\nReply with the whole corrected story as one JSON object and nothing else: no explanation, no code fence.\n")
+    out
+}
+
+/// The first complete JSON object in `text`, wherever it sits among prose or code fences.
+pub fn extract_json(text: str) -> Option<str> {
+    let n = text.len()
+    let start: u64 = 0
+    while start < n && text.byte(start) != '{' { start += 1 }
+    if start >= n { return .None }
+    let depth: u64 = 0
+    let in_string = false
+    let escaped = false
+    for i in start..n {
+        let c = text.byte(i)
+        if in_string {
+            if escaped {
+                escaped = false
+            } else if c == '\\' {
+                escaped = true
+            } else if c == '"' {
+                in_string = false
+            }
+            continue
+        }
+        if c == '"' { in_string = true }
+        if c == '{' { depth += 1 }
+        if c == '}' {
+            depth -= 1
+            if depth == 0 { return .Some(text[start..(i + 1)].clone()) }
+        }
+    }
+    .None
+}
+
+/// Ways the story falls short of the request, one a line. "" when it meets it.
+pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
+    let out: str = ""
+    if s.level != req.level { out.push("error[wrong_level] story: \"level\" is ${s.level}; the learner is at ${req.level}\n") }
+    if s.starts.len() != req.starts { out.push("error[starts] story: there are ${s.starts.len()} starts; write exactly ${req.starts}\n") }
+    if s.endings.len() < req.endings { out.push("error[endings] story: there are ${s.endings.len()} endings; write at least ${req.endings}\n") }
+    for w in req.vocab {
+        if !s.vocab.any({ have => have.word == w.word }) {
+            out.push("error[vocab_missing] vocab: add ${w.word} to \"vocab\" and use it in the story\n")
+        }
+    }
+    out
+}
+
+/// What came of asking.
+pub struct Draft {
+    /// The story as indented JSON, or the agent's last reply when no story could be read from it.
+    pub text: str
+    /// Whether `text` is a story that passes every check and meets the request.
+    pub ok: bool
+    /// What is still wrong, as told to the agent. "" when `ok`.
+    pub problems: str
+    /// How many times the agent was asked.
+    pub rounds: u64
+}
+
+/// What the checks make of one reply that held JSON.
+priv struct Verdict {
+    text: str
+    ok: bool
+    problems: str
+}
+
+/// Reads `json` as a story and checks it against the format, the level and the request.
+priv fn judge(req: Request, table: vn.jp.Kanji, json: str) -> Verdict fails { std.json.Bad } {
+    let story = vn.story.from_json(json)?
+    let report = vn.story.check(story, table)
+    let problems = shortfalls(req, story)
+    for i in report.issues {
+        if i.severity == vn.story.Severity.Error { problems.push("error[${i.code}] ${i.at}: ${i.message}\n") }
+    }
+    Verdict { text: vn.story.to_json(story), ok: problems.is_empty(), problems }
+}
+
+/// Asks `ask` for a story and sends problems back, at most `req.rounds` times.
+pub fn write(req: Request, table: vn.jp.Kanji, ask: str -> str fails E) -> Draft fails E {
+    let prompt = brief(req)
+    let draft = Draft { text: "", ok: false, problems: "the agent was never asked", rounds: 0 }
+    let limit: u64 = if req.rounds == 0 { 1 } else { req.rounds }
+    for round in 1..=limit {
+        let reply = ask(prompt)?
+        draft.rounds = round
+        let .Some(json) = extract_json(reply) else {
+            draft.text = reply
+            draft.problems = "error[no_json] reply: the reply held no JSON object\n"
+            prompt = brief(req)
+            continue
+        }
+        let verdict = judge(req, table, json) catch {
+            bad => Verdict {
+                text: json.clone()
+                ok: false
+                problems: "error[not_a_story] story: the JSON does not fit the story format: ${bad.format_in(json)}\n"
+            }
+        }
+        draft.text = verdict.text
+        draft.ok = verdict.ok
+        draft.problems = verdict.problems
+        if draft.ok { return draft }
+        prompt = repair_brief(req, draft.text, draft.problems)
+    }
+    draft
+}

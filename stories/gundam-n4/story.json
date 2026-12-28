@@ -1,0 +1,936 @@
+{
+  "format": 1,
+  "title": "{海|うみ}の{約束|やくそく}",
+  "title_en": "The Promise of the Sea",
+  "synopsis": "Two childhood friends promised to see the sea together, but war has made them robot pilots on opposite sides. When they meet on a long bridge, their choices decide who will reach the sea.",
+  "level": "N4",
+  "cast": [
+    {
+      "id": "sora",
+      "name": "ソラ",
+      "name_en": "Sora",
+      "color": "#61afef",
+      "voice": ""
+    },
+    {
+      "id": "yuki",
+      "name": "ユキ",
+      "name_en": "Yuki",
+      "color": "#c678dd",
+      "voice": ""
+    },
+    {
+      "id": "tetsu",
+      "name": "テツ",
+      "name_en": "Tetsu",
+      "color": "#d19a66",
+      "voice": ""
+    },
+    {
+      "id": "ren",
+      "name": "レン{隊長|たいちょう}",
+      "name_en": "Captain Ren",
+      "color": "#e06c75",
+      "voice": ""
+    }
+  ],
+  "assets": [
+    {
+      "id": "bg_hangar",
+      "kind": "background",
+      "path": "assets/bg/hangar.png",
+      "source": "",
+      "license": "",
+      "author": "",
+      "wanted": "a dark hangar at night with a huge blue robot standing under a few work lamps, wide shot, no people"
+    },
+    {
+      "id": "bg_snow_base",
+      "kind": "background",
+      "path": "assets/bg/snow_base.png",
+      "source": "",
+      "license": "",
+      "author": "",
+      "wanted": "a military base at night in falling snow, a tall white robot in the distance, wide shot, no people"
+    },
+    {
+      "id": "bg_bridge",
+      "kind": "background",
+      "path": "assets/bg/bridge.png",
+      "source": "",
+      "license": "",
+      "author": "",
+      "wanted": "a very long bridge over a wide river in the early morning, smoke rising from a battle, wide shot, no people"
+    },
+    {
+      "id": "bg_broken_bridge",
+      "kind": "background",
+      "path": "assets/bg/broken_bridge.png",
+      "source": "",
+      "license": "",
+      "author": "",
+      "wanted": "a broken bridge over a wide river under dark rain clouds, wide shot, no people"
+    },
+    {
+      "id": "bg_sea",
+      "kind": "background",
+      "path": "assets/bg/sea.png",
+      "source": "",
+      "license": "",
+      "author": "",
+      "wanted": "a quiet beach and a wide blue sea on a clear spring day, wide shot, no people"
+    }
+  ],
+  "starts": [
+    {
+      "id": "sora",
+      "title": "ソラの{夜|よる}",
+      "scene": "sora_night"
+    },
+    {
+      "id": "yuki",
+      "title": "ユキの{夜|よる}",
+      "scene": "yuki_night"
+    }
+  ],
+  "scenes": [
+    {
+      "id": "sora_night",
+      "title": "Sora's night before the battle",
+      "act": "act1",
+      "beats": [
+        {
+          "do": "bg",
+          "asset": "bg_hangar"
+        },
+        {
+          "do": "enter",
+          "who": "sora",
+          "mood": "",
+          "at": "left"
+        },
+        {
+          "do": "narrate",
+          "text": "{夜|よる}です。ソラは{大|おお}きいロボット「アオツキ」の{前|まえ}に{立|た}っています。",
+          "en": "It is night. Sora is standing in front of the giant robot Aotsuki.",
+          "voice": ""
+        },
+        {
+          "do": "enter",
+          "who": "tetsu",
+          "mood": "",
+          "at": "right"
+        },
+        {
+          "do": "say",
+          "who": "tetsu",
+          "text": "ソラ、まだ{寝|ね}ないのか。{明日|あした}は{早|はや}いぞ。",
+          "en": "Sora, not asleep yet? Tomorrow's an early start.",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "{眠|ねむ}れないんだ。{明日|あした}の{戦|たたか}いが{怖|こわ}い。",
+          "en": "I can't sleep. I'm scared of tomorrow's battle.",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "戦い",
+              "reading": "たたかい",
+              "meaning": "battle; fight"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "tetsu",
+          "text": "{怖|こわ}くてもいい。{怖い|こわい}と{思|おも}う{人|ひと}は、{命|いのち}を{大切|たいせつ}にするから。",
+          "en": "It's all right to be scared. People who feel afraid take good care of life.",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "命",
+              "reading": "いのち",
+              "meaning": "life"
+            }
+          ]
+        },
+        {
+          "do": "narrate",
+          "text": "ソラは{古|ふる}い{写真|しゃしん}を{見|み}ました。{子|こ}どものソラとユキが{笑|わら}っています。",
+          "en": "Sora looked at an old photo. In it, Sora and Yuki are children, laughing.",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "ユキと{約束|やくそく}したんだ。いつか{二人|ふたり}で{海|うみ}を{見|み}ようって。",
+          "en": "Yuki and I made a promise. That we'd see the sea together someday.",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "tetsu",
+          "text": "その{子|こ}は{今|いま}、{川|かわ}の{向|む}こうの{国|くに}にいるんだな。",
+          "en": "And now that kid is in the country across the river.",
+          "mood": "",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "choice",
+        "prompt": "ソラは{写真|しゃしん}をどうする？",
+        "en": "What does Sora do with the photo?",
+        "options": [
+          {
+            "text": "{写真|しゃしん}を{持|も}っていく",
+            "en": "Take the photo along",
+            "scene": "bridge_battle",
+            "effects": [
+              {
+                "flag": "bond",
+                "op": "add",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "text": "{写真|しゃしん}を{置|お}いていく",
+            "en": "Leave the photo behind",
+            "scene": "bridge_battle"
+          }
+        ]
+      }
+    },
+    {
+      "id": "yuki_night",
+      "title": "Yuki's night before the battle",
+      "act": "act1",
+      "beats": [
+        {
+          "do": "bg",
+          "asset": "bg_snow_base"
+        },
+        {
+          "do": "narrate",
+          "text": "{川|かわ}の{向|む}こうの{国|くに}では、{夜|よる}の{雪|ゆき}が{降|ふ}っています。",
+          "en": "In the country across the river, snow is falling in the night.",
+          "voice": ""
+        },
+        {
+          "do": "enter",
+          "who": "yuki",
+          "mood": "",
+          "at": "left"
+        },
+        {
+          "do": "enter",
+          "who": "ren",
+          "mood": "",
+          "at": "right"
+        },
+        {
+          "do": "say",
+          "who": "ren",
+          "text": "ユキ、{明日|あした}は{橋|はし}で{戦|たたか}う。「シロハネ」の{準備|じゅんび}はいいか。",
+          "en": "Yuki, tomorrow we fight at the bridge. Is Shirohane ready?",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "戦う",
+              "reading": "たたかう",
+              "meaning": "to fight"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "はい、{隊長|たいちょう}。でも、{橋|はし}の{近|ちか}くには{町|まち}があります。",
+          "en": "Yes, Captain. But there's a town near the bridge.",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "隊長",
+              "reading": "たいちょう",
+              "meaning": "captain; squad leader"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "ren",
+          "text": "{町|まち}のことは{考|かんが}えるな。{敵|てき}だけを{見|み}ろ。",
+          "en": "Don't think about the town. Look only at the enemy.",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "敵",
+              "reading": "てき",
+              "meaning": "enemy"
+            }
+          ]
+        },
+        {
+          "do": "exit",
+          "who": "ren"
+        },
+        {
+          "do": "narrate",
+          "text": "{隊長|たいちょう}が{出|で}ていきました。ユキは{一人|ひとり}になりました。",
+          "en": "The captain left. Yuki was alone.",
+          "voice": "",
+          "notes": [
+            {
+              "word": "隊長",
+              "reading": "たいちょう",
+              "meaning": "captain; squad leader"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "{本当|ほんとう}は{怖い|こわい}。もうだれとも{戦|たたか}いたくない。",
+          "en": "The truth is, I'm scared. I don't want to fight anyone anymore.",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "戦う",
+              "reading": "たたかう",
+              "meaning": "to fight"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "ソラ、{海|うみ}の{約束|やくそく}をまだ{覚|おぼ}えている？",
+          "en": "Sora, do you still remember our promise about the sea?",
+          "mood": "",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "choice",
+        "prompt": "ユキはどうする？",
+        "en": "What does Yuki do?",
+        "options": [
+          {
+            "text": "ソラに{手紙|てがみ}を{書|か}く",
+            "en": "Write a letter to Sora",
+            "scene": "bridge_battle",
+            "effects": [
+              {
+                "flag": "bond",
+                "op": "add",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "text": "ソラのことを{忘|わす}れて{寝|ね}る",
+            "en": "Forget about Sora and sleep",
+            "scene": "bridge_battle"
+          }
+        ]
+      }
+    },
+    {
+      "id": "bridge_battle",
+      "title": "Battle on the bridge",
+      "act": "act2",
+      "beats": [
+        {
+          "do": "bg",
+          "asset": "bg_bridge"
+        },
+        {
+          "do": "narrate",
+          "text": "{朝|あさ}、{二|ふた}つのロボットが{長|なが}い{橋|はし}の{上|うえ}で{会|あ}いました。",
+          "en": "In the morning, two robots met on the long bridge.",
+          "voice": ""
+        },
+        {
+          "do": "narrate",
+          "text": "ドーン！アオツキの{後|うし}ろで、{車|くるま}が{爆発|ばくはつ}しました。",
+          "en": "Boom! Behind Aotsuki, a car exploded.",
+          "voice": "",
+          "notes": [
+            {
+              "word": "爆発",
+              "reading": "ばくはつ",
+              "meaning": "explosion"
+            }
+          ]
+        },
+        {
+          "do": "enter",
+          "who": "sora",
+          "mood": "",
+          "at": "left"
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "{速|はや}い！{右|みぎ}から{来|く}る！",
+          "en": "It's fast! Coming from the right!",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "narrate",
+          "text": "シロハネが{高|たか}く{飛|と}んで、{光|ひかり}の{剣|けん}を{出|だ}しました。",
+          "en": "Shirohane leapt high and drew a sword of light.",
+          "voice": "",
+          "notes": [
+            {
+              "word": "剣",
+              "reading": "けん",
+              "meaning": "sword"
+            }
+          ]
+        },
+        {
+          "do": "enter",
+          "who": "yuki",
+          "mood": "",
+          "at": "right"
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "{止|と}まって！この{橋|はし}は{渡|わた}らせない！",
+          "en": "Stop! I won't let you cross this bridge!",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "narrate",
+          "text": "ガン！{剣|けん}と{剣|けん}がぶつかって、{火|ひ}が{飛|と}びました。",
+          "en": "Clang! Sword struck sword, and sparks flew.",
+          "voice": "",
+          "notes": [
+            {
+              "word": "ぶつかる",
+              "reading": "ぶつかる",
+              "meaning": "to hit; to collide"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "その{声|こえ}…もしかして、ユキ？",
+          "en": "That voice... could it be Yuki?",
+          "mood": "",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "choice",
+        "prompt": "{剣|けん}が{光|ひか}っている。どうする？",
+        "en": "The swords are shining. What will you do?",
+        "options": [
+          {
+            "text": "{友|とも}だちの{名前|なまえ}を{呼|よ}ぶ",
+            "en": "Call your friend's name",
+            "scene": "battle_voice",
+            "effects": [
+              {
+                "flag": "bond",
+                "op": "add",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "text": "{何|なに}も{言|い}わないで{戦|たたか}う",
+            "en": "Fight without a word",
+            "scene": "battle_fight"
+          }
+        ]
+      }
+    },
+    {
+      "id": "battle_voice",
+      "title": "A voice in the battle",
+      "act": "act2",
+      "beats": [
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "ユキ！ぼくだ、ソラだ！",
+          "en": "Yuki! It's me, Sora!",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "ソラ？どうしてここにいるの？",
+          "en": "Sora? Why are you here?",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "{約束|やくそく}を{忘|わす}れていないよ。もう{戦|たたか}いたくない。",
+          "en": "I haven't forgotten our promise. I don't want to fight anymore.",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "戦う",
+              "reading": "たたかう",
+              "meaning": "to fight"
+            }
+          ]
+        },
+        {
+          "do": "narrate",
+          "text": "{二|ふた}つの{剣|けん}が、ゆっくり{下|さ}がりました。",
+          "en": "The two swords slowly came down.",
+          "voice": "",
+          "notes": [
+            {
+              "word": "剣",
+              "reading": "けん",
+              "meaning": "sword"
+            }
+          ]
+        }
+      ],
+      "next": {
+        "kind": "goto",
+        "scene": "bridge_breaks"
+      }
+    },
+    {
+      "id": "battle_fight",
+      "title": "Sword against sword",
+      "act": "act2",
+      "beats": [
+        {
+          "do": "narrate",
+          "text": "{二人|ふたり}は{何|なに}も{言|い}わないで、また{戦|たたか}いました。",
+          "en": "Without a word, the two fought again.",
+          "voice": "",
+          "notes": [
+            {
+              "word": "戦う",
+              "reading": "たたかう",
+              "meaning": "to fight"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "ごめん…！",
+          "en": "I'm sorry...!",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "narrate",
+          "text": "アオツキの{剣|けん}が、シロハネの{左|ひだり}の{腕|うで}を{切|き}りました。",
+          "en": "Aotsuki's sword cut off Shirohane's left arm.",
+          "voice": "",
+          "notes": [
+            {
+              "word": "剣",
+              "reading": "けん",
+              "meaning": "sword"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "ああっ！…まだ、{負|ま}けない！",
+          "en": "Aah! ...I'm not beaten yet!",
+          "mood": "",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "goto",
+        "scene": "bridge_breaks"
+      }
+    },
+    {
+      "id": "bridge_breaks",
+      "title": "The bridge breaks",
+      "act": "act2",
+      "beats": [
+        {
+          "do": "narrate",
+          "text": "その{時|とき}、{大|おお}きい{音|おと}がして、{橋|はし}が{壊|こわ}れ{始|はじ}めました。",
+          "en": "Just then there was a loud noise, and the bridge began to break.",
+          "voice": ""
+        },
+        {
+          "do": "narrate",
+          "text": "{橋|はし}の{上|うえ}にバスがあります。{子|こ}どもたちが{乗|の}っています。",
+          "en": "There is a bus on the bridge. Children are on board.",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "たいへん！バスが{川|かわ}に{落|お}ちる！",
+          "en": "Oh no! The bus is going to fall into the river!",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "でも、ここにいたら、ぼくたちも{落|お}ちる！",
+          "en": "But if we stay here, we'll fall too!",
+          "mood": "",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "choice",
+        "prompt": "{時間|じかん}がない。どうする？",
+        "en": "There is no time. What will you do?",
+        "options": [
+          {
+            "text": "バスを{助|たす}ける",
+            "en": "Save the bus",
+            "scene": "after_bridge",
+            "effects": [
+              {
+                "flag": "saved_bus",
+                "op": "set",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "text": "{急|いそ}いで{逃|に}げる",
+            "en": "Run away quickly",
+            "scene": "after_bridge"
+          }
+        ]
+      }
+    },
+    {
+      "id": "after_bridge",
+      "title": "The last moment",
+      "act": "act3",
+      "beats": [
+        {
+          "do": "bg",
+          "asset": "bg_broken_bridge"
+        },
+        {
+          "do": "narrate",
+          "text": "{空|そら}が{暗|くら}くなって、{雨|あめ}が{降|ふ}り{始|はじ}めました。",
+          "en": "The sky grew dark, and rain began to fall.",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "branch",
+        "cases": [
+          {
+            "only_if": [
+              {
+                "flag": "saved_bus",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "flag": "bond",
+                "op": ">=",
+                "value": 2
+              }
+            ],
+            "scene": "sea_together"
+          },
+          {
+            "only_if": [
+              {
+                "flag": "saved_bus",
+                "op": "==",
+                "value": 1
+              }
+            ],
+            "scene": "sea_alone"
+          }
+        ],
+        "otherwise": "rain_road"
+      }
+    },
+    {
+      "id": "sea_together",
+      "title": "The sea for two",
+      "act": "act3",
+      "beats": [
+        {
+          "do": "narrate",
+          "text": "{二|ふた}つのロボットは{橋|はし}を{持|も}ち{上|あ}げました。バスは{助|たす}かりました。",
+          "en": "The two robots lifted the bridge. The bus was saved.",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "ユキ、{手|て}を{出|だ}して！いっしょに{海|うみ}へ{行|い}こう！",
+          "en": "Yuki, give me your hand! Let's go to the sea together!",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "narrate",
+          "text": "{二人|ふたり}は{外|そと}へ{飛|と}びました。ロボットは{川|かわ}に{落|お}ちました。",
+          "en": "The two jumped out. The robots fell into the river.",
+          "voice": ""
+        },
+        {
+          "do": "bg",
+          "asset": "bg_sea"
+        },
+        {
+          "do": "narrate",
+          "text": "{春|はる}、{二人|ふたり}は{海|うみ}に{来|き}ました。{戦争|せんそう}で{死|し}んだ{友|とも}だちに、{花|はな}を{置|お}きました。",
+          "en": "In spring, the two came to the sea. They laid flowers for the friends who died in the war.",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "{海|うみ}は{広|ひろ}いね。みんなにも{見|み}せたかった。",
+          "en": "The sea is so wide. I wish I could have shown everyone.",
+          "mood": "",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "end",
+        "ending": "together"
+      }
+    },
+    {
+      "id": "sea_alone",
+      "title": "The sea for one",
+      "act": "act3",
+      "beats": [
+        {
+          "do": "narrate",
+          "text": "シロハネが{橋|はし}を{持|も}って、アオツキがバスを{押|お}しました。バスは{助|たす}かりました。",
+          "en": "Shirohane held up the bridge, and Aotsuki pushed the bus. The bus was saved.",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "ソラ、{行|い}って。{約束|やくそく}を{守|まも}れなくて、ごめんね。",
+          "en": "Sora, go. I'm sorry I can't keep our promise.",
+          "mood": "",
+          "voice": "",
+          "notes": [
+            {
+              "word": "守る",
+              "reading": "まもる",
+              "meaning": "to keep (a promise); to protect"
+            }
+          ]
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "いやだ！ユキ、いっしょに{帰|かえ}ろう！",
+          "en": "No! Yuki, let's go home together!",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "exit",
+          "who": "yuki"
+        },
+        {
+          "do": "narrate",
+          "text": "{橋|はし}が{落|お}ちました。ユキは{帰|かえ}ってきませんでした。",
+          "en": "The bridge fell. Yuki did not come back.",
+          "voice": ""
+        },
+        {
+          "do": "bg",
+          "asset": "bg_sea"
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "ユキ、{海|うみ}だよ。とても{青|あお}いよ。",
+          "en": "Yuki, it's the sea. It's so blue.",
+          "mood": "",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "end",
+        "ending": "alone"
+      }
+    },
+    {
+      "id": "rain_road",
+      "title": "The road in the rain",
+      "act": "act3",
+      "beats": [
+        {
+          "do": "narrate",
+          "text": "{二人|ふたり}は{逃|に}げました。{後|うし}ろで、{橋|はし}とバスが{川|かわ}に{落|お}ちました。",
+          "en": "The two ran. Behind them, the bridge and the bus fell into the river.",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "yuki",
+          "text": "{私|わたし}たち、どうして{助|たす}けなかったの…。",
+          "en": "Why didn't we save them...",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "say",
+          "who": "sora",
+          "text": "{怖|こわ}かったんだ。ぼくは、{怖|こわ}かったんだ。",
+          "en": "I was scared. I was just so scared.",
+          "mood": "",
+          "voice": ""
+        },
+        {
+          "do": "narrate",
+          "text": "{二人|ふたり}は{別|べつ}の{道|みち}を{帰|かえ}りました。そして、もう{会|あ}いませんでした。",
+          "en": "They went home by different roads. And they never met again.",
+          "voice": ""
+        }
+      ],
+      "next": {
+        "kind": "end",
+        "ending": "rain"
+      }
+    }
+  ],
+  "endings": [
+    {
+      "id": "together",
+      "title": "{二人|ふたり}の{海|うみ}",
+      "kind": "good",
+      "summary": "Sora and Yuki save the children, leave their robots behind, and see the sea together while remembering the friends they lost."
+    },
+    {
+      "id": "alone",
+      "title": "{一人|ひとり}の{海|うみ}",
+      "kind": "bittersweet",
+      "summary": "The children are saved, but Yuki is lost with the bridge, and Sora reaches the sea alone."
+    },
+    {
+      "id": "rain",
+      "title": "{雨|あめ}の{道|みち}",
+      "kind": "bad",
+      "summary": "Sora and Yuki run away, the bus is lost, and the two friends never meet again."
+    }
+  ],
+  "vocab": [
+    {
+      "word": "約束",
+      "reading": "やくそく",
+      "meaning": "promise",
+      "from": ""
+    },
+    {
+      "word": "怖い",
+      "reading": "こわい",
+      "meaning": "scary; afraid",
+      "from": ""
+    },
+    {
+      "word": "海",
+      "reading": "うみ",
+      "meaning": "sea",
+      "from": ""
+    },
+    {
+      "word": "橋",
+      "reading": "はし",
+      "meaning": "bridge",
+      "from": ""
+    },
+    {
+      "word": "写真",
+      "reading": "しゃしん",
+      "meaning": "photograph",
+      "from": ""
+    },
+    {
+      "word": "準備",
+      "reading": "じゅんび",
+      "meaning": "preparation",
+      "from": ""
+    },
+    {
+      "word": "戦争",
+      "reading": "せんそう",
+      "meaning": "war",
+      "from": ""
+    },
+    {
+      "word": "逃げる",
+      "reading": "にげる",
+      "meaning": "to run away; to escape",
+      "from": ""
+    },
+    {
+      "word": "落ちる",
+      "reading": "おちる",
+      "meaning": "to fall",
+      "from": ""
+    },
+    {
+      "word": "壊れる",
+      "reading": "こわれる",
+      "meaning": "to break",
+      "from": ""
+    },
+    {
+      "word": "助ける",
+      "reading": "たすける",
+      "meaning": "to save; to help",
+      "from": ""
+    },
+    {
+      "word": "忘れる",
+      "reading": "わすれる",
+      "meaning": "to forget",
+      "from": ""
+    },
+    {
+      "word": "覚える",
+      "reading": "おぼえる",
+      "meaning": "to remember; to memorize",
+      "from": ""
+    },
+    {
+      "word": "戦う",
+      "reading": "たたかう",
+      "meaning": "to fight",
+      "from": ""
+    }
+  ]
+}

@@ -1,0 +1,240 @@
+/// Plays a story: follows its scenes and the reader's choices, keeps the flags and the stage,
+/// and says what to show next. It draws nothing itself, so any front end can sit on top.
+namespace vn.play
+
+/// A character on stage.
+@derive(Eq, Show)
+pub struct Actor {
+    pub who: str
+    pub mood: str
+    /// "left", "center" or "right".
+    pub at: str
+}
+
+/// A line of dialogue or narration.
+@derive(Eq, Show)
+pub struct Line {
+    /// The speaker's character id, or "" for narration.
+    pub who: str
+    pub text: str
+    pub en: str
+    pub voice: str
+    pub notes: Vec<vn.story.Note>
+}
+
+/// An option the reader can pick now.
+@derive(Eq, Show)
+pub struct Pick {
+    /// Its place among the scene's options, hidden ones included.
+    pub index: u64
+    pub text: str
+    pub en: str
+}
+
+/// What the reader is looking at.
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// A line is shown; `advance` moves on.
+    Line
+    /// Options are shown; `pick` chooses one.
+    Choice
+    /// The story is over.
+    Ended
+}
+
+/// Why playback cannot go on. A story that passes `vn.story.check` never does this.
+@derive(Eq, Show)
+pub enum Stuck {
+    UnknownStart { id: str }
+    UnknownScene { id: str }
+    UnknownEnding { id: str }
+    /// A choice whose every option is hidden by its conditions.
+    NoOption { scene: str }
+    /// A pick that is not on offer.
+    BadPick { index: u64 }
+    /// Thousands of steps without showing a line: a loop of silent scenes.
+    Runaway
+}
+
+/// How many beats and jumps may pass without a line before playback gives up.
+priv const MAX_QUIET_STEPS: u64 = 10000
+
+pub struct Player {
+    priv story: vn.story.Story
+    priv scene: u64
+    priv beat: u64
+    pub phase: Phase
+    pub flags: Map<str, i64>
+    /// Background asset id, or "".
+    pub bg: str
+    /// Music asset id, or "" for silence.
+    pub music: str
+    /// A sound to play once with this step, or "".
+    pub sound: str
+    pub stage: Vec<Actor>
+    /// The line on screen. It stays up while a choice is shown.
+    pub line: Option<Line>
+    pub prompt: str
+    pub prompt_en: str
+    pub picks: Vec<Pick>
+    pub ending: Option<vn.story.Ending>
+    /// Every line shown so far, oldest first.
+    pub log: Vec<Line>
+}
+
+/// Begins at the start called `start` and plays up to the first line or choice.
+pub fn Player.begin(move story: vn.story.Story, start: str) -> Player fails { Stuck } {
+    let scene_id: str = ""
+    for st in story.starts {
+        if st.id == start { scene_id = st.scene.clone() }
+    }
+    if scene_id.is_empty() { fail Stuck.UnknownStart(start.clone()) }
+    let .Some(scene) = story.scene_index(scene_id) else { fail Stuck.UnknownScene(scene_id) }
+    let p = Player {
+        story
+        scene
+        beat: 0
+        phase: .Line
+        flags: Map.new()
+        bg: ""
+        music: ""
+        sound: ""
+        stage: []
+        line: .None
+        prompt: ""
+        prompt_en: ""
+        picks: []
+        ending: .None
+        log: []
+    }
+    run(mut p)?
+    p
+}
+
+pub fn Player.story(p: Player) -> view vn.story.Story {
+    p.story
+}
+
+/// The id of the scene being played.
+pub fn Player.scene_id(p: Player) -> str {
+    p.story.scenes[p.scene].id.clone()
+}
+
+/// Moves on from the current line. Does nothing at a choice or after the end.
+pub fn Player.advance(mut p: Player) fails { Stuck } {
+    if p.phase == Phase.Line { run(mut p)? }
+}
+
+/// Chooses the `n`th option on offer.
+pub fn Player.pick(mut p: Player, n: u64) fails { Stuck } {
+    if p.phase != Phase.Choice || n >= p.picks.len() { fail Stuck.BadPick(n) }
+    let index = p.picks[n].index
+    let next = p.story.scenes[p.scene].next.clone()
+    let .Choice { options, .. } = next else { fail Stuck.BadPick(n) }
+    for e in options[index].effects { e.apply(mut p.flags) }
+    p.picks = []
+    p.prompt = ""
+    p.prompt_en = ""
+    jump(mut p, options[index].scene)?
+    run(mut p)?
+}
+
+priv fn jump(mut p: Player, scene: str) fails { Stuck } {
+    let .Some(i) = p.story.scene_index(scene) else { fail Stuck.UnknownScene(scene.clone()) }
+    p.scene = i
+    p.beat = 0
+}
+
+priv fn enter(mut stage: Vec<Actor>, who: str, mood: str, at: str) {
+    for a in mut stage {
+        if a.who == who {
+            if !mood.is_empty() { a.mood = mood.clone() }
+            a.at = at.clone()
+            return
+        }
+    }
+    stage.push(Actor { who: who.clone(), mood: mood.clone(), at: at.clone() })
+}
+
+priv fn set_mood(mut stage: Vec<Actor>, who: str, mood: str) {
+    for a in mut stage {
+        if a.who == who { a.mood = mood.clone() }
+    }
+}
+
+priv fn show(mut p: Player, move line: Line) {
+    p.log.push(line.clone())
+    p.line = .Some(line)
+    p.phase = .Line
+}
+
+/// Plays beats and follows jumps until there is something for the reader: a line, a choice
+/// or the end.
+priv fn run(mut p: Player) fails { Stuck } {
+    let quiet: u64 = 0
+    p.sound = ""
+    while true {
+        quiet += 1
+        if quiet > MAX_QUIET_STEPS { fail Stuck.Runaway }
+        if p.beat < p.story.scenes[p.scene].beats.len() {
+            let b = p.story.scenes[p.scene].beats[p.beat].clone()
+            p.beat += 1
+            match b {
+                .Say { who, text, en, mood, voice, notes } => {
+                    if !mood.is_empty() { set_mood(mut p.stage, who, mood) }
+                    show(mut p, Line { who: who.clone(), text: text.clone(), en: en.clone(), voice: voice.clone(), notes: notes.clone() })
+                    return
+                }
+                .Narrate { text, en, voice, notes } => {
+                    show(mut p, Line { who: "", text: text.clone(), en: en.clone(), voice: voice.clone(), notes: notes.clone() })
+                    return
+                }
+                .Bg(asset) => p.bg = asset.clone()
+                .Enter { who, mood, at } => enter(mut p.stage, who, mood, at)
+                .Exit(who) => p.stage.retain({ a => a.who != who })
+                .Music(asset) => p.music = asset.clone()
+                .Sound(asset) => p.sound = asset.clone()
+                .Set { flag, value } => p.flags.insert(flag.clone(), value)
+                .Add { flag, by } => {
+                    let have = p.flags.lookup_str(flag) ?? 0
+                    p.flags.insert(flag.clone(), have + by)
+                }
+            }
+            continue
+        }
+        let next = p.story.scenes[p.scene].next.clone()
+        match next {
+            .Goto(scene) => jump(mut p, scene)?
+            .Choice { prompt, en, options } => {
+                let picks: Vec<Pick> = []
+                for i in 0..options.len() {
+                    if vn.story.all_hold(options[i].only_if, p.flags) {
+                        picks.push(Pick { index: i, text: options[i].text.clone(), en: options[i].en.clone() })
+                    }
+                }
+                if picks.len() == 0 { fail Stuck.NoOption(p.story.scenes[p.scene].id.clone()) }
+                p.prompt = prompt.clone()
+                p.prompt_en = en.clone()
+                p.picks = picks
+                p.phase = .Choice
+                return
+            }
+            .Branch { cases, otherwise } => {
+                let target = otherwise.clone()
+                for c in cases {
+                    if vn.story.all_hold(c.only_if, p.flags) {
+                        target = c.scene.clone()
+                        break
+                    }
+                }
+                jump(mut p, target)?
+            }
+            .End(ending) => {
+                let .Some(e) = p.story.ending(ending) else { fail Stuck.UnknownEnding(ending.clone()) }
+                p.ending = .Some(e.to_owned())
+                p.phase = .Ended
+                return
+            }
+        }
+    }
+}

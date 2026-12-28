@@ -1,0 +1,125 @@
+namespace vn.play
+
+priv fn tiny() -> vn.story.Story fails { std.json.Bad } {
+    vn.story.from_json(vn.story.tiny_json())?
+}
+
+test "playback opens on the first line with the stage set" {
+    let p = Player.begin(tiny()?, "rin_route")?
+    assert p.phase == Phase.Line
+    assert p.bg == "hangar"
+    assert p.stage == [Actor { who: "rin", mood: "neutral", at: "left" }]
+    assert p.line is .Some(l) && l.who == "" && l.en == "Night. The factory is quiet."
+    assert p.scene_id() == "hangar"
+}
+
+test "a choice follows the last line and offers every option" {
+    let p = Player.begin(tiny()?, "rin_route")?
+    p.advance()?
+    assert p.line is .Some(l) && l.who == "rin" && l.notes.len() == 1
+    p.advance()?
+    assert p.phase == Phase.Choice
+    assert p.picks.len() == 2
+    assert p.picks[1].en == "I won't go"
+    // The line stays up behind the options.
+    assert p.line is .Some(l) && l.who == "rin"
+    // Advancing at a choice does nothing.
+    p.advance()?
+    assert p.phase == Phase.Choice
+}
+
+test "picking applies effects and leads to that ending" {
+    let p = Player.begin(tiny()?, "rin_route")?
+    p.advance()?
+    p.advance()?
+    p.pick(0)?
+    assert p.flags.lookup_str("trust") == .Some(1)
+    assert p.scene_id() == "together"
+    assert p.line is .Some(l) && l.who == "kai"
+    p.advance()?
+    assert p.phase == Phase.Ended
+    assert p.ending is .Some(e) && e.id == "home" && e.kind == "good"
+    assert p.log.len() == 3
+}
+
+test "the other pick clears the stage and ends badly" {
+    let p = Player.begin(tiny()?, "rin_route")?
+    p.advance()?
+    p.advance()?
+    p.pick(1)?
+    assert p.stage.len() == 0
+    p.advance()?
+    assert p.ending is .Some(e) && e.id == "lost"
+    // Nothing more happens after the end.
+    p.advance()?
+    assert p.phase == Phase.Ended
+}
+
+priv fn stuck_of(r: Result<Player, Stuck>) -> Option<Stuck> {
+    match r {
+        .Ok(_) => .None
+        .Err(e) => .Some(e.clone())
+    }
+}
+
+test "an unknown start, a bad pick and a silent loop are refused" {
+    assert stuck_of(try Player.begin(tiny()?, "nobody")) == .Some(Stuck.UnknownStart("nobody"))
+
+    let p = Player.begin(tiny()?, "rin_route")?
+    let early = try p.pick(0)
+    assert early.is_err()
+
+    let looped = tiny()?
+    looped.scenes[0].beats = []
+    looped.scenes[0].next = vn.story.Next.Goto("hangar")
+    assert stuck_of(try Player.begin(move looped, "rin_route")) == .Some(Stuck.Runaway)
+}
+
+test "options hidden by their conditions are not offered" {
+    let s = tiny()?
+    s.scenes[0].next = vn.story.Next.Choice {
+        options: [
+            vn.story.Opt { text: "{行|い}く", en: "Go", scene: "together", effects: [], only_if: [vn.story.Cond { flag: "trust", value: 5 }] }
+            vn.story.Opt { text: "{行|い}かない", en: "Stay", scene: "alone", effects: [], only_if: [] }
+        ]
+    }
+    let p = Player.begin(move s, "rin_route")?
+    p.advance()?
+    p.advance()?
+    assert p.picks.len() == 1
+    assert p.picks[0].index == 1
+    p.pick(0)?
+    assert p.scene_id() == "alone"
+}
+
+test "a branch takes the first case that holds" {
+    let s = tiny()?
+    s.scenes[1].beats.push(vn.story.Beat.Add { flag: "trust", by: 2 })
+    s.scenes[1].next = vn.story.Next.Branch {
+        cases: [vn.story.Case { only_if: [vn.story.Cond { flag: "trust", value: 3 }], scene: "alone" }]
+        otherwise: "hangar"
+    }
+    let p = Player.begin(move s, "rin_route")?
+    p.advance()?
+    p.advance()?
+    p.pick(0)?
+    assert p.scene_id() == "together"
+    p.advance()?
+    // trust is 1 from the pick plus 2 from the beat.
+    assert p.scene_id() == "alone"
+}
+
+test "any run of picks reaches an ending" (seed: u64, mut random: std.Tape) {
+    let p = Player.begin(tiny()?, "rin_route")?
+    let steps: u64 = 0
+    while p.phase != Phase.Ended {
+        steps += 1
+        assert steps < 100
+        if p.phase == Phase.Choice {
+            p.pick(random.pick(p.picks.len()))?
+        } else {
+            p.advance()?
+        }
+    }
+    assert p.ending.is_some()
+}

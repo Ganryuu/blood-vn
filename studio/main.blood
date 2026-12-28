@@ -1,0 +1,125 @@
+/// The desktop app's entry: `studio <story folder>` opens the story in a window.
+///
+/// For screenshots and tests it also takes `--start ID` and `--script KEYS` (see
+/// `App.run_script`), and the window host's own `--headless-render FILE.png --frames N`.
+namespace studio
+
+priv const WIDTH: f32 = 1280.0
+priv const HEIGHT: f32 = 720.0
+
+/// Flags whose next argument is their value, ours and the window host's.
+priv fn takes_value(arg: str) -> bool {
+    arg == "--start" || arg == "--script" || arg == "--headless-render" || arg == "--frames"
+}
+
+priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// The first argument that is neither a flag nor a flag's value.
+priv fn story_folder(args: Vec<str>) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        if takes_value(args[i]) {
+            i += 2
+            continue
+        }
+        if !args[i].starts_with("--") { return .Some(args[i].clone()) }
+        i += 1
+    }
+    .None
+}
+
+/// Why the app cannot start, in words for the person who ran it.
+pub struct Trouble {
+    pub message: str
+}
+
+priv fn load_story(folder: str) -> vn.story.Story needs { std.sys.Fs } fails { Trouble } {
+    let file = if folder.ends_with(".json") { folder.clone() } else { std.path.join(folder, "story.json") }
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => fail Trouble { message: "cannot read $file" }
+        std.Malformed { .. } => fail Trouble { message: "$file is not UTF-8 text" }
+    }
+    vn.story.from_json(text) catch {
+        e => fail Trouble { message: "$file is not a story: ${e.format_in(text)}" }
+    }
+}
+
+/// Uploads every background and sprite that can be read. Files that are missing or cannot be
+/// decoded are named in `skipped`; the stage draws a stand-in for them.
+priv fn load_pictures(mut sh: ui.Window, story: vn.story.Story, folder: str, mut skipped: Vec<str>) -> Map<str, ui.ImageId> needs { ui.WindowHost, std.sys.Fs } {
+    let out: Map<str, ui.ImageId> = Map.new()
+    for a in story.assets {
+        if a.kind != "background" && a.kind != "sprite" { continue }
+        let path = std.path.join(folder, a.path)
+        let bytes = std.sys.Fs.read(path) catch {
+            std.sys.IoError { .. } => {
+                skipped.push("${a.id}: cannot read $path")
+                continue
+            }
+        }
+        let picture = image.decode(bytes, image.Caps.default()) catch {
+            e => {
+                skipped.push("${a.id}: $path is not a picture this can decode ($e)")
+                continue
+            }
+        }
+        out.insert(a.id.clone(), sh.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64()))
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let .Some(arg) = story_folder(args) else {
+        std.sys.Stdio.eprintln("usage: studio <story folder>")
+        return 2
+    }
+    let folder: str = if arg.ends_with(".json") { std.path.parent(arg) ?? "." } else { arg.clone() }
+    let story = load_story(arg) catch {
+        Trouble { message } => {
+            std.sys.Stdio.eprintln("studio: $message")
+            return 2
+        }
+    }
+    let report = vn.story.check(story, vn.jp.Kanji.standard())
+    if !report.ok {
+        std.sys.Stdio.eprintln("studio: this story has errors and cannot be opened.\n${report.render()}")
+        return 1
+    }
+    let title = vn.jp.strip(story.title)
+    let app = studio.App.open(move story) catch {
+        e => {
+            std.sys.Stdio.eprintln("studio: the story cannot be played: $e")
+            return 1
+        }
+    }
+    if flag_value(args, "--start") is .Some(id) {
+        let index = app.story.starts.find_index({ st => st.id == id })
+        if index is .Some(i) { app.apply(Msg.Begin(i)) }
+    }
+    if flag_value(args, "--script") is .Some(script) { app.run_script(script) }
+    app.frozen = flag_value(args, "--headless-render").is_some()
+
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(WIDTH, HEIGHT, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() {
+            std.sys.Stdio.eprintln("studio: no window could be opened (is there a display, and a Vulkan driver?)")
+            return 2
+        }
+        defer sh.close()
+        if !sh.font(ui.FACE_USER, "Noto Sans CJK JP", 0) {
+            std.sys.Stdio.eprintln("studio: the font Noto Sans CJK JP is not installed; Japanese text will not show")
+        }
+        let skipped: Vec<str> = []
+        app.pictures = load_pictures(mut sh, app.story, folder, mut skipped)
+        for s in skipped { std.sys.Stdio.eprintln("studio: $s") }
+        let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
+        sh.run_with(mut scene, mut app, 16, draw, on)
+        0
+    }
+}

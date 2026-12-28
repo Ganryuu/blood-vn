@@ -1,0 +1,114 @@
+namespace vn.story
+
+priv fn codes(r: Report) -> Vec<str> {
+    r.issues.map({ i => i.code.clone() })
+}
+
+priv fn check_has(r: Report, code: str) -> bool {
+    r.issues.any({ i => i.code == code })
+}
+
+test "the tiny story is clean" {
+    let s = from_json(tiny_json())?
+    let r = check(s, vn.jp.Kanji.standard())
+    assert codes(r) == []
+    assert r.ok
+    assert r.stats.scenes == 3 && r.stats.lines == 4 && r.stats.choices == 1
+    assert r.stats.starts == 1 && r.stats.endings == 2
+    assert r.stats.kanji > 5
+}
+
+test "a kanji above the level needs a reading" {
+    let s = from_json(tiny_json())?
+    s.scenes[1].beats.push(Beat.Narrate { text: "{機動|きどう}兵器が{来|く}る。", en: "The mobile weapon comes.", notes: [] })
+    let r = check(s, vn.jp.Kanji.standard())
+    assert !r.ok
+    assert r.errors == 1
+    assert r.issues[0].code == "kanji_above_level"
+    assert r.issues[0].at == "scene together, beat 2"
+    assert r.issues[0].message.contains("兵 (N2)")
+    assert r.issues[0].message.contains("器 (N1)")
+    assert !r.issues[0].message.contains("機")
+}
+
+test "the same story passes at a higher level" {
+    let s = from_json(tiny_json())?
+    s.level = "N1"
+    s.scenes[1].beats.push(Beat.Narrate { text: "兵器が来る。", en: "The weapon comes.", notes: [] })
+    assert check(s, vn.jp.Kanji.standard()).ok
+}
+
+test "names that lead nowhere are errors" {
+    let s = from_json(tiny_json())?
+    s.scenes[1].next = Next.Goto("moon")
+    s.scenes[2].next = Next.End("nothing")
+    s.scenes[0].beats.push(Beat.Say { who: "ghost", text: "やあ", en: "Hi", notes: [] })
+    s.scenes[0].beats.push(Beat.Bg("sky"))
+    let r = check(s, vn.jp.Kanji.standard())
+    assert check_has(r, "unknown_scene")
+    assert check_has(r, "unknown_ending")
+    assert check_has(r, "unknown_character")
+    assert check_has(r, "unknown_asset")
+    assert !r.ok
+}
+
+test "a loop with no way out is a dead end" {
+    let s = from_json(tiny_json())?
+    s.scenes[1].next = Next.Goto("alone")
+    s.scenes[2].next = Next.Goto("together")
+    let r = check(s, vn.jp.Kanji.standard())
+    assert check_has(r, "dead_end")
+    assert check_has(r, "unreachable_ending")
+    assert !r.ok
+}
+
+test "a scene nothing leads to is a warning, not an error" {
+    let s = from_json(tiny_json())?
+    s.scenes.push(Scene { id: "cut", beats: [Beat.Narrate { text: "…", en: "...", notes: [] }], next: Next.End("home") })
+    let r = check(s, vn.jp.Kanji.standard())
+    assert codes(r) == ["unreachable_scene"]
+    assert r.ok && r.warnings == 1
+}
+
+test "broken markup, bad ids and unsafe paths are caught" {
+    let s = from_json(tiny_json())?
+    s.scenes[0].beats.push(Beat.Narrate { text: "{夜|よる", en: "Night", notes: [] })
+    s.cast.push(Character { id: "rin", name: "リン", sprites: Map.new() })
+    s.assets.push(Asset { id: "evil", kind: "background", path: "../../etc/passwd", source: "x", license: "y" })
+    s.assets.push(Asset { id: "free", kind: "poster", path: "assets/p.png" })
+    let r = check(s, vn.jp.Kanji.standard())
+    assert check_has(r, "bad_reading_markup")
+    assert check_has(r, "duplicate_id")
+    assert check_has(r, "unsafe_path")
+    assert check_has(r, "bad_asset_kind")
+    assert check_has(r, "asset_unlicensed")
+}
+
+test "vocabulary the story never uses, and flags nothing sets, are warnings" {
+    let s = from_json(tiny_json())?
+    s.vocab.push(Word { word: "宇宙", reading: "うちゅう", meaning: "space", from: "anki" })
+    s.scenes[1].next = Next.Branch { cases: [Case { only_if: [Cond { flag: "courage" }], scene: "alone" }], otherwise: "alone" }
+    let r = check(s, vn.jp.Kanji.standard())
+    assert check_has(r, "vocab_unused")
+    assert check_has(r, "flag_never_set")
+    assert !check_has(r, "dead_end")
+}
+
+test "the report reads as text" {
+    let s = from_json(tiny_json())?
+    s.scenes[1].next = Next.Goto("moon")
+    let text = check(s, vn.jp.Kanji.standard()).render()
+    assert text.contains("error[unknown_scene] scene together, next: there is no scene called `moon`")
+    assert text.contains("failed: ")
+}
+
+test "a word counts as used when the story has it in another form" {
+    let s = from_json(tiny_json())?
+    s.vocab.push(Word { word: "帰る", reading: "かえる", meaning: "to go home" })
+    s.vocab.push(Word { word: "静か", reading: "しずか", meaning: "quiet" })
+    s.vocab.push(Word { word: "走る", reading: "はしる", meaning: "to run" })
+    let r = check(s, vn.jp.Kanji.standard())
+    // 帰ろう and 静かだ are in the story; nothing runs.
+    assert codes(r) == ["vocab_unused"]
+    assert r.issues[0].at == "vocab 走る"
+}

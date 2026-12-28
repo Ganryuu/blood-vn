@@ -1,0 +1,56 @@
+namespace vn.jp
+
+priv fn measured(text: str, mode: Readings) -> Vec<Piece> fails { BadRuby } {
+    let ps = pieces(parse(text)?, mode, Level.N4, Kanji.standard())
+    // One unit a character, as if every glyph were as wide as it is tall.
+    for p in mut ps {
+        let n: u64 = 0
+        for _c: u32 in p.base.chars() { n += 1 }
+        p.w = n.to_f32()
+    }
+    ps
+}
+
+priv fn bases(line: Vec<Piece>) -> Vec<str> {
+    line.map({ p => p.base.clone() })
+}
+
+test "hard mode shows a reading only where a kanji is above the level" {
+    let ps = measured("{敵|てき}が{来|く}る", Readings.Hard)?
+    assert ps[0] == Piece { base: "敵", ruby: "てき", w: 1.0 }
+    assert ps[2] == Piece { base: "来", ruby: "", w: 1.0 }
+    assert measured("{敵|てき}が{来|く}る", Readings.All)?[2].ruby == "く"
+    assert !any_ruby(measured("{敵|てき}が{来|く}る", Readings.Hidden)?)
+}
+
+test "plain neighbours join into one run and words with readings stand alone" {
+    let lines = wrap(measured("{敵|てき}が{来|く}るよ", Readings.All)?, 100.0)
+    assert lines.len() == 1
+    assert bases(lines[0]) == ["敵", "が", "来", "るよ"]
+    assert lines[0][3].w == 2.0
+}
+
+test "lines break at the width and never start with closing punctuation" {
+    let lines = wrap(measured("あいうえお、かきくけこ。", Readings.All)?, 5.0)
+    assert lines.len() == 2
+    assert bases(lines[0]) == ["あいうえお、"]
+    assert bases(lines[1]) == ["かきくけこ。"]
+}
+
+test "a word with a reading is never split" {
+    let lines = wrap(measured("ああ{大丈夫|だいじょうぶ}", Readings.All)?, 4.0)
+    assert lines.len() == 2
+    assert bases(lines[1]) == ["大丈夫"]
+}
+
+test "a newline breaks and a space never starts a line" {
+    let lines = wrap(measured("あい\nうえ おか", Readings.All)?, 3.0)
+    assert lines.len() == 3
+    assert bases(lines[1]) == ["うえ "]
+    assert bases(lines[2]) == ["おか"]
+}
+
+test "the reading mode cycles" {
+    assert Readings.Hard.next() == Readings.All
+    assert Readings.All.next().next() == Readings.Hard
+}

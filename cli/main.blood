@@ -1,0 +1,309 @@
+namespace kataribe
+
+priv const USAGE: str = "usage: kataribe <command>
+  new <folder> \"what you want to read\" [--agent ID] [--level N4] [--starts 2] [--endings 3]
+               [--lines 60] [--words 約束:やくそく:promise,怖い] [--rounds 3] [--timeout 900]
+                                     have an agent write a story into <folder>
+  agents                             list the terminal agents that can write stories
+  check <story>  [--json]            check a story; exit 1 when it has errors
+  play  <story>  [start] [--picks 0,1,..]
+                                     read a story in the terminal; with --picks, play
+                                     straight through using those choices
+<story> is a story folder or its story.json.
+"
+
+/// Flags that take a value as their next argument.
+priv const VALUE_FLAGS: [str; 9] = ["--picks", "--agent", "--level", "--starts", "--endings", "--lines", "--words", "--rounds", "--timeout"]
+
+/// Something that stops a command, in words for the person at the terminal.
+pub struct Problem {
+    pub message: str
+}
+
+priv fn story_file(path: str) -> str {
+    if path.ends_with(".json") { path.clone() } else { std.path.join(path, "story.json") }
+}
+
+priv fn load(path: str) -> vn.story.Story needs { std.sys.Fs } fails { Problem } {
+    let file = story_file(path)
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => fail Problem { message: "cannot read $file" }
+        std.Malformed { .. } => fail Problem { message: "$file is not UTF-8 text" }
+    }
+    vn.story.from_json(text) catch {
+        e => fail Problem { message: "$file is not a story: ${e.format_in(text)}" }
+    }
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    args.any({ a => a == flag })
+}
+
+/// The value after `flag`, if the flag is given.
+priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+priv fn takes_value(arg: str) -> bool {
+    for f in VALUE_FLAGS {
+        if f == arg { return true }
+    }
+    false
+}
+
+/// Arguments that are not flags or flag values.
+priv fn operands(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        if takes_value(args[i]) {
+            i += 2
+            continue
+        }
+        if !args[i].starts_with("--") { out.push(args[i].clone()) }
+        i += 1
+    }
+    out
+}
+
+priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let ops = operands(args)
+    if ops.len() != 1 { fail Problem { message: "check takes one story" } }
+    let story = load(ops[0])?
+    let report = vn.story.check(story, vn.jp.Kanji.standard())
+    if has_flag(args, "--json") {
+        let compact = std.json.encode(report)
+        std.sys.Stdio.write_out(std.json.format_pretty(compact) ?? compact)?
+        std.sys.Stdio.write_out("\n")?
+    } else {
+        std.sys.Stdio.write_out(report.render())?
+        let folder: str = if ops[0].ends_with(".json") { std.path.parent(ops[0]) ?? "." } else { ops[0].clone() }
+        let missing: str = ""
+        for a in story.assets {
+            if !(std.sys.Fs.exists(std.path.join(folder, a.path)) ?? false) {
+                missing.push("  ${a.id} -> ${a.path}")
+                if !a.wanted.is_empty() { missing.push("  (${a.wanted})") }
+                missing.push("\n")
+            }
+        }
+        if !missing.is_empty() { std.sys.Stdio.write_out("assets with no file yet:\n$missing")? }
+    }
+    if report.ok { 0 } else { 1 }
+}
+
+priv fn speaker_name(story: vn.story.Story, who: str) -> str {
+    if who.is_empty() { return "" }
+    match story.character(who) {
+        .Some(c) => vn.jp.strip(c.name)
+        .None => who.clone()
+    }
+}
+
+priv fn shown(text: str) -> str {
+    let segs = vn.jp.parse(text) catch { vn.jp.BadRuby { .. } => return text.clone() }
+    vn.jp.bracketed(segs)
+}
+
+priv fn print_line(p: vn.play.Player) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(l) = p.line else { return }
+    let name = speaker_name(p.story(), l.who)
+    let out: str = "\n"
+    if !name.is_empty() { out.push("【$name】") }
+    out.push(shown(l.text))
+    out.push("\n")
+    if !l.en.is_empty() { out.push("    ${l.en}\n") }
+    for n in l.notes {
+        out.push("    · ${n.word}")
+        if !n.reading.is_empty() { out.push(" (${n.reading})") }
+        out.push(": ${n.meaning}\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn print_picks(p: vn.play.Player) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out: str = "\n"
+    if !p.prompt.is_empty() { out.push("? ${shown(p.prompt)}  ${p.prompt_en}\n") }
+    for i in 0..p.picks.len() {
+        out.push("  ${i + 1}. ${shown(p.picks[i].text)}  ${p.picks[i].en}\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+/// Reads one line from the terminal. `.None` at end of input.
+priv fn read_answer() -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in(mut buf)?
+    if n == 0 { return .None }
+    .Some((buf.to_str() ?? "").trim())
+}
+
+priv fn cmd_play(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError, vn.play.Stuck } {
+    let ops = operands(args)
+    if ops.len() < 1 || ops.len() > 2 { fail Problem { message: "play takes a story and, if you like, a start" } }
+    let story = load(ops[0])?
+    if story.starts.len() == 0 { fail Problem { message: "the story has no start" } }
+    let start = if ops.len() == 2 { ops[1].clone() } else { story.starts[0].id.clone() }
+
+    let scripted = flag_value(args, "--picks")
+    let script: Vec<u64> = []
+    if scripted is .Some(list) {
+        for part in list.split(",") {
+            let t = part.trim()
+            if t.is_empty() { continue }
+            script.push(std.num.parse_u64(t) catch { _ => fail Problem { message: "--picks takes numbers, such as 0,1,0" } })
+        }
+    }
+    let auto = scripted.is_some()
+    let used: u64 = 0
+
+    std.sys.Stdio.write_out("${shown(story.title)}  ${story.title_en}\n")?
+    let p = vn.play.Player.begin(move story, start)?
+    while p.phase != vn.play.Phase.Ended {
+        if p.phase == vn.play.Phase.Choice {
+            print_picks(p)?
+            let n: u64 = 0
+            if auto {
+                if used < script.len() { n = script[used] }
+                used += 1
+                std.sys.Stdio.write_out("  > ${n + 1}\n")?
+            } else {
+                std.sys.Stdio.write_out("> ")?
+                let .Some(answer) = read_answer()? else { return 0 }
+                let typed = std.num.parse_u64(answer) ?? 0
+                if typed < 1 || typed > p.picks.len() { continue }
+                n = typed - 1
+            }
+            if n >= p.picks.len() { fail Problem { message: "there is no option ${n + 1} here" } }
+            p.pick(n)?
+            print_line(p)?
+        } else {
+            if p.log.len() == 1 { print_line(p)? }
+            if !auto {
+                let .Some(_) = read_answer()? else { return 0 }
+            }
+            p.advance()?
+            if p.phase == vn.play.Phase.Line { print_line(p)? }
+        }
+    }
+    if p.ending is .Some(e) {
+        std.sys.Stdio.write_out("\n━━ ${shown(e.title)} [${e.kind}] ━━\n${e.summary}\n")?
+    }
+    0
+}
+
+priv fn cmd_agents() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let found = agents.installed()
+    let out: str = ""
+    for a in agents.builtin() {
+        let at: str = "not installed"
+        for f in found {
+            if f.agent.id == a.id { at = f.path.clone() }
+        }
+        out.push("${a.id}  ${a.name}  $at")
+        if a.basis == "docs" { out.push("  (arguments from its documentation; not run here)") }
+        if !a.note.is_empty() { out.push("  note: ${a.note}") }
+        out.push("\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+priv fn number_flag(args: Vec<str>, flag: str, fallback: u64) -> u64 fails { Problem } {
+    let .Some(text) = flag_value(args, flag) else { return fallback }
+    std.num.parse_u64(text.trim()) catch { _ => fail Problem { message: "$flag takes a number" } }
+}
+
+/// Reads `--words`: comma-separated `word:reading:meaning`, the last two optional.
+priv fn words_flag(args: Vec<str>) -> Vec<vn.story.Word> {
+    let out: Vec<vn.story.Word> = []
+    let .Some(list) = flag_value(args, "--words") else { return out }
+    for item in list.split(",") {
+        let parts = item.trim().split(":")
+        if parts.len() == 0 || parts[0].trim().is_empty() { continue }
+        let reading: str = if parts.len() > 1 { parts[1].trim() } else { "" }
+        let meaning: str = if parts.len() > 2 { parts[2].trim() } else { "" }
+        out.push(vn.story.Word { word: parts[0].trim(), reading, meaning })
+    }
+    out
+}
+
+priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let ops = operands(args)
+    if ops.len() != 2 { fail Problem { message: "new takes a folder and, in quotes, what you want to read" } }
+    let folder = ops[0].clone()
+    let file = std.path.join(folder, "story.json")
+    if std.sys.Fs.exists(file)? { fail Problem { message: "$file already exists; choose another folder" } }
+
+    let found = agents.installed()
+    if found.len() == 0 { fail Problem { message: "no terminal agent is installed; `kataribe agents` lists the ones this can use" } }
+    let agent = found[0].agent.clone()
+    if flag_value(args, "--agent") is .Some(id) {
+        let .Some(known) = agents.find(id) else { fail Problem { message: "there is no agent called `$id`; see `kataribe agents`" } }
+        if !found.any({ f => f.agent.id == id }) { fail Problem { message: "`${known.program}` is not installed" } }
+        agent = known
+    }
+
+    let level = flag_value(args, "--level") ?? "N4"
+    if vn.jp.Level.from_name(level).is_none() { fail Problem { message: "`$level` is not a JLPT level; use N5, N4, N3, N2 or N1" } }
+    let req = vn.gen.Request {
+        prompt: ops[1].clone()
+        level
+        starts: number_flag(args, "--starts", 2)?
+        endings: number_flag(args, "--endings", 3)?
+        lines: number_flag(args, "--lines", 60)?
+        vocab: words_flag(args)
+        rounds: number_flag(args, "--rounds", 3)?
+    }
+    let timeout = number_flag(args, "--timeout", 900)?
+    std.sys.Fs.make_dir_all(folder)?
+
+    let round: u64 = 0
+    let draft = vn.gen.write(req, vn.jp.Kanji.standard()) { prompt =>
+        round += 1
+        std.sys.Stdio.eprintln("asking ${agent.name} (round $round of ${req.rounds})...")
+        agents.ask(agent, prompt, folder, timeout)?
+    } catch {
+        agents.Failed { why, .. } => fail Problem { message: "${agent.name} gave no story: $why" }
+    }
+    if !draft.text.trim().starts_with("{") {
+        fail Problem { message: "${agent.name} did not reply with a story:\n${draft.text}" }
+    }
+    std.sys.write_text(file, draft.text)?
+    if !draft.ok {
+        std.sys.Stdio.eprintln("after ${draft.rounds} rounds the story still has problems:\n${draft.problems}")
+        std.sys.Stdio.eprintln("the draft is in $file; `kataribe check $folder` shows what is left to fix")
+        return 1
+    }
+    let story = load(folder)?
+    let report = vn.story.check(story, vn.jp.Kanji.standard())
+    std.sys.Stdio.write_out("${shown(story.title)}  ${story.title_en}\n${report.render()}wrote $file in ${draft.rounds} round(s)\n")?
+    0
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError, vn.play.Stuck } {
+    if args.len() == 0 { fail Problem { message: USAGE.clone() } }
+    let cmd = args[0]
+    if cmd == "check" { return cmd_check(args)? }
+    if cmd == "play" { return cmd_play(args)? }
+    if cmd == "agents" { return cmd_agents()? }
+    if cmd == "new" { return cmd_new(args)? }
+    fail Problem { message: "unknown command `$cmd`\n$USAGE" }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let args = std.os.args()
+    try { run(args)? } catch {
+        Problem { message } => {
+            std.sys.Stdio.eprintln("kataribe: $message")
+            2
+        }
+        std.sys.IoError { .. } => 1
+        e => {
+            std.sys.Stdio.eprintln("kataribe: the story cannot be played: $e")
+            3
+        }
+    }
+}

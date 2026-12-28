@@ -1,0 +1,269 @@
+/// The story format: what a visual novel is made of, as stored in `story.json`.
+///
+/// A story is a graph of scenes. A reader enters at one of the `starts`, each scene plays its
+/// `beats` in order and then says where to go `next`, and every path should reach one of the
+/// `endings`. Text is Japanese with readings marked as `{漢字|かんじ}` (see `vn.jp`).
+namespace vn.story
+
+/// The format version this code reads and writes.
+pub const FORMAT: u64 = 1
+
+@derive(std.Json, Eq, Show)
+pub struct Story {
+    pub format: u64 = 1
+    pub title: str
+    /// English title, for the reader's library.
+    pub title_en: str = ""
+    pub synopsis: str = ""
+    /// The reader's JLPT level, "N5" to "N1". Kanji above it need a reading.
+    pub level: str = "N4"
+    @std.Json(omit_empty: true)
+    pub cast: Vec<Character>
+    @std.Json(omit_empty: true)
+    pub assets: Vec<Asset>
+    pub starts: Vec<Start>
+    pub scenes: Vec<Scene>
+    pub endings: Vec<Ending>
+    /// Words this story sets out to teach.
+    @std.Json(omit_empty: true)
+    pub vocab: Vec<Word>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Character {
+    pub id: str
+    /// Name as shown, with readings marked up.
+    pub name: str
+    pub name_en: str = ""
+    /// Name plate colour, as "#rrggbb".
+    pub color: str = ""
+    /// Voice for text-to-speech, in the form the voice provider uses.
+    pub voice: str = ""
+    /// Sprite asset for each mood, such as "neutral" -> "aki_neutral".
+    @std.Json(omit_empty: true)
+    pub sprites: Map<str, str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Asset {
+    pub id: str
+    /// "background", "sprite", "music", "sound" or "voice".
+    pub kind: str
+    /// Path inside the story folder.
+    pub path: str
+    /// Where the file came from. An asset from the internet must say.
+    pub source: str = ""
+    /// Its licence, such as "CC0" or "CC BY 4.0".
+    pub license: str = ""
+    pub author: str = ""
+    /// What the file should show, when it is still to be found or made: "a hangar at night".
+    pub wanted: str = ""
+}
+
+/// A place a reader can begin: a route or a point of view.
+@derive(std.Json, Eq, Show)
+pub struct Start {
+    pub id: str
+    pub title: str = ""
+    pub scene: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Ending {
+    pub id: str
+    pub title: str
+    /// "good", "bittersweet", "bad" or "true".
+    pub kind: str = ""
+    pub summary: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Word {
+    pub word: str
+    pub reading: str = ""
+    pub meaning: str = ""
+    /// Where the word came from: "anki" for a card the reader keeps forgetting.
+    pub from: str = ""
+}
+
+/// A reading aid attached to one line.
+@derive(std.Json, Eq, Show)
+pub struct Note {
+    pub word: str
+    pub reading: str = ""
+    pub meaning: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Scene {
+    pub id: str
+    pub title: str = ""
+    /// The stretch of the timeline this scene belongs to, such as "act1".
+    pub act: str = ""
+    pub beats: Vec<Beat>
+    pub next: Next
+}
+
+/// One step of a scene. In JSON the variant is the `do` key: `{"do":"say","who":"aki",...}`.
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "do", rename_all: "snake_case")
+pub enum Beat {
+    /// A character speaks. `en` is the English translation.
+    Say {
+        who: str
+        text: str
+        en: str = ""
+        mood: str = ""
+        /// A recorded or generated voice asset for this line.
+        voice: str = ""
+        @std.Json(omit_empty: true)
+        notes: Vec<Note>
+    }
+    /// Narration, with no speaker.
+    Narrate {
+        text: str
+        en: str = ""
+        voice: str = ""
+        @std.Json(omit_empty: true)
+        notes: Vec<Note>
+    }
+    /// Change the background.
+    Bg { asset: str }
+    /// Put a character on stage, or change their mood or place ("left", "center", "right").
+    Enter { who: str, mood: str = "", at: str = "center" }
+    /// Take a character off stage.
+    Exit { who: str }
+    /// Start a music track. An empty asset stops the music.
+    Music { asset: str = "" }
+    /// Play a sound once.
+    Sound { asset: str }
+    /// Set a flag to a value.
+    Set { flag: str, value: i64 = 1 }
+    /// Add to a flag. Flags start at 0.
+    Add { flag: str, by: i64 = 1 }
+}
+
+/// Where a scene leads. In JSON the variant is the `kind` key.
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Next {
+    /// Continue with another scene.
+    Goto { scene: str }
+    /// The reader chooses.
+    Choice {
+        prompt: str = ""
+        en: str = ""
+        options: Vec<Opt>
+    }
+    /// The story chooses from flags: the first case whose conditions all hold wins.
+    Branch { cases: Vec<Case>, otherwise: str }
+    /// The story ends here.
+    End { ending: str }
+}
+
+/// One thing the reader can choose.
+@derive(std.Json, Eq, Show)
+pub struct Opt {
+    pub text: str
+    pub en: str = ""
+    pub scene: str
+    /// Flag changes made when this is chosen.
+    @std.Json(omit_empty: true)
+    pub effects: Vec<Effect>
+    /// Shown only when all of these hold.
+    @std.Json(omit_empty: true)
+    pub only_if: Vec<Cond>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Case {
+    pub only_if: Vec<Cond>
+    pub scene: str
+}
+
+/// A flag change: `op` is "add" or "set".
+@derive(std.Json, Eq, Show)
+pub struct Effect {
+    pub flag: str
+    pub op: str = "add"
+    pub value: i64 = 1
+}
+
+/// A test on a flag: `op` is one of `>=`, `<=`, `>`, `<`, `==`, `!=`.
+@derive(std.Json, Eq, Show)
+pub struct Cond {
+    pub flag: str
+    pub op: str = ">="
+    pub value: i64 = 1
+}
+
+/// Reads a story from JSON text.
+pub fn from_json(text: str) -> Story fails { std.json.Bad } {
+    std.json.decode<Story>(text)?
+}
+
+/// Writes a story as indented JSON.
+pub fn to_json(s: Story) -> str {
+    let compact = std.json.encode(s)
+    std.json.format_pretty(compact) ?? compact
+}
+
+/// Whether `c` holds for these flags. A flag never set is 0; an unknown `op` never holds.
+pub fn Cond.holds(c: Cond, flags: Map<str, i64>) -> bool {
+    let have = flags.lookup_str(c.flag) ?? 0
+    if c.op == ">=" { return have >= c.value }
+    if c.op == "<=" { return have <= c.value }
+    if c.op == ">" { return have > c.value }
+    if c.op == "<" { return have < c.value }
+    if c.op == "==" { return have == c.value }
+    if c.op == "!=" { return have != c.value }
+    false
+}
+
+pub fn all_hold(conds: Vec<Cond>, flags: Map<str, i64>) -> bool {
+    for c in conds {
+        if !c.holds(flags) { return false }
+    }
+    true
+}
+
+/// Applies `e` to `flags`.
+pub fn Effect.apply(e: Effect, mut flags: Map<str, i64>) {
+    let have = flags.lookup_str(e.flag) ?? 0
+    let now = if e.op == "set" { e.value } else { have + e.value }
+    flags.insert(e.flag.clone(), now)
+}
+
+pub fn is_cond_op(op: str) -> bool {
+    op == ">=" || op == "<=" || op == ">" || op == "<" || op == "==" || op == "!="
+}
+
+pub fn is_effect_op(op: str) -> bool {
+    op == "add" || op == "set"
+}
+
+/// Index of the scene called `id`.
+pub fn Story.scene_index(s: Story, id: str) -> Option<u64> {
+    s.scenes.find_index({ sc => sc.id == id })
+}
+
+pub fn Story.character(s: Story, id: str) -> Option<view Character> {
+    for i in 0..s.cast.len() {
+        if s.cast[i].id == id { return s.cast.get_view(i) }
+    }
+    .None
+}
+
+pub fn Story.asset(s: Story, id: str) -> Option<view Asset> {
+    for i in 0..s.assets.len() {
+        if s.assets[i].id == id { return s.assets.get_view(i) }
+    }
+    .None
+}
+
+pub fn Story.ending(s: Story, id: str) -> Option<view Ending> {
+    for i in 0..s.endings.len() {
+        if s.endings[i].id == id { return s.endings.get_view(i) }
+    }
+    .None
+}

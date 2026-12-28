@@ -1,0 +1,67 @@
+namespace vn.gen
+
+priv fn request() -> Request {
+    Request {
+        prompt: "a sad story about giant robots with action in the middle"
+        starts: 1
+        endings: 2
+        vocab: [vn.story.Word { word: "一緒に", reading: "いっしょに", meaning: "together", from: "anki" }]
+    }
+}
+
+test "the brief carries the request, the level, the words and the format" {
+    let b = brief(request())
+    assert b.contains("a sad story about giant robots with action in the middle")
+    assert b.contains("JLPT N4")
+    assert b.contains("一緒に (いっしょに): together  [the learner keeps forgetting this one]")
+    assert b.contains("{\"do\": \"say\"")
+    assert b.contains("{\"kind\": \"branch\"")
+    assert b.contains("Original characters and names")
+}
+
+test "json is found inside prose and code fences" {
+    assert extract_json("{\"a\":1}") == .Some("{\"a\":1}")
+    assert extract_json("Here you go:\n```json\n{\"a\":{\"b\":\"}\"}}\n```\nEnjoy!") == .Some("{\"a\":{\"b\":\"}\"}}")
+    assert extract_json("{\"a\":\"quote \\\" and brace }\"} trailing }") == .Some("{\"a\":\"quote \\\" and brace }\"}")
+    assert extract_json("no json here") == .None
+    assert extract_json("{\"never\": \"closed\"") == .None
+}
+
+test "a good first reply is accepted in one round" {
+    let asked: u64 = 0
+    let d = write(request(), vn.jp.Kanji.standard()) { _prompt =>
+        asked += 1
+        "Sure! Here is the story:\n```json\n${vn.story.tiny_json()}\n```"
+    }
+    assert d.ok && d.rounds == 1 && asked == 1
+    assert d.problems == ""
+    assert vn.story.from_json(d.text)?.scenes.len() == 3
+}
+
+test "problems go back to the agent until the story is sound" {
+    let broken = vn.story.tiny_json().replace("\"ending\": \"lost\"", "\"ending\": \"nowhere\"")
+    let prompts: Vec<str> = []
+    let d = write(request(), vn.jp.Kanji.standard()) { prompt =>
+        prompts.push(prompt.clone())
+        if prompts.len() == 1 { "I cannot write that." } else if prompts.len() == 2 { broken.clone() } else { vn.story.tiny_json() }
+    }
+    assert d.ok && d.rounds == 3
+    assert prompts[2].contains("error[unknown_ending] scene alone, next: there is no ending called `nowhere`")
+    assert prompts[2].contains("YOUR STORY")
+}
+
+test "a story that falls short of the request is sent back, and the last draft is kept" {
+    let req = Request { prompt: "anything", starts: 2, endings: 3, vocab: [], rounds: 2 }
+    let d = write(req, vn.jp.Kanji.standard()) { _ => vn.story.tiny_json() }
+    assert !d.ok && d.rounds == 2
+    assert d.problems.contains("error[starts]")
+    assert d.problems.contains("error[endings]")
+    assert d.text.contains("\"scenes\"")
+}
+
+test "json that is not a story is explained" {
+    let req = Request { prompt: "anything", starts: 1, endings: 2, vocab: [], rounds: 1 }
+    let d = write(req, vn.jp.Kanji.standard()) { _ => "{\"title\": 5}" }
+    assert !d.ok
+    assert d.problems.contains("error[not_a_story]")
+}

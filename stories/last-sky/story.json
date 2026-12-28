@@ -1,0 +1,269 @@
+{
+  "format": 1,
+  "title": "{最後|さいご}の{空|そら}",
+  "title_en": "The Last Sky",
+  "synopsis": "The night before the enemy arrives, a pilot and her mechanic each keep something from the other. What they say that night decides who comes home.",
+  "level": "N4",
+  "cast": [
+    {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75"},
+    {"id": "kai", "name": "カイ", "name_en": "Kai", "color": "#61afef"},
+    {"id": "haru", "name": "ハル{隊長|たいちょう}", "name_en": "Captain Haru", "color": "#e5c07b"}
+  ],
+  "assets": [
+    {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
+    {"id": "bg_workshop", "kind": "background", "path": "assets/bg/workshop.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
+    {"id": "bg_briefing", "kind": "background", "path": "assets/bg/briefing.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
+    {"id": "bg_sky", "kind": "background", "path": "assets/bg/sky.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
+    {"id": "bg_hill", "kind": "background", "path": "assets/bg/hill.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"},
+    {"id": "bg_town", "kind": "background", "path": "assets/bg/town.png", "source": "generated for this story", "license": "CC0", "author": "kataribe"}
+  ],
+  "starts": [
+    {"id": "rin", "title": "リンの{夜|よる}", "scene": "hangar_night"},
+    {"id": "kai", "title": "カイの{夜|よる}", "scene": "workshop"}
+  ],
+  "scenes": [
+    {
+      "id": "hangar_night",
+      "title": "The night before",
+      "act": "act1",
+      "beats": [
+        {"do": "bg", "asset": "bg_hangar"},
+        {"do": "narrate", "text": "{夜|よる}の{工場|こうじょう}は{静|しず}かだった。", "en": "The factory was quiet at night."},
+        {"do": "narrate", "text": "{大|おお}きなロボット「アオ」が、{暗|くら}い{中|なか}に{立|た}っている。", "en": "The great robot \"Ao\" stands in the dark."},
+        {"do": "enter", "who": "kai", "at": "right"},
+        {"do": "enter", "who": "rin", "at": "left"},
+        {"do": "say", "who": "kai", "text": "まだ{起|お}きているの？ {明日|あした}は{早|はや}いよ。", "en": "Still awake? Tomorrow starts early."},
+        {"do": "say", "who": "rin", "text": "うん。{少|すこ}しだけ、アオを{見|み}たかった。", "en": "Yeah. I just wanted to look at Ao for a little while."},
+        {"do": "say", "who": "kai", "text": "{明日|あした}、{敵|てき}が{来|く}る。{町|まち}のみんなは、リンを{待|ま}っている。", "en": "Tomorrow the enemy comes. Everyone in town is counting on you, Rin.",
+         "notes": [{"word": "敵", "reading": "てき", "meaning": "enemy"}]},
+        {"do": "say", "who": "rin", "text": "…{知|し}っている。", "en": "...I know."}
+      ],
+      "next": {"kind": "choice", "prompt": "リンはどうする？", "en": "What does Rin do?", "options": [
+        {"text": "「{本当|ほんとう}は、{怖|こわ}い」と{言|い}う", "en": "Say \"Honestly, I'm scared\"", "scene": "hangar_truth", "effects": [{"flag": "trust"}]},
+        {"text": "「{大丈夫|だいじょうぶ}」と{笑|わら}う", "en": "Smile and say \"I'm fine\"", "scene": "hangar_smile"}
+      ]}
+    },
+    {
+      "id": "hangar_truth",
+      "act": "act1",
+      "beats": [
+        {"do": "say", "who": "rin", "text": "{本当|ほんとう}は、{怖|こわ}い。{帰|かえ}れないかもしれない。", "en": "Honestly, I'm scared. I might not make it back.",
+         "notes": [{"word": "怖い", "reading": "こわい", "meaning": "scary; afraid"}, {"word": "かもしれない", "meaning": "might; maybe"}]},
+        {"do": "say", "who": "kai", "text": "{怖|こわ}くていい。{僕|ぼく}が{下|した}から{見|み}ているから。", "en": "It's okay to be scared. I'll be watching from down here."},
+        {"do": "say", "who": "kai", "text": "{困|こま}ったら、{僕|ぼく}の{名前|なまえ}を{呼|よ}んで。", "en": "If you're in trouble, call my name."}
+      ],
+      "next": {"kind": "goto", "scene": "morning"}
+    },
+    {
+      "id": "hangar_smile",
+      "act": "act1",
+      "beats": [
+        {"do": "say", "who": "rin", "text": "{大丈夫|だいじょうぶ}。{私|わたし}は{強|つよ}いから。", "en": "I'm fine. I'm strong."},
+        {"do": "narrate", "text": "リンは{笑|わら}った。でも、{手|て}は{少|すこ}し{震|ふる}えていた。", "en": "Rin smiled. But her hands were trembling a little."},
+        {"do": "say", "who": "kai", "text": "…そうか。おやすみ、リン。", "en": "...I see. Good night, Rin."}
+      ],
+      "next": {"kind": "goto", "scene": "morning"}
+    },
+    {
+      "id": "workshop",
+      "title": "The night before",
+      "act": "act1",
+      "beats": [
+        {"do": "bg", "asset": "bg_workshop"},
+        {"do": "narrate", "text": "{夜|よる}{遅|おそ}く、カイは{一人|ひとり}でアオを{調|しら}べていた。", "en": "Late at night, Kai was checking Ao over, alone."},
+        {"do": "enter", "who": "kai", "at": "center"},
+        {"do": "say", "who": "kai", "text": "…{左|ひだり}の{腕|うで}が{変|へん}だ。{古|ふる}い{傷|きず}がある。", "en": "...Something's wrong with the left arm. There's an old crack."},
+        {"do": "narrate", "text": "{直|なお}すには、{朝|あさ}までかかる。でも、リンに{言|い}えば、{心配|しんぱい}させてしまう。", "en": "Fixing it will take until morning. But telling Rin would only make her worry.",
+         "notes": [{"word": "直す", "reading": "なおす", "meaning": "to repair"}, {"word": "心配", "reading": "しんぱい", "meaning": "worry"}]}
+      ],
+      "next": {"kind": "choice", "prompt": "カイはどうする？", "en": "What does Kai do?", "options": [
+        {"text": "リンに{本当|ほんとう}のことを{話|はな}す", "en": "Tell Rin the truth", "scene": "workshop_tell", "effects": [{"flag": "trust"}]},
+        {"text": "{何|なに}も{言|い}わないで、{朝|あさ}まで{直|なお}す", "en": "Say nothing, and repair it until morning", "scene": "workshop_fix", "effects": [{"flag": "repair"}]}
+      ]}
+    },
+    {
+      "id": "workshop_tell",
+      "act": "act1",
+      "beats": [
+        {"do": "enter", "who": "kai", "at": "right"},
+        {"do": "enter", "who": "rin", "at": "left"},
+        {"do": "say", "who": "kai", "text": "リン、{聞|き}いて。アオの{左|ひだり}の{腕|うで}は{弱|よわ}い。{無理|むり}をしないで。", "en": "Rin, listen. Ao's left arm is weak. Don't push it."},
+        {"do": "say", "who": "rin", "text": "{教|おし}えてくれて、ありがとう。{気|き}をつける。", "en": "Thank you for telling me. I'll be careful."}
+      ],
+      "next": {"kind": "goto", "scene": "morning"}
+    },
+    {
+      "id": "workshop_fix",
+      "act": "act1",
+      "beats": [
+        {"do": "narrate", "text": "カイは{何|なに}も{言|い}わなかった。{朝|あさ}まで、{一人|ひとり}で{腕|うで}を{直|なお}した。", "en": "Kai said nothing. He repaired the arm alone until morning."},
+        {"do": "say", "who": "kai", "text": "これで{大丈夫|だいじょうぶ}…だと{思|おも}う。", "en": "This should hold... I think."}
+      ],
+      "next": {"kind": "goto", "scene": "morning"}
+    },
+    {
+      "id": "morning",
+      "title": "Morning",
+      "act": "act1",
+      "beats": [
+        {"do": "bg", "asset": "bg_briefing"},
+        {"do": "enter", "who": "haru", "at": "center"},
+        {"do": "enter", "who": "rin", "at": "left"},
+        {"do": "enter", "who": "kai", "at": "right"},
+        {"do": "say", "who": "haru", "text": "{時間|じかん}だ。{敵|てき}は{北|きた}の{空|そら}から{来|く}る。", "en": "It's time. The enemy comes from the northern sky."},
+        {"do": "say", "who": "haru", "text": "リン、{町|まち}を{守|まも}れるのは、アオだけだ。", "en": "Rin, only Ao can protect the town.",
+         "notes": [{"word": "守る", "reading": "まもる", "meaning": "to protect; to keep (a promise)"}]},
+        {"do": "say", "who": "rin", "text": "はい。{行|い}ってきます。", "en": "Yes, sir. I'm heading out."}
+      ],
+      "next": {"kind": "goto", "scene": "launch"}
+    },
+    {
+      "id": "launch",
+      "title": "The battle",
+      "act": "act2",
+      "beats": [
+        {"do": "bg", "asset": "bg_sky"},
+        {"do": "exit", "who": "haru"},
+        {"do": "exit", "who": "kai"},
+        {"do": "enter", "who": "rin", "at": "center"},
+        {"do": "narrate", "text": "アオが{空|そら}へ{飛|と}んだ。{風|かぜ}が{強|つよ}い。", "en": "Ao flew up into the sky. The wind is strong."},
+        {"do": "narrate", "text": "{雲|くも}の{向|む}こうに、{黒|くろ}い{影|かげ}が{見|み}えた。{敵|てき}だ。", "en": "Beyond the clouds, a black shadow came into view. The enemy."},
+        {"do": "say", "who": "rin", "text": "{大|おお}きい…！", "en": "It's huge...!"},
+        {"do": "narrate", "text": "{敵|てき}が{光|ひかり}を{撃|う}った。アオは{右|みぎ}に{走|はし}って、よけた。", "en": "The enemy fired a beam of light. Ao dashed to the right and dodged it."}
+      ],
+      "next": {"kind": "choice", "prompt": "どう{戦|たたか}う？", "en": "How do you fight?", "options": [
+        {"text": "{町|まち}の{前|まえ}に{立|た}って、{守|まも}る", "en": "Stand in front of the town and protect it", "scene": "battle_guard", "effects": [{"flag": "guard"}]},
+        {"text": "{前|まえ}に{出|で}て、{攻|せ}める", "en": "Push forward and attack", "scene": "battle_attack"}
+      ]}
+    },
+    {
+      "id": "battle_guard",
+      "act": "act2",
+      "beats": [
+        {"do": "narrate", "text": "アオは{町|まち}の{前|まえ}に{立|た}った。{光|ひかり}が{何度|なんど}もアオに{当|あ}たる。", "en": "Ao stood before the town. Beam after beam struck it."},
+        {"do": "say", "who": "rin", "text": "ここは{通|とお}さない！", "en": "You're not getting past me!"}
+      ],
+      "next": {"kind": "goto", "scene": "crisis"}
+    },
+    {
+      "id": "battle_attack",
+      "act": "act2",
+      "beats": [
+        {"do": "narrate", "text": "アオは{速|はや}く{飛|と}んで、{敵|てき}を{切|き}った。でも、{敵|てき}の{光|ひかり}が{町|まち}に{落|お}ちた。", "en": "Ao flew in fast and slashed the enemy. But the enemy's beam came down on the town."},
+        {"do": "say", "who": "rin", "text": "しまった…！", "en": "Oh no...!"}
+      ],
+      "next": {"kind": "goto", "scene": "crisis"}
+    },
+    {
+      "id": "crisis",
+      "act": "act2",
+      "beats": [
+        {"do": "narrate", "text": "その{時|とき}、アオの{左|ひだり}の{腕|うで}が{止|と}まった。", "en": "Just then, Ao's left arm stopped moving."},
+        {"do": "say", "who": "rin", "text": "{動|うご}いて！ お{願|ねが}い、{動|うご}いて！", "en": "Move! Please, move!"}
+      ],
+      "next": {"kind": "branch", "cases": [
+        {"only_if": [{"flag": "repair"}], "scene": "crisis_fixed"},
+        {"only_if": [{"flag": "trust"}], "scene": "radio"}
+      ], "otherwise": "alone"}
+    },
+    {
+      "id": "crisis_fixed",
+      "act": "act2",
+      "beats": [
+        {"do": "narrate", "text": "…{腕|うで}が、もう{一度|いちど}{動|うご}いた。{誰|だれ}かが{直|なお}してくれていた。", "en": "...The arm moved once more. Someone had repaired it."},
+        {"do": "say", "who": "rin", "text": "カイ…？ {直|なお}してくれたの？", "en": "Kai...? Did you fix this for me?"},
+        {"do": "add", "flag": "arm"}
+      ],
+      "next": {"kind": "goto", "scene": "final"}
+    },
+    {
+      "id": "radio",
+      "act": "act2",
+      "beats": [
+        {"do": "say", "who": "kai", "text": "リン、{聞|き}こえる？ {僕|ぼく}だ。", "en": "Rin, can you hear me? It's me."},
+        {"do": "say", "who": "kai", "text": "{敵|てき}の{弱|よわ}いところは、{胸|むね}の{赤|あか}い{光|ひかり}だ。{右|みぎ}の{腕|うで}で{行|い}ける！", "en": "The enemy's weak point is the red light in its chest. You can do it with the right arm!"},
+        {"do": "say", "who": "rin", "text": "カイ…ありがとう。", "en": "Kai... thank you."}
+      ],
+      "next": {"kind": "choice", "prompt": "リンはカイに{何|なに}を{言|い}う？", "en": "What does Rin say to Kai?", "options": [
+        {"text": "「{必|かなら}ず{帰|かえ}る」と{約束|やくそく}する", "en": "Promise \"I will come back\"", "scene": "final", "effects": [{"flag": "promise"}]},
+        {"text": "{何|なに}も{言|い}わないで、{飛|と}ぶ", "en": "Say nothing, and fly", "scene": "final"}
+      ]}
+    },
+    {
+      "id": "alone",
+      "act": "act2",
+      "beats": [
+        {"do": "narrate", "text": "{誰|だれ}の{声|こえ}も{聞|き}こえない。リンは{一人|ひとり}だった。", "en": "No one's voice reached her. Rin was alone."},
+        {"do": "say", "who": "rin", "text": "{私|わたし}が…やらなきゃ。", "en": "I... have to do this.",
+         "notes": [{"word": "やらなきゃ", "meaning": "have to do it (casual form of やらなければならない)"}]}
+      ],
+      "next": {"kind": "goto", "scene": "final"}
+    },
+    {
+      "id": "final",
+      "title": "The last sky",
+      "act": "act3",
+      "beats": [
+        {"do": "narrate", "text": "アオは{最後|さいご}の{力|ちから}で{飛|と}んだ。{赤|あか}い{光|ひかり}に{向|む}かって、まっすぐに。", "en": "Ao flew with the last of its strength. Straight toward the red light."},
+        {"do": "exit", "who": "rin"},
+        {"do": "narrate", "text": "{空|そら}が{白|しろ}くなった。", "en": "The sky turned white."}
+      ],
+      "next": {"kind": "branch", "cases": [
+        {"only_if": [{"flag": "guard"}, {"flag": "promise"}], "scene": "end_home"},
+        {"only_if": [{"flag": "guard"}, {"flag": "arm"}], "scene": "end_home"},
+        {"only_if": [{"flag": "guard"}], "scene": "end_light"}
+      ], "otherwise": "end_quiet"}
+    },
+    {
+      "id": "end_home",
+      "act": "act3",
+      "beats": [
+        {"do": "bg", "asset": "bg_hill"},
+        {"do": "narrate", "text": "{夕方|ゆうがた}。アオは{町|まち}の{外|そと}に、{静|しず}かに{下|お}りた。", "en": "Evening. Ao came down quietly outside the town."},
+        {"do": "enter", "who": "kai", "at": "right"},
+        {"do": "enter", "who": "rin", "at": "left"},
+        {"do": "say", "who": "kai", "text": "おかえり、リン。", "en": "Welcome back, Rin."},
+        {"do": "say", "who": "rin", "text": "ただいま。…{帰|かえ}ってきたよ。", "en": "I'm home. ...I came back."},
+        {"do": "narrate", "text": "{二人|ふたり}は{一緒|いっしょ}に、{町|まち}へ{歩|ある}いて{帰|かえ}った。", "en": "The two of them walked back to town together."}
+      ],
+      "next": {"kind": "end", "ending": "home"}
+    },
+    {
+      "id": "end_light",
+      "act": "act3",
+      "beats": [
+        {"do": "bg", "asset": "bg_hill"},
+        {"do": "narrate", "text": "{町|まち}は{守|まも}られた。でも、アオは{帰|かえ}ってこなかった。", "en": "The town was saved. But Ao did not come back."},
+        {"do": "enter", "who": "kai", "at": "center"},
+        {"do": "narrate", "text": "カイは{毎日|まいにち}、{丘|おか}の{上|うえ}で{空|そら}を{見|み}ている。", "en": "Every day, Kai watches the sky from the top of the hill."},
+        {"do": "say", "who": "kai", "text": "リン。{今日|きょう}も、{空|そら}は{青|あお}いよ。", "en": "Rin. The sky is blue again today."}
+      ],
+      "next": {"kind": "end", "ending": "light"}
+    },
+    {
+      "id": "end_quiet",
+      "act": "act3",
+      "beats": [
+        {"do": "bg", "asset": "bg_town"},
+        {"do": "narrate", "text": "{戦|たたか}いは{終|お}わった。でも、{町|まち}にはもう、{誰|だれ}もいない。", "en": "The fighting was over. But there was no one left in the town."},
+        {"do": "enter", "who": "rin", "at": "center"},
+        {"do": "say", "who": "rin", "text": "{私|わたし}は、{何|なに}を{守|まも}りたかったんだろう。", "en": "What was it that I wanted to protect?"},
+        {"do": "narrate", "text": "{静|しず}かな{町|まち}に、{風|かぜ}の{音|おと}だけが{聞|き}こえた。", "en": "In the quiet town, only the sound of the wind could be heard."}
+      ],
+      "next": {"kind": "end", "ending": "quiet"}
+    }
+  ],
+  "endings": [
+    {"id": "home", "title": "{帰|かえ}り{道|みち}", "kind": "good", "summary": "Rin comes home, and the town is safe."},
+    {"id": "light", "title": "{青|あお}い{空|そら}", "kind": "bittersweet", "summary": "The town is saved, but Rin does not return."},
+    {"id": "quiet", "title": "{静|しず}かな{町|まち}", "kind": "bad", "summary": "Rin survives, but there is no town left to protect."}
+  ],
+  "vocab": [
+    {"word": "守る", "reading": "まもる", "meaning": "to protect; to keep (a promise)"},
+    {"word": "約束", "reading": "やくそく", "meaning": "promise", "from": "anki"},
+    {"word": "怖い", "reading": "こわい", "meaning": "scary; afraid", "from": "anki"},
+    {"word": "直す", "reading": "なおす", "meaning": "to repair; to fix"},
+    {"word": "帰る", "reading": "かえる", "meaning": "to return home"},
+    {"word": "敵", "reading": "てき", "meaning": "enemy"}
+  ]
+}

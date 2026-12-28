@@ -1,0 +1,120 @@
+/// Lays Japanese text out in lines, with readings above the words that have them.
+///
+/// The front end measures; this decides what gets a reading and where lines break.
+namespace vn.jp
+
+/// Which readings to show.
+@derive(Copy, Eq, Show)
+pub enum Readings {
+    /// Only on words with a kanji above the reader's level.
+    Hard
+    /// On every word that has one.
+    All
+    Hidden
+}
+
+pub fn Readings.next(r: Readings) -> Readings {
+    match r {
+        .Hard => .All
+        .All => .Hidden
+        .Hidden => .Hard
+    }
+}
+
+pub fn Readings.label(r: Readings) -> str {
+    match r {
+        .Hard => "readings: above my level"
+        .All => "readings: all"
+        .Hidden => "readings: off"
+    }
+}
+
+/// A run of text that stays on one line, with the reading to draw above it (or "").
+/// `w` is its width as measured by the front end.
+@derive(Eq, Show)
+pub struct Piece {
+    pub base: str
+    pub ruby: str = ""
+    pub w: f32 = 0.0
+}
+
+priv fn has_hard(base: str, level: Level, table: Kanji) -> bool {
+    let limit = level.rank()
+    for c: u32 in base.chars() {
+        if is_kanji(c) && table.rank(c) > limit { return true }
+    }
+    false
+}
+
+/// Cuts text into pieces: a word with a reading is one piece, and every other character is its own.
+pub fn pieces(segs: Vec<Seg>, mode: Readings, level: Level, table: Kanji) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for s in segs {
+        if s.ruby.is_empty() {
+            for c: u32 in s.base.chars() { out.push(Piece { base: std.text.from_scalar(c) }) }
+            continue
+        }
+        let show = match mode {
+            .All => true
+            .Hidden => false
+            .Hard => has_hard(s.base, level, table)
+        }
+        out.push(Piece { base: s.base.clone(), ruby: if show { s.ruby.clone() } else { "" } })
+    }
+    out
+}
+
+/// Characters that may not begin a line: closing punctuation and small kana.
+priv const NO_LINE_START: str = "、。，．！？」』）〕】…ー・ゃゅょっャュョッ,.!?)"
+
+priv fn may_not_start(base: str) -> bool {
+    for c: u32 in base.chars() {
+        for k: u32 in NO_LINE_START.chars() {
+            if c == k { return true }
+        }
+        return false
+    }
+    false
+}
+
+priv fn push_piece(mut line: Vec<Piece>, p: Piece) {
+    let n = line.len()
+    if n > 0 && p.ruby.is_empty() && line[n - 1].ruby.is_empty() {
+        line[n - 1].base.push(p.base)
+        line[n - 1].w += p.w
+    } else {
+        line.push(Piece { base: p.base.clone(), ruby: p.ruby.clone(), w: p.w })
+    }
+}
+
+/// Breaks measured pieces into lines no wider than `max_w`. Neighbours with no reading are joined
+/// into one run. A line may run over rather than start with closing punctuation, and a "\n"
+/// always breaks.
+pub fn wrap(ps: Vec<Piece>, max_w: f32) -> Vec<Vec<Piece>> {
+    let lines: Vec<Vec<Piece>> = []
+    let line: Vec<Piece> = []
+    let used: f32 = 0.0
+    for p in ps {
+        if p.base == "\n" {
+            lines.push(line)
+            line = []
+            used = 0.0
+            continue
+        }
+        if used + p.w > max_w && line.len() > 0 && !may_not_start(p.base) {
+            lines.push(line)
+            line = []
+            used = 0.0
+        }
+        if line.len() == 0 && (p.base == " " || p.base == "　") { continue }
+        push_piece(mut line, p)
+        used += p.w
+    }
+    if line.len() > 0 { lines.push(line) }
+    lines
+}
+
+/// Whether any piece has a reading to draw.
+pub fn any_ruby(ps: Vec<Piece>) -> bool {
+    ps.any({ p => !p.ruby.is_empty() })
+}

@@ -1,0 +1,461 @@
+/// Checks a story before anyone reads it: that it can be played from every start to an ending,
+/// that everything it names exists, and that its Japanese fits the reader's level.
+///
+/// An error means the story must not ship: playback would break, or a learner would meet a kanji
+/// above their level with no reading. A warning is a flaw the story still works with.
+namespace vn.story
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Severity { Error, Warning }
+
+@derive(Eq, Show, std.Json)
+pub struct Issue {
+    pub severity: Severity
+    /// A short stable name for the kind of problem, such as `unknown_scene`.
+    pub code: str
+    /// Where it is, such as "scene hangar, beat 3".
+    pub at: str
+    pub message: str
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Stats {
+    pub starts: u64 = 0
+    pub scenes: u64 = 0
+    pub endings: u64 = 0
+    /// Spoken and narrated lines.
+    pub lines: u64 = 0
+    pub choices: u64 = 0
+    /// Different kanji used.
+    pub kanji: u64 = 0
+    /// Different kanji above the reader's level. Each must carry a reading.
+    pub kanji_above_level: u64 = 0
+    pub vocab: u64 = 0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Report {
+    /// True when there are no errors.
+    pub ok: bool
+    pub errors: u64
+    pub warnings: u64
+    pub issues: Vec<Issue>
+    pub stats: Stats
+}
+
+priv struct Ck {
+    issues: Vec<Issue>
+    level: vn.jp.Level
+    /// Every kanji met, with its rank.
+    kanji: Map<u32, u8>
+    /// All story text without markup, to look vocabulary up in.
+    corpus: str
+    lines: u64 = 0
+    choices: u64 = 0
+    flags_set: Set<str>
+    flags_read: Set<str>
+}
+
+priv fn add(mut out: Vec<Issue>, severity: Severity, move code: str, move at: str, move message: str) {
+    out.push(Issue { severity, code, at, message })
+}
+
+priv fn dup_ids(mut out: Vec<Issue>, what: str, ids: Vec<str>) {
+    let seen: Set<str> = Set.new()
+    for id in ids {
+        if id.trim().is_empty() {
+            add(mut out, .Error, "empty_id", what.clone(), "a $what has an empty id")
+        } else if !seen.insert(id.clone()) {
+            add(mut out, .Error, "duplicate_id", "$what $id", "two ${what}s are called `$id`; ids must be unique")
+        }
+    }
+}
+
+/// Checks one piece of Japanese text: markup, and kanji against the reader's level.
+priv fn check_text(mut ck: Ck, table: vn.jp.Kanji, text: str, at: str) {
+    if text.trim().is_empty() {
+        add(mut ck.issues, .Error, "empty_text", at.clone(), "the text is empty")
+        return
+    }
+    let segs = vn.jp.parse(text) catch {
+        vn.jp.BadRuby { at: offset, why } => {
+            let bad = vn.jp.BadRuby { at: offset, why }
+            add(mut ck.issues, .Error, "bad_reading_markup", at.clone(), bad.explain())
+            return
+        }
+    }
+    vn.jp.collect_kanji(segs, table, mut ck.kanji)
+    ck.corpus.push(vn.jp.plain(segs))
+    ck.corpus.push("\n")
+    let named: Set<str> = Set.new()
+    let list: str = ""
+    for h in vn.jp.hard_kanji(segs, ck.level, table) {
+        if h.has_reading { continue }
+        if !named.insert(h.kanji.clone()) { continue }
+        if !list.is_empty() { list.push(", ") }
+        list.push("${h.kanji} (${vn.jp.rank_name(h.rank)})")
+    }
+    if !list.is_empty() {
+        let level = ck.level.name()
+        add(mut ck.issues, .Error, "kanji_above_level", at.clone(), "kanji above $level with no reading: $list. Mark each as {漢字|かんじ}, or use an easier word")
+    }
+}
+
+priv fn check_conds(mut ck: Ck, conds: Vec<Cond>, at: str) {
+    for c in conds {
+        if c.flag.trim().is_empty() { add(mut ck.issues, .Error, "empty_flag", at.clone(), "a condition names no flag") }
+        if !is_cond_op(c.op) {
+            add(mut ck.issues, .Error, "bad_condition", at.clone(), "`${c.op}` is not a comparison; use one of >= <= > < == !=")
+        }
+        let _ = ck.flags_read.insert(c.flag.clone())
+    }
+}
+
+priv fn check_scene_ref(mut ck: Ck, index: Map<str, u64>, scene: str, at: str) {
+    if !index.contains_str(scene) {
+        add(mut ck.issues, .Error, "unknown_scene", at.clone(), "there is no scene called `$scene`")
+    }
+}
+
+priv fn check_asset_ref(mut ck: Ck, s: Story, asset: str, kind: str, at: str) {
+    match s.asset(asset) {
+        .None => add(mut ck.issues, .Error, "unknown_asset", at.clone(), "there is no asset called `$asset`")
+        .Some(a) => {
+            if a.kind != kind {
+                add(mut ck.issues, .Warning, "asset_kind", at.clone(), "asset `$asset` is a ${a.kind}, used here as a $kind")
+            }
+        }
+    }
+}
+
+priv fn check_who(mut ck: Ck, s: Story, who: str, at: str) {
+    if s.character(who).is_none() {
+        add(mut ck.issues, .Error, "unknown_character", at.clone(), "there is no character called `$who` in the cast")
+    }
+}
+
+priv fn check_beat(mut ck: Ck, s: Story, table: vn.jp.Kanji, beat: Beat, at: str) {
+    match beat {
+        .Say { who, text, en, voice, .. } => {
+            ck.lines += 1
+            check_who(mut ck, s, who, at)
+            check_text(mut ck, table, text, at)
+            if en.trim().is_empty() { add(mut ck.issues, .Warning, "missing_translation", at.clone(), "the line has no `en` translation") }
+            if !voice.is_empty() { check_asset_ref(mut ck, s, voice, "voice", at) }
+        }
+        .Narrate { text, en, voice, .. } => {
+            ck.lines += 1
+            check_text(mut ck, table, text, at)
+            if en.trim().is_empty() { add(mut ck.issues, .Warning, "missing_translation", at.clone(), "the line has no `en` translation") }
+            if !voice.is_empty() { check_asset_ref(mut ck, s, voice, "voice", at) }
+        }
+        .Bg(asset) => check_asset_ref(mut ck, s, asset, "background", at)
+        .Enter { who, mood, at: place } => {
+            check_who(mut ck, s, who, at)
+            if place != "left" && place != "center" && place != "right" {
+                add(mut ck.issues, .Error, "bad_place", at.clone(), "`$place` is not a place on stage; use left, center or right")
+            }
+            if s.character(who) is .Some(c) && !mood.is_empty() && c.sprites.len() > 0 && !c.sprites.contains_str(mood) {
+                add(mut ck.issues, .Warning, "unknown_mood", at.clone(), "`$who` has no sprite for the mood `$mood`")
+            }
+        }
+        .Exit(who) => check_who(mut ck, s, who, at)
+        .Music(asset) => {
+            if !asset.is_empty() { check_asset_ref(mut ck, s, asset, "music", at) }
+        }
+        .Sound(asset) => check_asset_ref(mut ck, s, asset, "sound", at)
+        .Set { flag, .. } => {
+            if flag.trim().is_empty() { add(mut ck.issues, .Error, "empty_flag", at.clone(), "a flag change names no flag") }
+            let _ = ck.flags_set.insert(flag.clone())
+        }
+        .Add { flag, .. } => {
+            if flag.trim().is_empty() { add(mut ck.issues, .Error, "empty_flag", at.clone(), "a flag change names no flag") }
+            let _ = ck.flags_set.insert(flag.clone())
+        }
+    }
+}
+
+priv fn check_next(mut ck: Ck, s: Story, table: vn.jp.Kanji, index: Map<str, u64>, next: Next, at: str) {
+    match next {
+        .Goto(scene) => check_scene_ref(mut ck, index, scene, at)
+        .Choice { prompt, options, .. } => {
+            ck.choices += 1
+            if !prompt.is_empty() { check_text(mut ck, table, prompt, "$at, prompt") }
+            if options.len() == 0 {
+                add(mut ck.issues, .Error, "empty_choice", at.clone(), "the choice has no options")
+            } else if options.len() == 1 {
+                add(mut ck.issues, .Warning, "single_option", at.clone(), "the choice has one option; use a `goto` or add another")
+            }
+            for i in 0..options.len() {
+                let o = options[i]
+                let here = "$at, option ${i + 1}"
+                check_text(mut ck, table, o.text, here)
+                if o.en.trim().is_empty() { add(mut ck.issues, .Warning, "missing_translation", here.clone(), "the option has no `en` translation") }
+                check_scene_ref(mut ck, index, o.scene, here)
+                check_conds(mut ck, o.only_if, here)
+                for e in o.effects {
+                    if e.flag.trim().is_empty() { add(mut ck.issues, .Error, "empty_flag", here.clone(), "a flag change names no flag") }
+                    if !is_effect_op(e.op) { add(mut ck.issues, .Error, "bad_effect", here.clone(), "`${e.op}` is not a flag change; use add or set") }
+                    let _ = ck.flags_set.insert(e.flag.clone())
+                }
+            }
+        }
+        .Branch { cases, otherwise } => {
+            if cases.len() == 0 { add(mut ck.issues, .Warning, "empty_branch", at.clone(), "the branch has no cases; use a `goto`") }
+            for i in 0..cases.len() {
+                let here = "$at, case ${i + 1}"
+                check_scene_ref(mut ck, index, cases[i].scene, here)
+                check_conds(mut ck, cases[i].only_if, here)
+            }
+            check_scene_ref(mut ck, index, otherwise, "$at, otherwise")
+        }
+        .End(ending) => {
+            if s.ending(ending).is_none() {
+                add(mut ck.issues, .Error, "unknown_ending", at.clone(), "there is no ending called `$ending`")
+            }
+        }
+    }
+}
+
+/// The scenes `next` can lead to, as indexes. Names that do not resolve are left out.
+priv fn successors(next: Next, index: Map<str, u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    match next {
+        .Goto(scene) => {
+            if index.lookup_str(scene) is .Some(i) { out.push(i) }
+        }
+        .Choice { options, .. } => {
+            for o in options {
+                if index.lookup_str(o.scene) is .Some(i) { out.push(i) }
+            }
+        }
+        .Branch { cases, otherwise } => {
+            for c in cases {
+                if index.lookup_str(c.scene) is .Some(i) { out.push(i) }
+            }
+            if index.lookup_str(otherwise) is .Some(i) { out.push(i) }
+        }
+        .End(_) => {}
+    }
+    out
+}
+
+priv fn safe_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains(":") { return false }
+    for part in path.split("/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
+priv fn check_assets(mut ck: Ck, s: Story) {
+    for a in s.assets {
+        let at = "asset ${a.id}"
+        let k = a.kind
+        if k != "background" && k != "sprite" && k != "music" && k != "sound" && k != "voice" {
+            add(mut ck.issues, .Error, "bad_asset_kind", at.clone(), "`$k` is not an asset kind; use background, sprite, music, sound or voice")
+        }
+        if !safe_path(a.path) {
+            add(mut ck.issues, .Error, "unsafe_path", at.clone(), "`${a.path}` must be a path inside the story folder, with no `..`")
+        }
+        // An asset that only says what is wanted has no file yet, so it has nothing to license.
+        if a.wanted.trim().is_empty() && (a.source.trim().is_empty() || a.license.trim().is_empty()) {
+            add(mut ck.issues, .Warning, "asset_unlicensed", at.clone(), "say where the file came from (`source`) and its licence (`license`)")
+        }
+    }
+    for c in s.cast {
+        let at = "character ${c.id}"
+        c.sprites.for_each { mood, asset =>
+            match s.asset(asset) {
+                .None => add(mut ck.issues, .Error, "unknown_asset", at.clone(), "mood `$mood` names the asset `$asset`, which does not exist")
+                .Some(a) => {
+                    if a.kind != "sprite" { add(mut ck.issues, .Warning, "asset_kind", at.clone(), "mood `$mood` uses `$asset`, which is a ${a.kind}") }
+                }
+            }
+        }
+    }
+}
+
+/// Reachability over the scene graph. Conditions are ignored: a scene counts as reachable if
+/// some run of choices could lead there, whatever the flags.
+priv fn check_graph(mut ck: Ck, s: Story, index: Map<str, u64>) {
+    let n = s.scenes.len()
+    let succ: Vec<Vec<u64>> = []
+    for sc in s.scenes { succ.push(successors(sc.next, index)) }
+
+    let seen: Vec<bool> = Vec.filled(n, false)
+    let stack: Vec<u64> = []
+    for st in s.starts {
+        if index.lookup_str(st.scene) is .Some(i) { stack.push(i) }
+    }
+    while stack.len() > 0 {
+        let i = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if seen[i] { continue }
+        seen[i] = true
+        for j in succ[i] {
+            if !seen[j] { stack.push(j) }
+        }
+    }
+
+    // A scene can finish when some path from it reaches a scene that ends the story.
+    let can_finish: Vec<bool> = Vec.filled(n, false)
+    let reached: Set<str> = Set.new()
+    for i in 0..n {
+        if s.scenes[i].next is .End(ending) {
+            can_finish[i] = true
+            if seen[i] { let _ = reached.insert(ending.clone()) }
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..n {
+            if can_finish[i] { continue }
+            for j in succ[i] {
+                if can_finish[j] {
+                    can_finish[i] = true
+                    changed = true
+                    break
+                }
+            }
+        }
+    }
+
+    for i in 0..n {
+        let id = s.scenes[i].id
+        if !seen[i] {
+            add(mut ck.issues, .Warning, "unreachable_scene", "scene $id", "no start leads to this scene")
+        } else if !can_finish[i] {
+            add(mut ck.issues, .Error, "dead_end", "scene $id", "no path from this scene reaches an ending; the reader would be stuck")
+        }
+    }
+    for e in s.endings {
+        if !reached.contains(e.id) {
+            add(mut ck.issues, .Warning, "unreachable_ending", "ending ${e.id}", "no reachable scene ends with this ending")
+        }
+    }
+}
+
+/// Whether `corpus` uses `word`. A word that ends in kana is also looked for without its last
+/// character, so that 壊れる is found in 壊れた and 怖い in 怖くて.
+priv fn uses_word(corpus: str, word: str) -> bool {
+    if corpus.contains(word) { return true }
+    let last: u32 = 0
+    let last_at: u64 = 0
+    let count: u64 = 0
+    let at: u64 = 0
+    for c: u32 in word.chars() {
+        last = c
+        last_at = at
+        count += 1
+        at += std.text.from_scalar(c).len()
+    }
+    if count < 2 || !vn.jp.is_kana(last) { return false }
+    corpus.contains(word[0..last_at])
+}
+
+/// Checks the whole story. `table` gives each kanji its level.
+pub fn check(s: Story, table: vn.jp.Kanji) -> Report {
+    let ck = Ck {
+        issues: []
+        level: vn.jp.Level.N4
+        kanji: Map.new()
+        corpus: ""
+        flags_set: Set.new()
+        flags_read: Set.new()
+    }
+    if s.format != FORMAT {
+        add(mut ck.issues, .Error, "bad_format", "story", "format ${s.format} is not supported; this reads format $FORMAT")
+    }
+    match vn.jp.Level.from_name(s.level) {
+        .Some(l) => ck.level = l
+        .None => add(mut ck.issues, .Error, "bad_level", "story", "`${s.level}` is not a JLPT level; use N5, N4, N3, N2 or N1")
+    }
+    if s.starts.len() == 0 { add(mut ck.issues, .Error, "no_starts", "story", "the story has no start") }
+    if s.scenes.len() == 0 { add(mut ck.issues, .Error, "no_scenes", "story", "the story has no scenes") }
+    if s.endings.len() == 0 { add(mut ck.issues, .Error, "no_endings", "story", "the story has no endings") }
+
+    dup_ids(mut ck.issues, "character", s.cast.map({ c => c.id.clone() }))
+    dup_ids(mut ck.issues, "asset", s.assets.map({ a => a.id.clone() }))
+    dup_ids(mut ck.issues, "start", s.starts.map({ st => st.id.clone() }))
+    dup_ids(mut ck.issues, "scene", s.scenes.map({ sc => sc.id.clone() }))
+    dup_ids(mut ck.issues, "ending", s.endings.map({ e => e.id.clone() }))
+
+    let index: Map<str, u64> = Map.new()
+    for i in 0..s.scenes.len() { index.insert(s.scenes[i].id.clone(), i) }
+
+    check_text(mut ck, table, s.title, "story title")
+    for c in s.cast { check_text(mut ck, table, c.name, "character ${c.id}, name") }
+    for e in s.endings { check_text(mut ck, table, e.title, "ending ${e.id}, title") }
+    check_assets(mut ck, s)
+
+    for st in s.starts { check_scene_ref(mut ck, index, st.scene, "start ${st.id}") }
+    for sc in s.scenes {
+        if sc.beats.len() == 0 {
+            add(mut ck.issues, .Warning, "empty_scene", "scene ${sc.id}", "the scene has no beats")
+        }
+        for i in 0..sc.beats.len() {
+            check_beat(mut ck, s, table, sc.beats[i], "scene ${sc.id}, beat ${i + 1}")
+        }
+        check_next(mut ck, s, table, index, sc.next, "scene ${sc.id}, next")
+    }
+    check_graph(mut ck, s, index)
+
+    for f in ck.flags_read.items_view() {
+        if !ck.flags_set.contains(f) {
+            add(mut ck.issues, .Warning, "flag_never_set", "flag $f", "a condition tests this flag, but nothing ever changes it")
+        }
+    }
+    for w in s.vocab {
+        if w.word.trim().is_empty() { continue }
+        if !uses_word(ck.corpus, w.word) {
+            add(mut ck.issues, .Warning, "vocab_unused", "vocab ${w.word}", "the story sets out to teach this word but never uses it")
+        }
+    }
+
+    let above: u64 = 0
+    let limit = ck.level.rank()
+    for r in ck.kanji.values_view() {
+        if r > limit { above += 1 }
+    }
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    for i in ck.issues {
+        if i.severity == Severity.Error { errors += 1 } else { warnings += 1 }
+    }
+    let stats = Stats {
+        starts: s.starts.len()
+        scenes: s.scenes.len()
+        endings: s.endings.len()
+        lines: ck.lines
+        choices: ck.choices
+        kanji: ck.kanji.len()
+        kanji_above_level: above
+        vocab: s.vocab.len()
+    }
+    Report { ok: errors == 0, errors, warnings, issues: ck.issues, stats }
+}
+
+/// The report as lines of text, one issue a line, errors first.
+pub fn Report.render(r: Report) -> str {
+    let out: str = ""
+    for pass in 0..2u64 {
+        for i in r.issues {
+            let is_error = i.severity == Severity.Error
+            if (pass == 0) != is_error { continue }
+            let label = if is_error { "error" } else { "warning" }
+            out.push("$label[${i.code}] ${i.at}: ${i.message}\n")
+        }
+    }
+    let st = r.stats
+    out.push("${st.scenes} scenes, ${st.lines} lines, ${st.choices} choices, ${st.starts} starts, ${st.endings} endings; ")
+    out.push("${st.kanji} kanji, ${st.kanji_above_level} above level (all need readings)\n")
+    if r.ok {
+        out.push("ok: ${r.warnings} warnings\n")
+    } else {
+        out.push("failed: ${r.errors} errors, ${r.warnings} warnings\n")
+    }
+    out
+}

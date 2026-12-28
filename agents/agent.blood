@@ -1,0 +1,146 @@
+/// The terminal agents this knows how to run without a person at the keyboard.
+///
+/// An agent is a program and its arguments, so adding one is adding a row: nothing here is
+/// specific to any of them.
+namespace agents
+
+pub struct Agent {
+    /// Short name used on the command line: "claude".
+    pub id: str
+    pub name: str
+    /// The program to look for on PATH.
+    pub program: str
+    /// Its arguments. `{prompt}` becomes the prompt and `{dir}` the folder it works in.
+    pub args: Vec<str>
+    /// How the arguments are known: "checked" against the tool's own help on a machine that has
+    /// it, or "docs" when they come from its documentation and have not been run.
+    pub basis: str
+    /// Something a person choosing an agent should know.
+    pub note: str = ""
+}
+
+/// The agents known out of the box, in the order they are tried.
+pub fn builtin() -> Vec<Agent> {
+    [
+        Agent {
+            id: "claude"
+            name: "Claude Code"
+            program: "claude"
+            // No tools: writing a story needs none, and it keeps the run quick and contained.
+            args: ["-p", "{prompt}", "--output-format", "text", "--tools", "", "--no-session-persistence"]
+            basis: "checked"
+        }
+        Agent {
+            id: "opencode"
+            name: "OpenCode"
+            program: "opencode"
+            args: ["run", "--dir", "{dir}", "{prompt}"]
+            basis: "checked"
+        }
+        Agent {
+            id: "codex"
+            name: "Codex"
+            program: "codex"
+            args: ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "{prompt}"]
+            basis: "checked"
+        }
+        Agent {
+            id: "agy"
+            name: "Antigravity"
+            program: "agy"
+            args: ["-p", "{prompt}"]
+            basis: "docs"
+            note: "some versions print nothing unless they run in a terminal"
+        }
+        Agent {
+            id: "hermes"
+            name: "Hermes Agent"
+            program: "hermes"
+            args: ["chat", "-q", "{prompt}", "-Q", "--oneshot"]
+            basis: "docs"
+        }
+    ]
+}
+
+pub fn find(id: str) -> Option<Agent> {
+    for a in builtin() {
+        if a.id == id { return .Some(a.clone()) }
+    }
+    .None
+}
+
+/// The arguments with `{prompt}` and `{dir}` filled in.
+pub fn Agent.fill(a: Agent, prompt: str, dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for arg in a.args {
+        if arg == "{prompt}" {
+            out.push(prompt.clone())
+        } else if arg == "{dir}" {
+            out.push(dir.clone())
+        } else {
+            out.push(arg.clone())
+        }
+    }
+    out
+}
+
+/// An agent that is installed, and where.
+pub struct Found {
+    pub agent: Agent
+    pub path: str
+}
+
+/// The known agents that are on PATH.
+pub fn installed() -> Vec<Found> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Found> = []
+    for a in builtin() {
+        if std.sys.which(a.program, std.sys.WhichMode.AllowScripts) is .Some(path) {
+            out.push(Found { agent: a.clone(), path })
+        }
+    }
+    out
+}
+
+/// Why an agent gave no answer.
+@derive(Eq, Show)
+pub struct Failed {
+    pub agent: str
+    pub why: str
+}
+
+/// The longest prompt that fits in one program argument on Linux, with room to spare.
+priv const MAX_PROMPT: u64 = 120000
+
+/// The last lines of `text`, at most `limit` bytes, for an error message.
+priv fn tail(text: str, limit: u64) -> str {
+    let t = text.trim()
+    if t.len() <= limit { return t }
+    let from = t.floor_char_boundary(t.len() - limit)
+    t[from..].clone()
+}
+
+/// Sends `prompt` to `agent`, working in `dir`, and returns what it printed.
+pub fn ask(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> str needs { std.sys.Process } fails { Failed } {
+    if prompt.len() > MAX_PROMPT {
+        fail Failed { agent: agent.id.clone(), why: "the prompt is ${prompt.len()} bytes, too long to pass as one argument" }
+    }
+    let cmd = std.sys.command(agent.program)
+    cmd.args = agent.fill(prompt, dir)
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = timeout_s * 1000000000
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail Failed { agent: agent.id.clone(), why: "`${agent.program}` could not be started" }
+        std.sys.Nonzero { output } => {
+            if output.timed_out {
+                fail Failed { agent: agent.id.clone(), why: "no answer after $timeout_s seconds" }
+            }
+            let said: str = if output.stderr.trim().is_empty() { tail(output.stdout, 600) } else { tail(output.stderr, 600) }
+            fail Failed { agent: agent.id.clone(), why: "`${agent.program}` failed: $said" }
+        }
+    }
+    if out.timed_out { fail Failed { agent: agent.id.clone(), why: "no answer after $timeout_s seconds" } }
+    if out.stdout.trim().is_empty() {
+        fail Failed { agent: agent.id.clone(), why: "`${agent.program}` printed nothing. ${agent.note}" }
+    }
+    out.stdout
+}

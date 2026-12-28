@@ -1,0 +1,246 @@
+/// Japanese text for stories: furigana markup and kanji levels.
+///
+/// Story text marks a reading inline as `{漢字|かんじ}`. Text outside braces is shown as written.
+namespace vn.jp
+
+/// One run of text. `ruby` is the reading shown above `base`, or `""` when it has none.
+@derive(Eq, Show)
+pub struct Seg {
+    pub base: str
+    pub ruby: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum RubyFault {
+    /// A `{` with no `}` after it.
+    Unclosed
+    /// A `{...}` with no `|` in it.
+    NoReading
+    /// Nothing before the `|`.
+    EmptyBase
+    /// Nothing after the `|`.
+    EmptyReading
+    /// A `{` inside a `{...}`.
+    Nested
+    /// A `}` with no `{` before it.
+    StrayClose
+}
+
+/// Furigana markup that cannot be read. `at` is the byte offset of the fault.
+@derive(Copy, Eq, Show)
+pub struct BadRuby {
+    pub at: u64
+    pub why: RubyFault
+}
+
+/// What is wrong, in words a writer can act on.
+pub fn BadRuby.explain(b: BadRuby) -> str {
+    let what = match b.why {
+        .Unclosed => "a `{` is never closed with `}`"
+        .NoReading => "a `{...}` has no `|reading` part"
+        .EmptyBase => "nothing before the `|`"
+        .EmptyReading => "nothing after the `|`"
+        .Nested => "a `{` inside another `{...}`"
+        .StrayClose => "a `}` with no `{` before it"
+    }
+    "$what (byte ${b.at}); write readings as {漢字|かんじ}"
+}
+
+/// Splits marked-up text into runs.
+pub fn parse(text: str) -> Vec<Seg> fails { BadRuby } {
+    let out: Vec<Seg> = []
+    let n = text.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = text.byte(i)
+        if c == '}' { fail BadRuby { at: i, why: .StrayClose } }
+        if c != '{' {
+            i += 1
+            continue
+        }
+        if i > from { out.push(Seg { base: text[from..i].clone() }) }
+        let open = i
+        let bar: Option<u64> = .None
+        let close: Option<u64> = .None
+        let j = open + 1
+        while j < n {
+            let d = text.byte(j)
+            if d == '{' { fail BadRuby { at: j, why: .Nested } }
+            if d == '|' && bar.is_none() { bar = .Some(j) }
+            if d == '}' {
+                close = .Some(j)
+                break
+            }
+            j += 1
+        }
+        let .Some(end) = close else { fail BadRuby { at: open, why: .Unclosed } }
+        let .Some(mid) = bar else { fail BadRuby { at: open, why: .NoReading } }
+        if mid == open + 1 { fail BadRuby { at: open, why: .EmptyBase } }
+        if mid + 1 == end { fail BadRuby { at: mid, why: .EmptyReading } }
+        out.push(Seg { base: text[(open + 1)..mid].clone(), ruby: text[(mid + 1)..end].clone() })
+        i = end + 1
+        from = i
+    }
+    if n > from { out.push(Seg { base: text[from..n].clone() }) }
+    out
+}
+
+/// The text as shown, without readings.
+pub fn plain(segs: Vec<Seg>) -> str {
+    let out: str = ""
+    for s in segs { out.push(s.base) }
+    out
+}
+
+/// The text as read aloud, with each marked run replaced by its reading. For text-to-speech.
+pub fn spoken(segs: Vec<Seg>) -> str {
+    let out: str = ""
+    for s in segs {
+        if s.ruby.is_empty() { out.push(s.base) } else { out.push(s.ruby) }
+    }
+    out
+}
+
+/// Marked-up text with the markup removed. Text that cannot be parsed comes back unchanged.
+pub fn strip(text: str) -> str {
+    let segs = parse(text) catch { BadRuby { .. } => return text.clone() }
+    plain(segs)
+}
+
+pub fn is_kanji(c: u32) -> bool {
+    (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0xF900 && c <= 0xFAFF)
+}
+
+pub fn is_kana(c: u32) -> bool {
+    c >= 0x3040 && c <= 0x30FF
+}
+
+/// A JLPT level. N5 is the easiest.
+@derive(Copy, Eq, Show)
+pub enum Level { N5, N4, N3, N2, N1 }
+
+/// 1 for N5 up to 5 for N1: higher is harder.
+pub fn Level.rank(l: Level) -> u8 {
+    match l {
+        .N5 => 1
+        .N4 => 2
+        .N3 => 3
+        .N2 => 4
+        .N1 => 5
+    }
+}
+
+pub fn Level.name(l: Level) -> str {
+    rank_name(l.rank())
+}
+
+/// Reads "N4", "n4" or "4".
+pub fn Level.from_name(name: str) -> Option<Level> {
+    let t = name.trim()
+    if t == "N5" || t == "n5" || t == "5" { return .Some(.N5) }
+    if t == "N4" || t == "n4" || t == "4" { return .Some(.N4) }
+    if t == "N3" || t == "n3" || t == "3" { return .Some(.N3) }
+    if t == "N2" || t == "n2" || t == "2" { return .Some(.N2) }
+    if t == "N1" || t == "n1" || t == "1" { return .Some(.N1) }
+    .None
+}
+
+/// The rank a kanji has when it is on no JLPT list.
+pub const RANK_UNLISTED: u8 = 6
+
+pub fn rank_name(rank: u8) -> str {
+    match rank {
+        1 => "N5"
+        2 => "N4"
+        3 => "N3"
+        4 => "N2"
+        5 => "N1"
+        _ => "unlisted"
+    }
+}
+
+/// Which JLPT level each kanji belongs to.
+pub struct Kanji {
+    priv rank_of: Map<u32, u8>
+}
+
+priv fn add_level(mut m: Map<u32, u8>, list: str, rank: u8) {
+    for c: u32 in list.chars() { m.insert(c, rank) }
+}
+
+/// The community JLPT lists in `jp_kanji_data.blood`.
+pub fn Kanji.standard() -> Kanji {
+    let m: Map<u32, u8> = Map.new()
+    add_level(mut m, KANJI_N5, 1)
+    add_level(mut m, KANJI_N4, 2)
+    add_level(mut m, KANJI_N3, 3)
+    add_level(mut m, KANJI_N2, 4)
+    add_level(mut m, KANJI_N1, 5)
+    Kanji { rank_of: m }
+}
+
+/// 1 (N5) to 5 (N1), or `RANK_UNLISTED`.
+pub fn Kanji.rank(k: Kanji, c: u32) -> u8 {
+    k.rank_of.lookup(c) ?? RANK_UNLISTED
+}
+
+pub fn Kanji.len(k: Kanji) -> u64 {
+    k.rank_of.len()
+}
+
+/// A kanji above the reader's level.
+@derive(Eq, Show)
+pub struct Hard {
+    pub kanji: str
+    /// 1 (N5) to 5 (N1), or `RANK_UNLISTED`.
+    pub rank: u8
+    /// Whether the text gives its reading.
+    pub has_reading: bool
+}
+
+/// Every kanji in `segs` that is harder than `target`, in order, repeats included.
+pub fn hard_kanji(segs: Vec<Seg>, target: Level, table: Kanji) -> Vec<Hard> {
+    let out: Vec<Hard> = []
+    let limit = target.rank()
+    for s in segs {
+        for c: u32 in s.base.chars() {
+            if !is_kanji(c) { continue }
+            let r = table.rank(c)
+            if r > limit {
+                out.push(Hard { kanji: std.text.from_scalar(c), rank: r, has_reading: !s.ruby.is_empty() })
+            }
+        }
+    }
+    out
+}
+
+/// Adds each kanji of `segs` to `seen` with its rank.
+pub fn collect_kanji(segs: Vec<Seg>, table: Kanji, mut seen: Map<u32, u8>) {
+    for s in segs {
+        for c: u32 in s.base.chars() {
+            if is_kanji(c) { seen.insert(c, table.rank(c)) }
+        }
+    }
+}
+
+/// The text with each reading in brackets after its word: `夜(よる)の工場(こうじょう)`.
+/// For plain-text places such as a terminal.
+pub fn bracketed(segs: Vec<Seg>) -> str {
+    let out: str = ""
+    for s in segs {
+        out.push(s.base)
+        if !s.ruby.is_empty() {
+            out.push("(")
+            out.push(s.ruby)
+            out.push(")")
+        }
+    }
+    out
+}
+
+/// Like `parse`, but text with broken markup comes back as one run, shown as written.
+pub fn parse_lenient(text: str) -> Vec<Seg> {
+    let whole: Vec<Seg> = [Seg { base: text.clone() }]
+    parse(text) catch { BadRuby { .. } => whole }
+}

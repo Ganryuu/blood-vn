@@ -1,0 +1,91 @@
+namespace vn.story
+
+/// A small complete story: one start, one choice, two endings.
+pub fn tiny_json() -> str {
+    r##"{
+  "title": "{最後|さいご}の{出撃|しゅつげき}",
+  "level": "N4",
+  "cast": [
+    {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75", "sprites": {"neutral": "rin_neutral"}},
+    {"id": "kai", "name": "カイ", "name_en": "Kai"}
+  ],
+  "assets": [
+    {"id": "hangar", "kind": "background", "path": "assets/bg/hangar.png", "source": "made for this story", "license": "CC0"},
+    {"id": "rin_neutral", "kind": "sprite", "path": "assets/sprites/rin.png", "source": "made for this story", "license": "CC0"}
+  ],
+  "starts": [{"id": "rin_route", "title": "リン", "scene": "hangar"}],
+  "scenes": [
+    {
+      "id": "hangar",
+      "act": "act1",
+      "beats": [
+        {"do": "bg", "asset": "hangar"},
+        {"do": "enter", "who": "rin", "mood": "neutral", "at": "left"},
+        {"do": "narrate", "text": "{夜|よる}。{工場|こうじょう}は{静|しず}かだ。", "en": "Night. The factory is quiet."},
+        {"do": "say", "who": "rin", "text": "カイ、{明日|あした}は{一緒|いっしょ}に{行|い}く？", "en": "Kai, will you come with me tomorrow?",
+         "notes": [{"word": "一緒に", "reading": "いっしょに", "meaning": "together"}]}
+      ],
+      "next": {"kind": "choice", "options": [
+        {"text": "{行|い}く", "en": "I'll go", "scene": "together", "effects": [{"flag": "trust"}]},
+        {"text": "{行|い}かない", "en": "I won't go", "scene": "alone"}
+      ]}
+    },
+    {
+      "id": "together",
+      "act": "act3",
+      "beats": [{"do": "say", "who": "kai", "text": "{一緒|いっしょ}に{帰|かえ}ろう。", "en": "Let's go home together."}],
+      "next": {"kind": "end", "ending": "home"}
+    },
+    {
+      "id": "alone",
+      "act": "act3",
+      "beats": [{"do": "exit", "who": "rin"}, {"do": "narrate", "text": "リンは{一人|ひとり}で{出|で}た。", "en": "Rin left alone."}],
+      "next": {"kind": "end", "ending": "lost"}
+    }
+  ],
+  "endings": [
+    {"id": "home", "title": "{帰|かえ}り{道|みち}", "kind": "good"},
+    {"id": "lost", "title": "{一人|ひとり}の{空|そら}", "kind": "bad"}
+  ],
+  "vocab": [{"word": "一緒に", "reading": "いっしょに", "meaning": "together", "from": "anki"}]
+}"##
+}
+
+test "a story reads from json" {
+    let s = from_json(tiny_json())?
+    assert s.format == 1
+    assert s.cast.len() == 2
+    assert s.scenes.len() == 3
+    assert s.scenes[0].beats.len() == 4
+    assert s.scenes[0].beats[0] == Beat.Bg("hangar")
+    assert s.scenes[0].beats[1] == Beat.Enter { who: "rin", mood: "neutral", at: "left" }
+    assert s.scenes[1].next == Next.End("home")
+    assert s.scene_index("alone") == .Some(2)
+    assert s.scene_index("nowhere") == .None
+    assert s.character("rin") is .Some(c) && c.name_en == "Rin"
+    assert s.asset("hangar") is .Some(a) && a.license == "CC0"
+}
+
+test "a story survives a round trip through json" {
+    let s = from_json(tiny_json())?
+    let again = from_json(to_json(s))?
+    assert again == s
+}
+
+test "conditions compare flags, and unset flags are zero" {
+    let flags: Map<str, i64> = Map.new()
+    assert !Cond { flag: "trust" }.holds(flags)
+    assert Cond { flag: "trust", op: "==", value: 0 }.holds(flags)
+    Effect { flag: "trust" }.apply(mut flags)
+    Effect { flag: "trust", value: 2 }.apply(mut flags)
+    assert Cond { flag: "trust", op: ">=", value: 3 }.holds(flags)
+    Effect { flag: "trust", op: "set", value: -1 }.apply(mut flags)
+    assert Cond { flag: "trust", op: "<", value: 0 }.holds(flags)
+    assert !Cond { flag: "trust", op: "~", value: 0 }.holds(flags)
+    assert all_hold([], flags)
+}
+
+test "bad json names the trouble" {
+    let bad = try from_json(r#"{"title":"x","starts":[],"scenes":[{"id":"a","beats":[{"do":"dance"}],"next":{"kind":"end","ending":"e"}}],"endings":[]}"#)
+    assert bad.is_err()
+}
