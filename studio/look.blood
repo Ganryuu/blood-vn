@@ -1,0 +1,183 @@
+/// The app's look, taken from Blood's design system instead of being chosen here. The palette is
+/// `ui.Theme`, the status colours are the `ui.tokens` inks, spacing and corner radii are the
+/// `ui.tokens` scales, and every standard control is `ui.kit`'s. What is set here is what the kit
+/// has no word for: the sizes of Japanese reading text, and the few surfaces a kit card cannot be.
+namespace studio
+
+/// The theme every `ui.kit` control is drawn in.
+pub const KIT: ui.tokens.Theme = ui.tokens.Theme.Dark
+
+pub const GAP_XS: f32 = ui.tokens.SPACE_XS
+pub const GAP_SM: f32 = ui.tokens.SPACE_SM
+pub const GAP_MD: f32 = ui.tokens.SPACE_MD
+pub const GAP_LG: f32 = ui.tokens.SPACE_LG
+pub const GAP_XL: f32 = ui.tokens.SPACE_XL
+/// The margin around a whole screen.
+pub const EDGE: f32 = ui.tokens.SPACE_2XL
+/// The padding `ui.kit.card_toned` gives its content.
+pub const CARD_PAD: f32 = ui.tokens.SPACE_LG
+
+/// The palette, the one `ui.kit` reads for `KIT`.
+pub fn palette() -> ui.Theme {
+    ui.Theme.dark()
+}
+
+/// One of the theme's named text colours: `.Ok`, `.Warn`, `.Danger`, `.Link`.
+pub fn ink(role: ui.tokens.Ink) -> ui.Color {
+    ui.Color.from_rgb(KIT.ink(role).rgb, 1.0)
+}
+
+/// The Japanese face, registered by `main` in the first user slot. The kit's own faces are Latin.
+pub fn jp(size: f32) -> ui.Font {
+    ui.Font { face: ui.FACE_USER, size_pt: size }
+}
+
+/// The page title, as Blood's own example apps set it.
+pub fn title_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(palette().text), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+}
+
+/// Running text in the interface, at the kit's body size.
+pub fn body_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(palette().text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+}
+
+/// Text that explains, a step quieter than the body.
+pub fn muted_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(palette().muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+}
+
+/// The quietest text: an example under a field, a key hint. Set in the Japanese face because
+/// the examples hold Japanese.
+pub fn hint_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(palette().subtle), font: jp(12.0) })
+}
+
+/// Japanese text in the theme's text colour.
+pub fn jp_style(mut v: ui.View<Msg>, size: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(palette().text), font: jp(size) })
+}
+
+/// Japanese text a step quieter.
+pub fn jp_muted(mut v: ui.View<Msg>, size: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(palette().muted), font: jp(size) })
+}
+
+/// The surface of `ui.kit.card_toned(.Elevated)`, for a container the kit card cannot be: one
+/// that fills the height it is given.
+pub fn raised() -> ui.Style {
+    let t = palette()
+    ui.Style {
+        bg: .Some(ui.Color.mix_srgb(t.surface, t.border, 0.5))
+        border: .Some(t.subtle.with_alpha(0.28))
+        border_w: ui.tokens.BORDER_HAIRLINE
+        radius: ui.tokens.RADIUS_LG
+        pad: ui.Insets.all(CARD_PAD)
+        shadow_blur: 12.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.36
+    }
+}
+
+/// The surface of `ui.kit.card_toned(.Default)` for a row that is clicked: the kit card has no
+/// hover or pressed state, so this adds the tints the `ui` README gives for a clickable row.
+pub fn clickable() -> ui.Style {
+    let t = palette()
+    ui.Style {
+        bg: .Some(t.surface)
+        hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.12))
+        border: .Some(t.subtle.with_alpha(0.22))
+        border_w: ui.tokens.BORDER_HAIRLINE
+        radius: ui.tokens.RADIUS_LG
+        pad: ui.Insets.all(CARD_PAD)
+    }
+}
+
+/// The chrome of `ui.kit.field`, for `v.field`: the kit's own field keeps a `ui.TextField` in
+/// the app's state, where this app keeps the typed text.
+pub fn field_spec(mut v: ui.View<Msg>, size: f32) -> ui.FieldSpec {
+    let t = palette()
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0)
+        radius: ui.tokens.RADIUS_MD
+        bg: .Some(t.bg)
+        color: .Some(t.text)
+        border_w: ui.tokens.BORDER_HAIRLINE
+        border: .Some(t.border)
+        font: jp(size)
+    })
+    ui.FieldSpec { h: .Fixed(size + 22.0), font: .Some(jp(size)), style }
+}
+
+/// A key and what it does, as the kit draws shortcuts: a `kbd` chip and a quiet label.
+pub fn key_hint(mut v: ui.View<Msg>, key: str, keys: str, does: str) {
+    v.row(key, ui.Box { w: .Hug, gap: GAP_XS + 2.0, align: .Center }) { mut v =>
+        ui.kit.kbd(mut v, "key", keys, KIT)
+        v.text("does", does, v.style(ui.Style { color: .Some(palette().muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+    }
+}
+
+/// A message to the reader, `wide` points across: `ui.kit.callout` redrawn with the Japanese
+/// face. The kit sets a callout's message in its own Latin face, which has no kana or kanji on
+/// Linux, and these messages name stories and words. For fixed English text use the callout.
+pub fn notice(mut v: ui.View<Msg>, key: str, tone: ui.kit.FeedbackTone, text: str, wide: f32) {
+    let t = palette()
+    let mark = ink(match tone {
+        .Info => ui.tokens.Ink.Link
+        .Ok => ui.tokens.Ink.Ok
+        .Warn => ui.tokens.Ink.Warn
+        .Danger => ui.tokens.Ink.Danger
+    })
+    let symbol: str = match tone {
+        .Info => "i"
+        .Ok => "✓"
+        .Warn => "!"
+        .Danger => "×"
+    }
+    let frame = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(t.surface, mark, 0.14))
+        border: .Some(mark.with_alpha(0.45))
+        border_w: ui.tokens.BORDER_HAIRLINE
+        radius: ui.tokens.RADIUS_MD
+        pad: ui.Insets.xy(GAP_MD, 10.0)
+    })
+    v.row(key, ui.Box { w: .Fixed(wide), gap: 10.0, align: .Center, style: frame }) { mut v =>
+        v.col("accent", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(mark), corners: .Capsule }) }) { mut v =>
+            v.decorative()
+        }
+        v.text("symbol", symbol, v.style(ui.Style { color: .Some(mark), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+        v.decorative()
+        v.text_box("message", text, .Fixed(wide - 2.0 * GAP_MD - 46.0), .Hug, v.style(ui.Style { color: .Some(t.muted), font: jp(13.0) }))
+    }
+}
+
+/// A small label on a thing: `ui.kit.badge`, or the same chip in the Japanese face when the
+/// label is not plain ASCII, which the kit's face cannot draw on Linux.
+pub fn tag(mut v: ui.View<Msg>, key: str, label: str, tone: ui.kit.BadgeTone) {
+    if label.is_ascii() {
+        ui.kit.badge(mut v, key, label, tone, KIT)
+        return
+    }
+    let t = palette()
+    let chip = v.style(ui.Style { bg: .Some(t.border), radius: ui.tokens.RADIUS_SM, pad: ui.Insets.xy(6.0, 2.0) })
+    v.row(key, ui.Box { w: .Hug, align: .Center, style: chip }) { mut v =>
+        v.text("label", label, v.style(ui.Style { color: .Some(t.muted), font: jp(11.0) }))
+    }
+}
+
+/// Three dots, one lit, for work that is under way. `since_ns` is how long it has run; the lit
+/// dot moves on as that grows, so it is redrawn only when the app looks at the work again.
+/// `ui.kit.spinner` turns by repainting the window at display rate for as long as it is shown:
+/// with software rendering that is a whole processor, for the minutes an agent takes to write.
+pub fn busy_dots(mut v: ui.View<Msg>, key: str, since_ns: u64) {
+    let t = palette()
+    let lit = (since_ns / 400000000) % 3
+    v.row(key, ui.Box { w: .Hug, gap: GAP_XS, align: .Center }) { mut v =>
+        v.decorative()
+        for i in 0..3u64 {
+            let fill = if i == lit { t.accent } else { t.subtle.with_alpha(0.30) }
+            v.rect("d$i", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(fill), corners: .Capsule }) })
+        }
+    }
+}

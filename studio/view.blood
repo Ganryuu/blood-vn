@@ -1,19 +1,7 @@
 /// Draws an open story: its title page, and the stage with its dialogue, choices and endings.
-/// `draw` at the foot picks the screen.
+/// `draw` at the foot picks the screen. Colours, spacing and controls come from Blood's design
+/// system (see `look.blood`); the stage itself is drawn here, the kit having no such thing.
 namespace studio
-
-priv const INK: u32 = 0xf2f4f8
-priv const MUTED: u32 = 0xa9b1c2
-priv const NIGHT: u32 = 0x0b0d12
-priv const ACCENT: u32 = 0x7cc4ff
-
-priv fn rgb(hex: u32) -> ui.Color {
-    ui.Color.from_rgb(hex, 1.0)
-}
-
-priv fn rgba(hex: u32, a: f32) -> ui.Color {
-    ui.Color.from_rgb(hex, a)
-}
 
 /// "#rrggbb" as a colour, or `fallback` when the text is anything else.
 pub fn parse_color(text: str, fallback: u32) -> u32 {
@@ -36,20 +24,13 @@ pub fn parse_color(text: str, fallback: u32) -> u32 {
     v
 }
 
-/// The Japanese face, registered by `main` in the first user slot.
-priv fn jp(size: f32) -> ui.Font {
-    ui.Font { face: ui.FACE_USER, size_pt: size }
-}
-
-priv fn latin(size: f32) -> ui.Font {
-    ui.Font { size_pt: size }
-}
-
-priv fn character_color(s: Book, who: str) -> u32 {
-    match s.story.character(who) {
-        .Some(c) => parse_color(c.color, ACCENT)
-        .None => ACCENT
-    }
+/// The colour the story gives a character, or the theme's accent when it gives none.
+priv fn character_color(s: Book, who: str) -> ui.Color {
+    let .Some(c) = s.story.character(who) else { return palette().accent }
+    // One past the largest colour, so it can be told from every colour a story can name.
+    let none: u32 = 0x1000000
+    let hex = parse_color(c.color, none)
+    if hex == none { palette().accent } else { ui.Color.from_rgb(hex, 1.0) }
 }
 
 priv fn character_name(s: Book, who: str) -> str {
@@ -76,10 +57,11 @@ priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: Book, text: str, size: f32, 
     }
     let with_ruby = vn.jp.any_ruby(ps)
     let lines = if pick { vn.jp.wrap_apart(ps, max_w) } else { vn.jp.wrap(ps, max_w) }
+    let accent = palette().accent
     let base_style = v.style(ui.Style { color: .Some(color), font: base_font })
     let ruby_style = v.style(ui.Style { color: .Some(color.with_alpha(0.82)), font: ruby_font })
-    let inviting = v.style(ui.Style { hover_bg: .Some(rgba(ACCENT, 0.24)), pressed_bg: .Some(rgba(ACCENT, 0.40)), radius: 5.0 })
-    let lit = v.style(ui.Style { bg: .Some(rgba(ACCENT, 0.30)), hover_bg: .Some(rgba(ACCENT, 0.40)) })
+    let inviting = v.style(ui.Style { hover_bg: .Some(accent.with_alpha(0.26)), pressed_bg: .Some(accent.with_alpha(0.44)), radius: ui.tokens.RADIUS_SM })
+    let lit = v.style(ui.Style { bg: .Some(accent.with_alpha(0.34)), hover_bg: .Some(accent.with_alpha(0.46)) })
     v.col(key, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
         for li in 0..lines.len() {
             v.row_ix(li, ui.Box { w: .Hug, align: .End }) { mut v =>
@@ -106,7 +88,7 @@ priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: Book, text: str, size: f32, 
 }
 
 /// The background picture. When the story has none yet, a plain stage that says what is wanted.
-priv fn backdrop(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
+priv fn backdrop(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
     if s.pictures.lookup_str(s.player.bg) is .Some(id) {
         v.image("bg", ui.Size { w, h }, id)
         return
@@ -115,15 +97,16 @@ priv fn backdrop(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
         .Some(a) => a.wanted.clone()
         .None => ""
     }
-    let stage = v.style(ui.Style { bg: .Some(rgb(0x18202e)), pad: ui.Insets { top: 64.0 } })
-    let caption = v.style(ui.Style { color: .Some(rgba(INK, 0.34)), font: latin(15.0), text_align: .Some(.Center) })
+    let t = palette()
+    let stage = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets { top: 64.0 } })
+    let caption = v.style(ui.Style { color: .Some(t.subtle), font: ui.Font.sized(13.0, ui.FACE_REGULAR), text_align: .Some(.Center) })
     v.col("bg", ui.Box { h: .Fill, align: .Center, style: stage }) { mut v =>
         if !wanted.is_empty() { v.text_box("wanted", "background to come: $wanted", .Fixed(w * 0.7), .Hug, caption) }
     }
 }
 
 /// One character on stage: their sprite when the story has one, else a card in their colour.
-priv fn figure(s: Book, mut v: ui.View<Msg>, actor: vn.play.Actor, speaking: bool, h: f32) {
+priv fn figure(mut v: ui.View<Msg>, s: Book, actor: vn.play.Actor, speaking: bool, h: f32) {
     let tall = h * 0.50
     let wide = tall * 0.56
     let dim: f32 = if speaking { 1.0 } else { 0.55 }
@@ -140,19 +123,19 @@ priv fn figure(s: Book, mut v: ui.View<Msg>, actor: vn.play.Actor, speaking: boo
     }
     let tint = character_color(s, actor.who)
     let card = v.style(ui.Style {
-        bg: .Some(rgba(tint, 0.30 * dim))
-        border: .Some(rgba(tint, 0.9 * dim))
-        border_w: 2.0
-        radius: 18.0
-        pad: ui.Insets.all(14.0)
+        bg: .Some(tint.with_alpha(0.30 * dim))
+        border: .Some(tint.with_alpha(0.9 * dim))
+        border_w: ui.tokens.BORDER_FOCUS
+        radius: ui.tokens.RADIUS_XL
+        pad: ui.Insets.all(GAP_MD)
     })
-    let name = v.style(ui.Style { color: .Some(rgba(INK, dim)), font: jp(20.0) })
+    let name = v.style(ui.Style { color: .Some(palette().text.with_alpha(dim)), font: jp(20.0) })
     v.col("card", ui.Box { w: .Fixed(wide), h: .Fixed(tall), align: .Center, style: card }) { mut v =>
         v.text("name", vn.jp.strip(character_name(s, actor.who)), name)
     }
 }
 
-priv fn actors(s: Book, mut v: ui.View<Msg>, h: f32) {
+priv fn actors(mut v: ui.View<Msg>, s: Book, h: f32) {
     let speaker: str = match s.player.line {
         .Some(l) => l.who.clone()
         .None => ""
@@ -162,54 +145,59 @@ priv fn actors(s: Book, mut v: ui.View<Msg>, h: f32) {
         for place in ["left", "center", "right"] {
             v.col(place, ui.Box { w: .Fixed(h * 0.32), align: .Center }) { mut v =>
                 for a in s.player.stage {
-                    if a.at == place { figure(s, mut v, a, a.who == speaker || speaker.is_empty(), h) }
+                    if a.at == place { figure(mut v, s, a, a.who == speaker || speaker.is_empty(), h) }
                 }
             }
         }
     }
 }
 
-priv fn hint_bar(s: Book, mut v: ui.View<Msg>) {
-    let small = v.style(ui.Style { color: .Some(rgba(INK, 0.62)), font: latin(13.0) })
-    let title = v.style(ui.Style { color: .Some(rgba(INK, 0.78)), font: jp(14.0) })
-    v.row("hints", ui.Box { align: .Center, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
-        v.text("story", vn.jp.strip(s.story.title), title)
-        v.space()
-        v.text("keys", "Click a word to look it up · Space next · E English · F ${s.readings.label()} · Esc title", small)
+/// The strip along the top of the stage: the story's name, and what the keys do.
+priv fn hint_bar(mut v: ui.View<Msg>, s: Book) {
+    let strip = v.style(ui.Style { bg: .Some(palette().bg.with_alpha(0.72)), radius: ui.tokens.RADIUS_LG, pad: ui.Insets.xy(GAP_MD, GAP_SM) })
+    v.row("hints", ui.Box { align: .Center, gap: GAP_MD, pad: ui.Insets { top: GAP_MD, bottom: GAP_XS } }) { mut v =>
+        v.row("strip", ui.Box { align: .Center, gap: GAP_LG, style: strip }) { mut v =>
+            v.text("story", vn.jp.strip(s.story.title), jp_style(mut v, 14.0))
+            v.space()
+            v.text("click", "Click a word to look it up", muted_style(mut v))
+            key_hint(mut v, "next", "Space", "next")
+            key_hint(mut v, "en", "E", "English")
+            key_hint(mut v, "rd", "F", s.readings.label())
+            key_hint(mut v, "esc", "Esc", "title")
+        }
     }
 }
 
 /// The panel at the foot of the stage: who speaks, the line, its translation and word notes.
-priv fn dialogue(s: Book, mut v: ui.View<Msg>, w: f32) {
+priv fn dialogue(mut v: ui.View<Msg>, s: Book, w: f32) {
+    let t = palette()
     let panel = v.style(ui.Style {
-        bg: .Some(rgba(NIGHT, 0.84))
-        border: .Some(rgba(INK, 0.14))
-        border_w: 1.0
-        radius: 18.0
-        pad: ui.Insets.xy(34.0, 22.0)
+        bg: .Some(t.bg.with_alpha(0.88))
+        border: .Some(t.subtle.with_alpha(0.28))
+        border_w: ui.tokens.BORDER_HAIRLINE
+        radius: ui.tokens.RADIUS_XL
+        pad: ui.Insets.xy(EDGE, GAP_XL)
     })
-    let inner = w - 2.0 * 40.0 - 2.0 * 34.0
+    let inner = w - 2.0 * 40.0 - 2.0 * EDGE
+    let english = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
     v.col("panel", ui.Box { gap: 10.0, min_h: 176.0, style: panel }) { mut v =>
         if s.player.phase == vn.play.Phase.Choice && !s.player.prompt.is_empty() {
-            ruby_text(mut v, "prompt", s, s.player.prompt, 26.0, rgb(INK), inner, true)
-            if s.show_en && !s.player.prompt_en.is_empty() {
-                v.text("prompt_en", s.player.prompt_en, v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(17.0) }))
-            }
+            ruby_text(mut v, "prompt", s, s.player.prompt, 26.0, t.text, inner, true)
+            if s.show_en && !s.player.prompt_en.is_empty() { v.text("prompt_en", s.player.prompt_en, english) }
             return
         }
         let .Some(line) = s.player.line else { return }
         if !line.who.is_empty() {
-            let plate = v.style(ui.Style { color: .Some(rgb(character_color(s, line.who))), font: jp(19.0) })
+            let plate = v.style(ui.Style { color: .Some(character_color(s, line.who)), font: jp(19.0) })
             v.text("who", vn.jp.strip(character_name(s, line.who)), plate)
         }
-        let ink: u32 = if line.who.is_empty() { 0xdfe5f0 } else { INK }
-        ruby_text(mut v, "line", s, line.text, 30.0, rgb(ink), inner, true)
-        if s.show_en && !line.en.is_empty() {
-            v.text_box("en", line.en, .Fixed(inner), .Hug, v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(17.0) }))
-        }
+        // Narration is a step quieter than speech.
+        let said = if line.who.is_empty() { ui.Color.mix_srgb(t.text, t.muted, 0.35) } else { t.text }
+        ruby_text(mut v, "line", s, line.text, 30.0, said, inner, true)
+        if s.show_en && !line.en.is_empty() { v.text_box("en", line.en, .Fixed(inner), .Hug, english) }
         if line.notes.len() > 0 {
-            let note = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: jp(15.0) })
-            v.row("notes", ui.Box { gap: 22.0 }) { mut v =>
+            let note = v.style(ui.Style { color: .Some(ink(.Link)), font: jp(15.0) })
+            v.row("notes", ui.Box { gap: GAP_XL }) { mut v =>
                 for i in 0..line.notes.len() {
                     let n = line.notes[i]
                     let reading: str = if n.reading.is_empty() { "" } else { "（${n.reading}）" }
@@ -220,30 +208,22 @@ priv fn dialogue(s: Book, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-priv fn choices(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
+priv fn choices(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
     // A looked-up word takes the right of the stage; the options move over beside it.
     let taken: f32 = if s.lookup.is_some() { LOOKUP_W + 56.0 } else { 0.0 }
     let room = w - taken
     let wide: f32 = if room < 900.0 { room - 120.0 } else { 760.0 }
+    let t = palette()
     // Solid, so the characters standing behind the options do not show through them.
-    let option = v.style(ui.Style {
-        bg: .Some(rgb(0x0e1219))
-        hover_bg: .Some(rgb(0x1d2a3f))
-        pressed_bg: .Some(rgba(0x263a59, 1.0))
-        border: .Some(rgba(ACCENT, 0.55))
-        border_w: 1.5
-        radius: 14.0
-        pad: ui.Insets.xy(26.0, 14.0)
-    })
-    let english = v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(15.0) })
-    let number = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: latin(18.0) })
-    v.col("choices", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 14.0, pad: ui.Insets { bottom: h * 0.22, right: taken } }) { mut v =>
+    let option = v.style(ui.Style { pad: ui.Insets.xy(GAP_XL, GAP_MD), radius: ui.tokens.RADIUS_XL, fade_enter: true, ..clickable() })
+    let english = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    v.col("choices", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: GAP_MD, pad: ui.Insets { bottom: h * 0.22, right: taken } }) { mut v =>
         for i in 0..s.player.picks.len() {
-            v.row_ix(i, ui.Box { w: .Fixed(wide), gap: 18.0, align: .Center, style: option }) { mut v =>
+            v.row_ix(i, ui.Box { w: .Fixed(wide), gap: GAP_LG, align: .Center, style: option }) { mut v =>
                 v.on_click(Msg.Pick(i))
-                v.text("n", "${i + 1}", number)
-                v.col("text", ui.Box { gap: 4.0 }) { mut v =>
-                    ruby_text(mut v, "jp", s, s.player.picks[i].text, 24.0, rgb(INK), wide - 110.0, false)
+                ui.kit.kbd(mut v, "n", "${i + 1}", KIT)
+                v.col("text", ui.Box { gap: GAP_XS }) { mut v =>
+                    ruby_text(mut v, "jp", s, s.player.picks[i].text, 24.0, t.text, wide - 110.0, false)
                     if s.show_en && !s.player.picks[i].en.is_empty() { v.text("en", s.player.picks[i].en, english) }
                 }
             }
@@ -251,99 +231,83 @@ priv fn choices(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
-priv fn kind_color(kind: str) -> u32 {
-    if kind == "good" || kind == "true" { return 0x98c379 }
-    if kind == "bad" { return 0xe06c75 }
-    0xe5c07b
+/// How an ending of this kind is marked.
+priv fn kind_tone(kind: str) -> ui.kit.BadgeTone {
+    if kind == "good" || kind == "true" { return .Ok }
+    if kind == "bad" { return .Danger }
+    .Warn
 }
 
-priv fn ending(s: Book, mut v: ui.View<Msg>, w: f32) {
+priv fn ending(mut v: ui.View<Msg>, s: Book, w: f32) {
     let .Some(e) = s.player.ending else { return }
-    let veil = v.style(ui.Style { bg: .Some(rgba(NIGHT, 0.72)) })
-    let label = v.style(ui.Style { color: .Some(rgb(kind_color(e.kind))), font: latin(15.0) })
-    let summary = v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(18.0), text_align: .Some(.Center) })
-    let button = v.style(ui.Style {
-        bg: .Some(rgba(ACCENT, 0.16))
-        hover_bg: .Some(rgba(ACCENT, 0.30))
-        border: .Some(rgba(ACCENT, 0.6))
-        border_w: 1.0
-        radius: 10.0
-        pad: ui.Insets.xy(20.0, 10.0)
-        color: .Some(rgb(INK))
-        font: latin(16.0)
-    })
-    v.col("ending", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 18.0, style: veil }) { mut v =>
-        v.text("label", "ENDING · ${e.kind}", label)
-        ruby_text(mut v, "title", s, e.title, 52.0, rgb(INK), w - 160.0, false)
+    let t = palette()
+    let veil = v.style(ui.Style { bg: .Some(t.bg.with_alpha(0.78)), fade_enter: true })
+    let summary = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(16.0, ui.FACE_REGULAR), text_align: .Some(.Center) })
+    v.col("ending", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: GAP_LG, style: veil }) { mut v =>
+        ui.kit.badge(mut v, "label", "ENDING · ${e.kind}", kind_tone(e.kind), KIT)
+        ruby_text(mut v, "title", s, e.title, 52.0, t.text, w - 160.0, false)
         if !e.summary.is_empty() { v.text_box("summary", e.summary, .Fixed(560.0), .Hug, summary) }
-        v.button_styled("again", "Back to the title", button, Msg.Back)
+        v.spacer("gap", .Fixed(1.0), .Fixed(GAP_XS))
+        ui.kit.button(mut v, "again", "Back to the title", ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, KIT, Msg.Back)
     }
 }
 
-priv fn reading_screen(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
-    backdrop(s, mut v, w, h)
-    actors(s, mut v, h)
+priv fn reading_screen(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
+    backdrop(mut v, s, w, h)
+    actors(mut v, s, h)
     v.col("hud", ui.Box { h: .Fill, pad: ui.Insets { left: 40.0, right: 40.0, bottom: 28.0 } }) { mut v =>
         v.on_click(Msg.Tap)
-        hint_bar(s, mut v)
+        hint_bar(mut v, s)
         if s.lookup is .Some(found) {
             // Between the hints and the dialogue, on the right, as tall as the room there is.
-            v.row("mid", ui.Box { h: .Fill, pad: ui.Insets { top: 4.0, bottom: 14.0 } }) { mut v =>
+            v.row("mid", ui.Box { h: .Fill, pad: ui.Insets { top: GAP_XS, bottom: GAP_MD } }) { mut v =>
                 v.space()
-                lookup_panel(found, mut v)
+                lookup_panel(mut v, found)
             }
         } else {
             v.space()
         }
-        if s.player.phase != vn.play.Phase.Ended { dialogue(s, mut v, w) }
+        if s.player.phase != vn.play.Phase.Ended { dialogue(mut v, s, w) }
     }
-    if s.player.phase == vn.play.Phase.Choice { choices(s, mut v, w, h) }
-    if s.player.phase == vn.play.Phase.Ended { ending(s, mut v, w) }
+    if s.player.phase == vn.play.Phase.Choice { choices(mut v, s, w, h) }
+    if s.player.phase == vn.play.Phase.Ended { ending(mut v, s, w) }
 }
 
-priv fn title_screen(s: Book, mut v: ui.View<Msg>, w: f32) {
-    let wide: f32 = if w < 900.0 { w - 120.0 } else { 720.0 }
-    let english = v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(22.0) })
-    let body = v.style(ui.Style { color: .Some(rgba(INK, 0.8)), font: latin(16.0), text_align: .Some(.Center) })
-    let badge = v.style(ui.Style {
-        color: .Some(rgb(ACCENT))
-        font: latin(13.0)
-        border: .Some(rgba(ACCENT, 0.5))
-        border_w: 1.0
-        radius: 999.0
-        pad: ui.Insets.xy(12.0, 5.0)
-    })
-    let start = v.style(ui.Style {
-        bg: .Some(rgba(INK, 0.06))
-        hover_bg: .Some(rgba(ACCENT, 0.20))
-        pressed_bg: .Some(rgba(ACCENT, 0.32))
-        border: .Some(rgba(INK, 0.20))
-        border_w: 1.0
-        radius: 14.0
-        pad: ui.Insets.xy(24.0, 12.0)
-    })
-    let number = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: latin(18.0) })
-    let hint = v.style(ui.Style { color: .Some(rgba(INK, 0.5)), font: latin(13.0) })
-    let lines = s.story.scenes.len()
-    v.col("title", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 16.0, style: v.style(ui.Style { bg: .Some(rgb(NIGHT)) }) }) { mut v =>
-        v.text("badge", "JLPT ${s.level.name()} · $lines scenes · ${s.story.endings.len()} endings", badge)
-        ruby_text(mut v, "name", s, s.story.title, 60.0, rgb(INK), w - 160.0, false)
+priv fn title_screen(mut v: ui.View<Msg>, s: Book, w: f32) {
+    let wide: f32 = if w < 900.0 { w - 120.0 } else { 640.0 }
+    let t = palette()
+    let english = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(20.0, ui.FACE_REGULAR) })
+    let body = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(14.0, ui.FACE_REGULAR), text_align: .Some(.Center) })
+    let start = v.style(ui.Style { pad: ui.Insets.xy(GAP_LG, GAP_MD), ..clickable() })
+    v.col("title", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: GAP_LG, style: v.style(ui.Style { bg: .Some(t.bg) }) }) { mut v =>
+        v.row("what", ui.Box { w: .Hug, gap: GAP_SM, align: .Center }) { mut v =>
+            ui.kit.badge(mut v, "level", "JLPT ${s.level.name()}", .Accent, KIT)
+            ui.kit.badge(mut v, "scenes", "${s.story.scenes.len()} scenes", .Neutral, KIT)
+            ui.kit.badge(mut v, "endings", "${s.story.endings.len()} endings", .Neutral, KIT)
+        }
+        ruby_text(mut v, "name", s, s.story.title, 60.0, t.text, w - 160.0, false)
         if !s.story.title_en.is_empty() { v.text("name_en", s.story.title_en, english) }
         if !s.story.synopsis.is_empty() { v.text_box("synopsis", s.story.synopsis, .Fixed(wide), .Hug, body) }
-        v.spacer("gap", .Fixed(1.0), .Fixed(14.0))
+        v.spacer("gap", .Fixed(1.0), .Fixed(GAP_SM))
         for i in 0..s.story.starts.len() {
-            v.row_ix(i, ui.Box { w: .Fixed(420.0), gap: 16.0, align: .Center, style: start }) { mut v =>
+            v.row_ix(i, ui.Box { w: .Fixed(420.0), gap: GAP_LG, align: .Center, style: start }) { mut v =>
                 v.on_click(Msg.Begin(i))
-                v.text("n", "${i + 1}", number)
+                ui.kit.kbd(mut v, "n", "${i + 1}", KIT)
                 let label: str = if s.story.starts[i].title.is_empty() { s.story.starts[i].id.clone() } else { s.story.starts[i].title.clone() }
-                ruby_text(mut v, "label", s, label, 24.0, rgb(INK), 320.0, false)
+                ruby_text(mut v, "label", s, label, 24.0, t.text, 320.0, false)
             }
         }
-        v.text("hint", "Press a number to begin · F ${s.readings.label()} · Esc library · Q quit", hint)
+        v.spacer("gap2", .Fixed(1.0), .Fixed(GAP_XS))
+        v.row("hint", ui.Box { w: .Hug, gap: GAP_LG, align: .Center }) { mut v =>
+            v.text("begin", "Press a number to begin", muted_style(mut v))
+            key_hint(mut v, "rd", "F", s.readings.label())
+            key_hint(mut v, "esc", "Esc", "library")
+            key_hint(mut v, "quit", "Q", "quit")
+        }
     }
 }
 
-priv fn story_keys(s: Book, mut v: ui.View<Msg>) {
+priv fn story_keys(mut v: ui.View<Msg>, s: Book) {
     let none = ui.Mods {}
     v.key(ui.KeyIn.Space, none, Msg.Advance)
     v.key(ui.KeyIn.Enter, none, if s.page == Page.Title { Msg.Begin(0) } else { Msg.Advance })
@@ -360,32 +324,29 @@ priv fn story_keys(s: Book, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn story_screen(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
-    story_keys(s, mut v)
-    if s.page == Page.Title { title_screen(s, mut v, w) } else { reading_screen(s, mut v, w, h) }
-    if !s.problem.is_empty() { banner(mut v, s.problem) }
-}
-
-/// A red strip across the top for something that went wrong.
-priv fn banner(mut v: ui.View<Msg>, text: str) {
-    let alarm = v.style(ui.Style { bg: .Some(rgb(0x7a1f2b)), color: .Some(rgb(INK)), font: latin(15.0), pad: ui.Insets.xy(20.0, 10.0) })
-    v.col("problem", ui.Box { style: alarm }) { mut v =>
-        v.text("text", text, ui.StyleId.none())
+priv fn story_screen(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
+    story_keys(mut v, s)
+    if s.page == Page.Title { title_screen(mut v, s, w) } else { reading_screen(mut v, s, w, h) }
+    // Something that went wrong, across the top.
+    if !s.problem.is_empty() {
+        v.col("problem", ui.Box { pad: ui.Insets.all(GAP_MD) }) { mut v =>
+            notice(mut v, "text", .Danger, s.problem, w - 2.0 * GAP_MD)
+        }
     }
 }
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     let w = v.width()
     let h = v.height()
-    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(NIGHT)) }) }) { mut v =>
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(palette().bg) }) }) { mut v =>
         if s.screen == Screen.Story && s.book is .Some(b) {
-            story_screen(b, mut v, w, h)
+            story_screen(mut v, b, w, h)
         } else if s.screen == Screen.Writing && s.writing is .Some(job) {
-            writing_screen(job, mut v, w)
+            writing_screen(mut v, job)
         } else if s.screen == Screen.Words {
-            words_screen(s, mut v, w)
+            words_screen(mut v, s, w)
         } else {
-            home_screen(s, mut v, w, h)
+            home_screen(mut v, s, w)
         }
     }
 }

@@ -96,3 +96,112 @@ test "a looked-up word opens a panel whose buttons save and close, and a click o
     click(mut w, mut p, 300.0, 250.0)
     assert p.got == [Msg.Tap]
 }
+
+/// A scene the size of the app's window, with `p` drawn in it once.
+priv fn shown(p: Probe) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 720.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+    w
+}
+
+/// The home screen with two stories on the shelf, a saved word, and an agent to write with.
+priv fn at_home() -> Probe {
+    let app = App.new("stories")
+    app.shelf = [
+        Entry { folder: "stories/a", title: "{最後|さいご}の{空|そら}", title_en: "The Last Sky", level: "N4", synopsis: "The night before the enemy arrives, a pilot and her mechanic each keep something from the other.", scenes: 18, endings: 3 },
+        Entry { folder: "stories/b", title: "broken", trouble: "has 2 problems; the checker lists them" },
+    ]
+    app.writers = [agents.Agent { id: "echo", name: "Echo", program: "echo", args: [], basis: "test" }]
+    app.saved = [words.SavedWord { word: "工場", reading: "こうじょう", meaning: "factory; plant", sentence: "夜。工場は静かだ。", story: "tiny", lookups: 2 }]
+    app.dicts = [words.DictInfo { name: "tiny", title: "Tiny", entries: 9, shards: [] }]
+    Probe { app, got: [] }
+}
+
+/// What the toolkit's own layout checker says of the screen `p` shows, one finding a line.
+priv fn layout_findings(p: Probe) -> str {
+    let w = shown(p)
+    let out: str = ""
+    for f in ui.lint_layout(w, ui.LayoutLintConfig {}) { out.push("${f.rule.slug()}: ${f.detail}\n") }
+    out
+}
+
+test "the toolkit's layout checker finds nothing wrong on any screen" {
+    let home = at_home()
+    std.test.assert_msg(layout_findings(home) == "", "home:\n${layout_findings(home)}")
+
+    home.app.form.prompt = "a sad story about giant robots"
+    home.app.notice = "最後の空 has 2 problems; the checker lists them"
+    std.test.assert_msg(layout_findings(home) == "", "home, form filled:\n${layout_findings(home)}")
+
+    let empty = Probe { app: App.new("stories"), got: [] }
+    std.test.assert_msg(layout_findings(empty) == "", "home, nothing yet:\n${layout_findings(empty)}")
+
+    let words_page = at_home()
+    words_page.app.apply(Msg.ShowWords)
+    words_page.app.dict_path = "~/Downloads/JMdict_english.zip"
+    words_page.app.words_note = "Added Tiny: 9 entries."
+    std.test.assert_msg(layout_findings(words_page) == "", "words:\n${layout_findings(words_page)}")
+
+    let writing = at_home()
+    writing.app.form.prompt = "a sad story about giant robots"
+    writing.app.writing = .Some(Writing {
+        folder: "stories/new", writer: writing.app.writers[0].clone(),
+        session: vn.gen.Session.begin(writing.app.form.request()),
+        began_ns: 0, now_ns: 42000000000, note: "The first draft had 3 problems. Echo is fixing them.",
+    })
+    writing.app.screen = Screen.Writing
+    std.test.assert_msg(layout_findings(writing) == "", "writing:\n${layout_findings(writing)}")
+
+    let title = staged()?
+    title.app.apply(Msg.Back)
+    std.test.assert_msg(layout_findings(title) == "", "title:\n${layout_findings(title)}")
+
+    let line = staged()?
+    std.test.assert_msg(layout_findings(line) == "", "line:\n${layout_findings(line)}")
+
+    let choice = staged()?
+    choice.app.apply(Msg.Advance)
+    choice.app.apply(Msg.Advance)
+    std.test.assert_msg(layout_findings(choice) == "", "choice:\n${layout_findings(choice)}")
+
+    choice.app.apply(Msg.Pick(0))
+    for _ in 0..8u64 { choice.app.apply(Msg.Advance) }
+    std.test.assert_msg(layout_findings(choice) == "", "after the choice:\n${layout_findings(choice)}")
+}
+
+test "the home screen's controls send what they say: a level, an agent, the words screen, a story, and Write only when there is something to write" {
+    let p = at_home()
+    let w = shown(p)
+    // Everything on the screen, a click every few points.
+    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
+    assert p.got.contains(Msg.Level(0)) && p.got.contains(Msg.Level(4))
+    assert p.got.contains(Msg.Length(0)) && p.got.contains(Msg.Length(2))
+    assert p.got.contains(Msg.UseHardest) && p.got.contains(Msg.ShowWords)
+    assert p.got.contains(Msg.Open(0)) && p.got.contains(Msg.Open(1))
+    // Nothing is asked for yet, so the button is the kit's disabled one and sends nothing.
+    assert !p.got.contains(Msg.Write)
+
+    p.app.form.prompt = "a sad story about giant robots"
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 20.0, 300.0, 600.0, 700.0)
+    assert p.got.contains(Msg.Write)
+}
+
+test "the words screen's controls forget a word, remove a dictionary, add one and go back" {
+    let p = at_home()
+    p.app.apply(Msg.ShowWords)
+    let w = shown(p)
+    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
+    assert p.got.contains(Msg.Forget(0)) && p.got.contains(Msg.RemoveDict(0)) && p.got.contains(Msg.Back)
+    // No path is typed, so "Add dictionary" is disabled.
+    assert !p.got.contains(Msg.Import)
+
+    p.app.dict_path = "~/Downloads/JMdict_english.zip"
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 800.0, 80.0, 1260.0, 700.0)
+    assert p.got.contains(Msg.Import)
+}
