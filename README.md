@@ -64,6 +64,7 @@ bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N
 | `sound/` | `sound` | Audio processor: loudness, trimming, resampling, voice and soundtrack presets, FLAC |
 | `words/` | `words` | Dictionaries in Yomitan's format, lookup with inflection undone, and the reader's saved words |
 | `tools/` | `tools` | One MCP server that gives all four to any terminal agent |
+| `measure/` | `measure` | The measuring harness: makes the test inputs, runs the built tools and ffmpeg from outside, and prints the numbers in the package READMEs |
 | `stories/` | | Story folders: a `story.json` and its `assets/` |
 
 `blood test` runs every test; `blood check && blood lint` is the gate before a change is done.
@@ -118,8 +119,8 @@ kanji above the reader's level has no reading, so a learner never meets one they
 Blood into `~/.blood`, and unpacks Clang 20, wgpu-native v29 and the desktop development headers
 into `~/.local/opt/clang-20`; deleting those two folders undoes it. It was tested on Ubuntu 24.04
 from an empty folder and an empty compiler cache. Besides what it fetches, the machine needs
-`build-essential`, a Vulkan driver, and the font Noto Sans CJK JP (`fonts-noto-cjk`); the script
-says which of these is missing.
+`build-essential`, `unzip` (or `busybox`, or `bsdtar`), a Vulkan driver, and the font Noto Sans
+CJK JP (`fonts-noto-cjk`); the script says which of these is missing.
 
 On anything else, install by hand what [Blood's `ui` package asks for](https://github.com/anomalyco/blood/blob/HEAD/pkg/ui/README.md)
 and leave `env.sh` to find Blood alone. Nobody has built this project that way yet:

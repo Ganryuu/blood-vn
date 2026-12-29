@@ -163,6 +163,8 @@ minimal program, no search upstream. They are listed so they are not lost, not a
 - `@inline` was not honoured on one hot loop where `@inline(always)` was.
 - Freed mid-size blocks stay resident on Linux until `std.mem.trim_heap()` is called (possibly
   upstream #5309 or #6255).
+- `std.sys.Command.env` replaces the child's whole environment, so adding one variable means
+  copying `Env.vars()` by hand (met while writing the measuring harness).
 
 ## How a finding gets into this file
 

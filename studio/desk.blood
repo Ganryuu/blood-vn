@@ -295,7 +295,7 @@ pub fn poll_import(mut s: App, mut running: Option<agents.Running>) needs { std.
     }
     let said = helper.reply() catch {
         agents.Failed { why, .. } => {
-            s.words_note = "The dictionary was not added. ${import_trouble(why)}"
+            s.words_note = "The dictionary was not added: ${import_trouble(why)}"
             return
         }
     }
