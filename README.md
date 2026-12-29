@@ -22,6 +22,19 @@ the stories you already have; click one to read it.
 In a story: a number begins a route or picks an option, Space or a click moves on, `E` toggles
 English, `F` cycles readings (above my level, all, off), Esc steps back, `Q` quits.
 
+**Click a word** in a line of Japanese to look it up. The entries open beside the stage with the
+inflection undone (見たかった is shown as 見る, -tai, past), and a click anywhere in a katakana or
+kanji word finds the whole word. `S` saves the word with the sentence it came from. A saved word
+you look up again is counted, and **Use my hardest words** on the home screen puts the ones you
+look up most into the next story.
+
+Lookups need a dictionary in Yomitan's format, and none ships with this repository. Download
+`JMdict_english.zip` from <https://github.com/yomidevs/jmdict-yomitan/releases> (Japanese to
+English, CC BY-SA 4.0), open **Saved words and dictionaries** on the home screen, paste the
+file's path and press **Add dictionary**. Dictionaries and saved words live in
+`~/.local/share/blood-vn/words`, the same folder `blood-vn-words` and `blood-vn-tools` use, so a
+word an agent saves through its tools appears in the app and the other way round.
+
 Stories are kept in `./stories` when the app is started from a folder that has one, as this
 repository does, and otherwise in `~/.local/share/blood-vn/stories`. `bin/blood-vn FOLDER` opens
 one story directly, or uses FOLDER as the library; `bin/blood-vn --help` lists the rest.
@@ -44,7 +57,7 @@ bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N
 |---|---|---|
 | `core/` | `vn` | The engine, with no host access: story format, Japanese text, checker, player, and the loop that has an agent write a story |
 | `agents/` | `agents` | Runs terminal agents (Claude Code, OpenCode, Codex, Antigravity, Hermes) with no person at the keyboard |
-| `studio/` | `studio` | The app, on Blood's `ui` toolkit: library, new-story form, and the stage a story plays on |
+| `studio/` | `studio` | The app, on Blood's `ui` toolkit: library, new-story form, the stage a story plays on, click-to-look-up and the saved words |
 | `cli/` | `vncli` | The command-line tool |
 | `crawl/` | `crawl` | Web crawler: finds pages, media and licence hints, politely |
 | `pix/` | `pix` | Image compressor: resize and re-encode pictures for stories |

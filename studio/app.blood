@@ -20,6 +20,20 @@ pub enum Msg {
     Write
     /// Open the story at this place on the shelf.
     Open(u64)
+    /// Fill "Words to practise" with the saved words that give the most trouble.
+    UseHardest
+    /// Open the screen of saved words and dictionaries.
+    ShowWords
+
+    // The screen of saved words and dictionaries.
+    /// Forget the saved word at this place in the list.
+    Forget(u64)
+    /// The path typed for a dictionary to add.
+    DictPath(str)
+    /// Add the dictionary at the typed path.
+    Import
+    /// Remove the installed dictionary at this place in the list.
+    RemoveDict(u64)
 
     // While a story is being written.
     Tick
@@ -34,14 +48,27 @@ pub enum Msg {
     Pick(u64)
     ToggleEnglish
     CycleReadings
+    /// A click on the stage: closes the looked-up word when one is open, else moves on.
+    Tap
+    /// Look up the word that starts at this character of the line on screen.
+    Lookup(u64)
+    /// Save the looked-up word, or forget it when it is saved already.
+    Keep
+    CloseLookup
+    /// A click that lands on a panel and should reach nothing under it.
+    Stay
 
-    /// Step back: from reading to the story's title, from there to the home screen.
+    /// Step back: from a looked-up word to the line, from reading to the story's title, from
+    /// there to the home screen.
     Back
     Quit
 }
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Home, Writing, Story }
+pub enum Screen { Home, Writing, Story, Words }
+
+/// How many saved words "Words to practise" is filled with.
+pub const PRACTISE_WORDS: u64 = 8
 
 pub const LEVELS: [str; 5] = ["N5", "N4", "N3", "N2", "N1"]
 pub const LENGTHS: [str; 3] = ["Short", "Medium", "Long"]
@@ -97,10 +124,35 @@ pub fn Writing.elapsed(w: Writing) -> str {
     "${secs / 60}:$pad$s"
 }
 
+/// A dictionary being added. The work is done by a second copy of this program, so the window
+/// keeps drawing.
+pub struct Importing {
+    pub file: str
+    /// The clock when it began and at the last look, in nanoseconds.
+    pub began_ns: u64
+    pub now_ns: u64
+}
+
+/// Time spent so far, in whole seconds.
+pub fn Importing.seconds(i: Importing) -> u64 {
+    if i.now_ns > i.began_ns { (i.now_ns - i.began_ns) / 1000000000 } else { 0 }
+}
+
 pub struct App {
     pub screen: Screen = Screen.Home
     /// The folder the shelf lists and new stories are saved in.
     pub library: str
+    /// The folder the dictionaries and the saved words are in.
+    pub data: str = ""
+    /// The saved words, the ones that give the most trouble first.
+    pub saved: Vec<words.SavedWord> = []
+    /// The installed dictionaries.
+    pub dicts: Vec<words.DictInfo> = []
+    /// What is typed in "Add a dictionary".
+    pub dict_path: str = ""
+    pub importing: Option<Importing> = .None
+    /// Something the reader should know on the words screen, such as why a dictionary was not added.
+    pub words_note: str = ""
     pub shelf: Vec<Entry>
     /// The agents installed on this machine that can write a story.
     pub writers: Vec<agents.Agent>
@@ -132,8 +184,14 @@ pub fn App.show(mut s: App, move book: Book) {
     s.notice = ""
 }
 
-/// Applies the messages that change only what the app knows. `Write`, `Open`, `Tick`, `Cancel`
-/// and `Quit` need the machine and are left to the caller.
+/// Whether `word` is among the saved words.
+pub fn App.is_saved(s: App, word: str) -> bool {
+    s.saved.any({ w => w.word == word })
+}
+
+/// Applies the messages that change only what the app knows. The ones that need the machine
+/// (`Write`, `Open`, `Tick`, `Cancel`, `Lookup`, `Keep`, `Forget`, `Import`, `RemoveDict` and
+/// `Quit`) are left to the caller.
 pub fn App.apply(mut s: App, msg: Msg) {
     match msg {
         .Prompt(text) => s.form.prompt = text.clone()
@@ -141,7 +199,15 @@ pub fn App.apply(mut s: App, msg: Msg) {
         .Level(i) => if i < LEVELS.len() { s.form.level = i }
         .Length(i) => if i < LENGTHS.len() { s.form.length = i }
         .Writer(i) => if i < s.writers.len() { s.form.writer = i }
+        .UseHardest => if s.saved.len() > 0 { s.form.words = words.to_practise(words.hardest(s.saved, PRACTISE_WORDS)) }
+        .ShowWords => {
+            if s.screen != Screen.Home { return }
+            s.screen = Screen.Words
+            s.words_note = ""
+        }
+        .DictPath(text) => s.dict_path = text.clone()
         _ => {
+            if s.screen == Screen.Words && msg == Msg.Back { s.screen = Screen.Home }
             if s.screen != Screen.Story { return }
             let .Some(book) = s.book.take() else { return }
             let taken = book.apply(msg)

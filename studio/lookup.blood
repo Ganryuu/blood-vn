@@ -1,0 +1,149 @@
+/// A word the reader clicked and what the dictionaries say about it. No drawing and no host
+/// access here, so it runs in tests; `desk.blood` does the looking up.
+namespace studio
+
+/// One sense of a headword: what it means, and the dictionary's remarks on it.
+@derive(Eq, Show)
+pub struct Sense {
+    pub meaning: str
+    /// Cross-references, antonyms and usage remarks, on one line. "" when there are none.
+    pub notes: str = ""
+}
+
+/// A spelling and reading, with its senses in the dictionary's order.
+@derive(Eq, Show)
+pub struct Headword {
+    pub term: str
+    pub reading: str
+    /// The dictionary's word-class tags for the first sense, such as "v5r vt".
+    pub kind: str
+    pub dict: str
+    pub senses: Vec<Sense>
+}
+
+/// An entry that lists other spellings of a word instead of a meaning. JMdict for Yomitan has
+/// one beside the senses of most words.
+priv fn is_forms(e: words.Entry) -> bool {
+    for tag in e.tags.split(" ") {
+        if tag == "forms" { return true }
+    }
+    false
+}
+
+/// The tags without the sense numbers some dictionaries put among them: "1 v5r vt" is "v5r vt".
+priv fn word_class(tags: str) -> str {
+    let kept: Vec<str> = []
+    for tag in tags.split(" ") {
+        let t = tag.trim()
+        if t.is_empty() { continue }
+        let number = true
+        for i in 0..t.len() {
+            if t.byte(i) < '0' || t.byte(i) > '9' { number = false }
+        }
+        if !number { kept.push(t) }
+    }
+    std.text.join(kept, " ")
+}
+
+/// A definition as one sense: its first line is the meaning and the rest are remarks.
+priv fn sense_of(glossary: Vec<str>) -> Sense {
+    let meanings: Vec<str> = []
+    let notes: Vec<str> = []
+    for g in glossary {
+        let first = true
+        for line in g.split("\n") {
+            let t = line.trim()
+            if t.is_empty() { continue }
+            if first { meanings.push(t) } else { notes.push(t) }
+            first = false
+        }
+    }
+    Sense { meaning: std.text.join(meanings, "; "), notes: std.text.join(notes, " · ") }
+}
+
+/// `entries` as headwords: the senses of one spelling and reading in one dictionary are
+/// gathered under it, in the order they came.
+pub fn headwords(entries: Vec<words.Entry>) -> Vec<Headword> {
+    let out: Vec<Headword> = []
+    for e in entries {
+        if is_forms(e) { continue }
+        let sense = sense_of(e.glossary)
+        if sense.meaning.is_empty() { continue }
+        let at = out.find_index({ h => h.term == e.term && h.reading == e.reading && h.dict == e.dict })
+        match at {
+            .Some(i) => out[i].senses.push(sense)
+            .None => out.push(Headword {
+                term: e.term.clone(), reading: e.reading.clone(), kind: word_class(e.tags), dict: e.dict.clone(), senses: [sense],
+            })
+        }
+    }
+    out
+}
+
+/// What is said when a click finds nothing because no dictionary is installed.
+pub const NO_DICTIONARY: str = "No dictionary is installed yet. Add one from the home screen: Saved words, then Dictionaries."
+/// What is said when the dictionaries have nothing that starts at the click.
+pub const NO_WORD: str = "No dictionary entry starts here."
+
+/// The result of a click on a line of Japanese.
+pub struct Lookup {
+    /// The line the click landed in, without its markup.
+    pub line: str
+    /// The character of `line` that was clicked.
+    pub at: u64
+    /// The matches that start there, longest first. Empty when there is none.
+    pub hits: Vec<words.Hit> = []
+    /// Whether the word is among the saved words.
+    pub saved: bool = false
+    /// Said in place of entries when there are none, or when saving went wrong.
+    pub note: str = ""
+}
+
+/// How many characters of the line the match covers: one when nothing matched.
+pub fn Lookup.chars(l: Lookup) -> u64 {
+    if l.hits.len() == 0 { return 1 }
+    l.hits[0].chars
+}
+
+/// Whether the `n` characters from `at` are part of the match.
+pub fn Lookup.covers(l: Lookup, at: u64, n: u64) -> bool {
+    at < l.at + l.chars() && l.at < at + n
+}
+
+/// The headwords of the match at `hit`.
+pub fn Lookup.headwords(l: Lookup, hit: u64) -> Vec<Headword> {
+    if hit >= l.hits.len() { return [] }
+    headwords(l.hits[hit].entries)
+}
+
+/// The word this lookup would save: the first headword of the longest match, with its reading
+/// and first meaning. `.None` when nothing was found.
+pub fn Lookup.word(l: Lookup) -> Option<words.SavedWord> {
+    let heads = l.headwords(0)
+    if heads.len() == 0 { return .None }
+    .Some(words.SavedWord {
+        word: heads[0].term.clone(), reading: heads[0].reading.clone(), meaning: heads[0].senses[0].meaning.clone(), sentence: l.line.clone(),
+    })
+}
+
+/// How the clicked text became its dictionary form: "守られた → 守る · passive, past", or just
+/// the word when it was not inflected.
+pub fn Lookup.heading(l: Lookup) -> str {
+    if l.hits.len() == 0 { return "" }
+    let h = l.hits[0]
+    if h.base == h.text && h.chain.len() == 0 { return h.text.clone() }
+    let steps: str = if h.chain.len() == 0 { "" } else { " · ${std.text.join(h.chain, ", ")}" }
+    "${h.text} → ${h.base}$steps"
+}
+
+/// Whether a click on `base` should look anything up: not on spaces or punctuation.
+pub fn pointable(base: str) -> bool {
+    for c: u32 in base.chars() {
+        // The middle dot sits in the kana block and is punctuation.
+        if vn.jp.is_kanji(c) || (vn.jp.is_kana(c) && c != 0x30FB) { return true }
+        // Latin letters and digits, full-width ones included, and the kanji repeat mark.
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return true }
+        if (c >= 0xFF10 && c <= 0xFF19) || (c >= 0xFF21 && c <= 0xFF3A) || (c >= 0xFF41 && c <= 0xFF5A) || c == 0x3005 { return true }
+    }
+    false
+}

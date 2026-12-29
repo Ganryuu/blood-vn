@@ -1,0 +1,127 @@
+namespace studio
+
+priv fn dict_entry(term: str, reading: str, tags: str, gloss: str) -> words.Entry {
+    words.Entry { dict: "Tiny", term: term.clone(), reading: reading.clone(), tags: tags.clone(), glossary: [gloss.clone()] }
+}
+
+/// 守られた as a dictionary would answer it: the passive past of 守る, then the shorter 守.
+priv fn guarded() -> Lookup {
+    let long = words.Hit {
+        text: "守られた", start: 6, len: 12, chars: 4, base: "守る", chain: ["passive", "past"],
+        entries: [
+            dict_entry("守る", "まもる", "1 v5r vt", "to protect; to guard\nantonym: 攻める"),
+            dict_entry("守る", "まもる", "2 v5r vt", "to keep (a promise)"),
+            dict_entry("守る", "まもる", "forms", "守る（★）"),
+            dict_entry("守る", "もる", "v5r vt", "to watch over (a child)"),
+        ],
+    }
+    let short = words.Hit { text: "守", start: 6, len: 3, chars: 1, base: "守", chain: [], entries: [dict_entry("守", "かみ", "n hist", "director")] }
+    Lookup { line: "町は守られた。", at: 2, hits: [long, short] }
+}
+
+test "entries gather under their spelling and reading, without the list of other spellings" {
+    let heads = guarded().headwords(0)
+    assert heads.len() == 2
+    assert heads[0].term == "守る" && heads[0].reading == "まもる" && heads[0].kind == "v5r vt"
+    assert heads[0].senses == [Sense { meaning: "to protect; to guard", notes: "antonym: 攻める" }, Sense { meaning: "to keep (a promise)" }]
+    assert heads[1].reading == "もる" && heads[1].senses.len() == 1
+    assert guarded().headwords(1)[0].kind == "n hist"
+    assert guarded().headwords(7).len() == 0
+}
+
+test "a lookup knows what it covers, how the word was inflected and what to save" {
+    let l = guarded()
+    assert l.chars() == 4
+    assert l.covers(2, 1) && l.covers(5, 1) && !l.covers(1, 1) && !l.covers(6, 1)
+    // A word with a reading is one piece of several characters: it is lit when any of it is.
+    assert l.covers(0, 3) && !l.covers(0, 2)
+    assert l.heading() == "守られた → 守る · passive, past"
+    assert l.word() == .Some(words.SavedWord { word: "守る", reading: "まもる", meaning: "to protect; to guard", sentence: "町は守られた。" })
+
+    let nothing = Lookup { line: "町は。", at: 2, note: NO_WORD }
+    assert nothing.chars() == 1 && nothing.covers(2, 1) && !nothing.covers(1, 1)
+    assert nothing.heading() == "" && nothing.word() == .None
+    let plain = Lookup { line: "町", at: 0, hits: [words.Hit { text: "町", start: 0, len: 3, chars: 1, base: "町", chain: [], entries: [dict_entry("町", "まち", "n", "town")] }] }
+    assert plain.heading() == "町"
+}
+
+test "words can be pointed at, punctuation and spaces cannot" {
+    assert pointable("守") && pointable("は") && pointable("ロボット") && pointable("ー") && pointable("々") && pointable("Ａ") && pointable("N4")
+    assert !pointable("。") && !pointable("、") && !pointable("「") && !pointable(" ") && !pointable("　") && !pointable("・") && !pointable("…") && !pointable("？")
+}
+
+priv fn reading() -> Book fails { std.json.Bad, vn.play.Stuck } {
+    let b = Book.open(vn.story.from_json(vn.story.tiny_json())?, "stories/tiny")?
+    b.begin(0)
+    b
+}
+
+test "the line on screen is what words are clicked in" {
+    let b = Book.open(vn.story.from_json(vn.story.tiny_json())?, "stories/tiny")?
+    assert b.shown_text() == ""
+    b.begin(0)
+    assert b.shown_text() == "{夜|よる}。{工場|こうじょう}は{静|しず}かだ。"
+    b.advance()
+    assert b.shown_text().starts_with("カイ、")
+}
+
+test "a click on the stage closes a looked-up word before it moves on, and so does back" {
+    let b = reading()?
+    let first = b.shown_text()
+    b.lookup = .Some(guarded())
+    assert b.apply(Msg.Stay) && b.lookup.is_some()
+    assert b.apply(Msg.Tap)
+    assert b.lookup.is_none() && b.shown_text() == first
+    assert b.apply(Msg.Tap)
+    assert b.shown_text() != first
+
+    b.lookup = .Some(guarded())
+    assert b.apply(Msg.Back)
+    assert b.lookup.is_none() && b.page == Page.Reading
+    assert b.apply(Msg.Back)
+    assert b.page == Page.Title
+
+    b.begin(0)
+    b.lookup = .Some(guarded())
+    assert b.apply(Msg.Advance)
+    assert b.lookup.is_none() && b.shown_text() != first
+    b.lookup = .Some(guarded())
+    assert b.apply(Msg.CloseLookup) && b.lookup.is_none()
+}
+
+test "the hardest saved words fill the form, and the words screen opens from home and steps back" {
+    let app = App.new("stories")
+    app.apply(Msg.UseHardest)
+    assert app.form.words == ""
+    app.saved = [
+        words.SavedWord { word: "約束", reading: "やくそく", meaning: "promise", lookups: 1 },
+        words.SavedWord { word: "守る", reading: "まもる", meaning: "to protect", lookups: 4 },
+    ]
+    assert app.is_saved("守る") && !app.is_saved("町")
+    app.apply(Msg.UseHardest)
+    assert app.form.words == "守る:まもる:to protect,約束:やくそく:promise"
+    assert vn.gen.words(app.form.words, "").len() == 2
+
+    app.words_note = "old news"
+    app.apply(Msg.ShowWords)
+    assert app.screen == Screen.Words && app.words_note == ""
+    app.apply(Msg.DictPath("~/dict.zip"))
+    assert app.dict_path == "~/dict.zip"
+    app.apply(Msg.Back)
+    assert app.screen == Screen.Home
+}
+
+test "a pasted path loses its quotes and file prefix, and a tilde is the home folder" {
+    assert clean_path("  /tmp/a.zip ", "/home/me") == "/tmp/a.zip"
+    assert clean_path("'/tmp/my dict.zip'", "/home/me") == "/tmp/my dict.zip"
+    assert clean_path("\"/tmp/a.zip\"", "/home/me") == "/tmp/a.zip"
+    assert clean_path("file:///tmp/a.zip", "/home/me") == "/tmp/a.zip"
+    assert clean_path("~/Downloads/a.zip", "/home/me") == "/home/me/Downloads/a.zip"
+    assert clean_path("~", "/home/me") == "/home/me"
+    assert clean_path("~/a.zip", "") == "~/a.zip"
+    assert clean_path("   ", "/home/me") == ""
+}
+
+test "large counts are written with commas" {
+    assert grouped(0) == "0" && grouped(999) == "999" && grouped(1000) == "1,000" && grouped(530128) == "530,128" && grouped(1234567) == "1,234,567"
+}

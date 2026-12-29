@@ -81,7 +81,11 @@ priv fn give_up(mut s: App, why: str) {
 
 /// Has the chosen agent begin the story the form describes.
 pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if !s.can_write() || running.is_some() { return }
+    if !s.can_write() { return }
+    if running.is_some() {
+        if s.importing.is_some() { s.notice = "A dictionary is being added. Ask for the story again in a moment." }
+        return
+    }
     let writer = s.writers[s.form.writer].clone()
     let folder = new_folder(s.library, s.form.prompt)
     std.sys.Fs.make_dir_all(folder) catch {
@@ -200,8 +204,20 @@ pub fn wait_writing(mut s: App, mut running: Option<agents.Running>) needs { std
 pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     match msg {
         .Write => begin_writing(mut s, mut running)
-        .Tick => poll_writing(mut s, mut running)
+        .Tick => {
+            poll_writing(mut s, mut running)
+            poll_import(mut s, mut running)
+        }
         .Cancel => cancel_writing(mut s, mut running)
+        .Lookup(at) => look_up(mut s, at)
+        .Keep => keep(mut s)
+        .ShowWords => {
+            s.apply(msg)
+            if s.screen == Screen.Words { refresh_words(mut s) }
+        }
+        .Forget(i) => forget(mut s, i)
+        .Import => begin_import(mut s, mut running)
+        .RemoveDict(i) => remove_dictionary(mut s, i)
         .Open(i) => {
             if s.screen != Screen.Home || i >= s.shelf.len() { return }
             if !s.shelf[i].trouble.is_empty() {
@@ -220,10 +236,13 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
 }
 
 /// Runs a script of key presses, for screenshots and tests. On the home screen: `g` writes the
-/// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf. In a
-/// story: `s` and a digit begins that start, `a` advances, `x` advances to the next choice or the
-/// end, `p` and a digit picks that option, `e` toggles English, `f` cycles readings. `b` steps
-/// back anywhere.
+/// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf, `h` fills
+/// in the hardest saved words, `m` opens the saved words. In a story: `s` and a digit begins
+/// that start, `a` advances, `x` advances to the next choice or the end, `p` and a digit picks
+/// that option, `e` toggles English, `f` cycles readings, `l` and a number looks up the word at
+/// that character of the line, `k` saves or forgets it, `t` is a click on the stage. On the
+/// words screen: `i` adds the dictionary at the typed path and waits for it. `b` steps back
+/// anywhere.
 pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let n = script.len()
     let i: u64 = 0
@@ -232,6 +251,22 @@ pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) 
         i += 1
         if c == 'g' { handle(mut s, Msg.Write, mut running) }
         if c == 'w' { wait_writing(mut s, mut running) }
+        if c == 'h' { handle(mut s, Msg.UseHardest, mut running) }
+        if c == 'm' { handle(mut s, Msg.ShowWords, mut running) }
+        if c == 'k' { handle(mut s, Msg.Keep, mut running) }
+        if c == 't' { handle(mut s, Msg.Tap, mut running) }
+        if c == 'i' {
+            handle(mut s, Msg.Import, mut running)
+            wait_import(mut s, mut running)
+        }
+        if c == 'l' {
+            let at: u64 = 0
+            while i < n && script.byte(i) >= '0' && script.byte(i) <= '9' {
+                at = at * 10 + (script.byte(i) - '0').to_u64()
+                i += 1
+            }
+            handle(mut s, Msg.Lookup(at), mut running)
+        }
         if c == 'a' { handle(mut s, Msg.Advance, mut running) }
         if c == 'x' && s.book.take() is .Some(book) {
             let b = book

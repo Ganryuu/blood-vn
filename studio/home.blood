@@ -86,7 +86,23 @@ priv fn form(s: App, mut v: ui.View<Msg>) {
         }
 
         v.spacer("g2", .Fixed(1.0), .Fixed(6.0))
-        v.text("wd", "Words to practise (optional)", label)
+        v.row("wd_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("wd", "Words to practise (optional)", label)
+            v.space()
+            if s.saved.len() > 0 {
+                let mine = v.style(ui.Style {
+                    bg: .Some(rgba(ACCENT, 0.14))
+                    hover_bg: .Some(rgba(ACCENT, 0.28))
+                    border: .Some(rgba(ACCENT, 0.6))
+                    border_w: 1.0
+                    radius: 9.0
+                    pad: ui.Insets.xy(10.0, 4.0)
+                    color: .Some(rgb(INK))
+                    font: latin(13.0)
+                })
+                v.button_styled("mine", "Use my hardest words", mine, Msg.UseHardest)
+            }
+        }
         v.field("words", "", s.form.words, spec, { move text => Msg.Words(text) })
         v.text("wd_eg", "e.g. 約束:やくそく:promise, 守る — commas between words", hint)
 
@@ -180,6 +196,19 @@ priv fn home_screen(s: App, mut v: ui.View<Msg>, w: f32, _h: f32) {
         v.row("head", ui.Box { gap: 16.0, align: .End }) { mut v =>
             v.text("name", "blood-vn", name)
             v.text("tag", "visual novels written for your Japanese level", tag)
+            v.space()
+            let mine = v.style(ui.Style {
+                bg: .Some(rgba(INK, 0.06))
+                hover_bg: .Some(rgba(ACCENT, 0.22))
+                border: .Some(rgba(INK, 0.22))
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.xy(16.0, 8.0)
+                color: .Some(rgb(INK))
+                font: latin(15.0)
+            })
+            let count: str = if s.saved.len() == 0 { "" } else { " · ${s.saved.len()}" }
+            v.button_styled("words", "Saved words and dictionaries$count", mine, Msg.ShowWords)
         }
         if !s.notice.is_empty() {
             let note = v.style(ui.Style {

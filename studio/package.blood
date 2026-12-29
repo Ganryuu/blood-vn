@@ -1,5 +1,5 @@
 /// `studio`: the desktop app. The library of stories, the form that has an agent write a new one,
-/// and the stage a story plays on.
+/// the stage a story plays on, and the reader's dictionaries and saved words.
 Package {
     name: "studio"
     version: "0.1.0"
@@ -8,8 +8,14 @@ Package {
     deps: [
         Dep { name: "vn" }
         Dep { name: "agents", caps: [.Clock, .Env, .Fs, .Process] }
+        // Every capability the package declares has to be granted; the library itself only reads and
+        // writes files, and its command-line program is what uses the rest.
+        Dep { name: "words", caps: [.Fs, .Stdio, .Env, .Clock] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [
+        Dep { name: "zip", source: .Blood }
     ]
 }

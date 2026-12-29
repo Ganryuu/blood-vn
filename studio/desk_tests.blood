@@ -1,0 +1,177 @@
+namespace studio
+
+/// A dictionary of a few words in Yomitan's format, added to the data folder `data` the way the
+/// app adds one.
+priv fn install(data: str) needs { std.sys.Fs, std.sys.Clock } fails { zip.Error, words.Problem, std.sys.IoError } {
+    let a = zip.Archive.new()
+    a.put("index.json", r#"{"title": "Tiny Test", "format": 3, "revision": "r1", "sequenced": true}"#, .Deflated)?
+    a.put("term_bank_1.json", r#"[
+["工場", "こうじょう", "1 n", "", 100, ["factory; plant\nsee: 工 worker"], 10, ""],
+["工場", "こうじょう", "forms", "", 99, ["工場（★）"], 10, ""],
+["工", "こう", "n-suf", "", 50, ["(factory) worker"], 11, ""],
+["静か", "しずか", "adj-na", "", 90, ["quiet; silent"], 20, ""],
+["帰る", "かえる", "1 v5r vi", "v5", 80, ["to return; to go home"], 30, ""],
+["一緒", "いっしょ", "n", "", 70, ["together"], 40, ""],
+["ロボット", "ロボット", "n", "", 60, ["robot"], 50, ""],
+["ボット", "ボット", "n", "", 10, ["bot"], 51, ""],
+["場", "ば", "n", "", 5, ["place"], 52, ""]
+]"#, .Deflated)?
+    let file = "$data.zip"
+    std.sys.Fs.write(file, zip.Archive.to_bytes(a))?
+    assert import_dictionary(file, data)? == "Added Tiny Test: 9 entries."
+}
+
+/// The app with the tiny story open at its first line, 夜。工場は静かだ。
+priv fn reading_in(data: str) -> App fails { std.json.Bad, vn.play.Stuck } {
+    let app = App.new("stories")
+    app.data = data.clone()
+    let book = Book.open(vn.story.from_json(vn.story.tiny_json())?, "stories/tiny")?
+    app.show(move book)
+    app.apply(Msg.Begin(0))
+    app
+}
+
+test "a clicked word is found, saved, counted when it is looked up again, and forgotten" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let data = std.path.join(tmp.path(), "words")
+        install(data)?
+        let app = reading_in(data)?
+        refresh_words(mut app)
+        assert app.dicts.len() == 1 && app.dicts[0].title == "Tiny Test" && app.saved.len() == 0
+        let running: Option<agents.Running> = .None
+
+        // Character 2 is 工: the longest word there is 工場, and 工 alone starts there too.
+        handle(mut app, Msg.Lookup(2), mut running)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.note == "" && !l.saved && l.chars() == 2 && l.hits.len() == 2 && l.heading() == "工場"
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.headwords(0) == [Headword {
+            term: "工場", reading: "こうじょう", kind: "n", dict: "Tiny Test", senses: [Sense { meaning: "factory; plant", notes: "see: 工 worker" }],
+        }]
+
+        handle(mut app, Msg.Keep, mut running)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.saved && l.note == ""
+        assert app.saved.len() == 1
+        assert app.saved[0].word == "工場" && app.saved[0].reading == "こうじょう" && app.saved[0].meaning == "factory; plant"
+        assert app.saved[0].sentence == "夜。工場は静かだ。" && app.saved[0].story == "tiny" && app.saved[0].lookups == 0 && app.saved[0].saved_at > 0
+
+        // Looking a saved word up again is the sign of trouble that orders the list.
+        handle(mut app, Msg.Lookup(2), mut running)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.saved
+        assert app.saved[0].lookups == 1 && app.saved[0].last_seen > 0
+
+        // A click inside a word finds the word: 場 is a word too, but 工場 is longer and reaches it.
+        handle(mut app, Msg.Lookup(3), mut running)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.at == 2 && l.heading() == "工場" && l.saved
+        assert app.saved[0].lookups == 2
+
+        // Where no word starts and none reaches, the panel says so and there is nothing to save.
+        handle(mut app, Msg.Lookup(7), mut running)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.hits.len() == 0 && l.note == NO_WORD && l.at == 7 && l.chars() == 1
+        handle(mut app, Msg.Keep, mut running)
+        assert app.saved.len() == 1
+
+        handle(mut app, Msg.Lookup(2), mut running)
+        handle(mut app, Msg.Keep, mut running)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && !l.saved
+        assert app.saved.len() == 0
+
+        // Past the end of the line there is nothing to click.
+        handle(mut app, Msg.CloseLookup, mut running)
+        handle(mut app, Msg.Lookup(99), mut running)
+        assert app.book is .Some(b) && b.lookup.is_none()
+        dismiss(move running)
+    }
+}
+
+test "an inflected word is found under its dictionary form" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let data = std.path.join(tmp.path(), "words")
+        install(data)?
+        let app = reading_in(data)?
+        let running: Option<agents.Running> = .None
+        // Take the first option at the choice: 一緒に帰ろう。
+        handle(mut app, Msg.Advance, mut running)
+        handle(mut app, Msg.Advance, mut running)
+        handle(mut app, Msg.Pick(0), mut running)
+        assert app.book is .Some(b) && b.shown_text() == "{一緒|いっしょ}に{帰|かえ}ろう。"
+        handle(mut app, Msg.Lookup(3), mut running)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.heading() == "帰ろう → 帰る · volitional" && l.chars() == 3
+        handle(mut app, Msg.Keep, mut running)
+        assert app.saved.len() == 1 && app.saved[0].word == "帰る" && app.saved[0].sentence == "一緒に帰ろう。"
+        dismiss(move running)
+    }
+}
+
+test "with no dictionary a click says how to add one, and the saved words screen manages both lists" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let data = std.path.join(tmp.path(), "words")
+        let app = reading_in(data)?
+        look_up(mut app, 2)
+        assert app.book is .Some(b) && b.lookup is .Some(l) && l.note == NO_DICTIONARY && l.hits.len() == 0
+        // Looking does not create anything on disk.
+        assert !std.sys.Fs.exists(data)?
+
+        install(data)?
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Lookup(2), mut running)
+        handle(mut app, Msg.Keep, mut running)
+        handle(mut app, Msg.Lookup(5), mut running)
+        handle(mut app, Msg.Keep, mut running)
+        assert app.saved.len() == 2
+
+        // Back to the line, the title, the home screen; then the words screen.
+        handle(mut app, Msg.Back, mut running)
+        handle(mut app, Msg.Back, mut running)
+        handle(mut app, Msg.Back, mut running)
+        assert app.screen == Screen.Home
+        handle(mut app, Msg.ShowWords, mut running)
+        assert app.screen == Screen.Words && app.dicts.len() == 1 && app.saved.len() == 2
+        let first = app.saved[0].word.clone()
+        handle(mut app, Msg.Forget(0), mut running)
+        assert app.saved.len() == 1 && app.saved[0].word != first
+        handle(mut app, Msg.Forget(5), mut running)
+        assert app.saved.len() == 1
+
+        // A path with nothing at it is said so, and nothing is started.
+        handle(mut app, Msg.Import, mut running)
+        assert app.words_note == "Type or paste the path of a dictionary file first."
+        handle(mut app, Msg.DictPath(std.path.join(tmp.path(), "missing.zip")), mut running)
+        handle(mut app, Msg.Import, mut running)
+        assert app.words_note.starts_with("There is no file at ") && app.importing.is_none() && running.is_none()
+
+        handle(mut app, Msg.RemoveDict(0), mut running)
+        assert app.dicts.len() == 0 && app.words_note == "Removed Tiny Test."
+        dismiss(move running)
+    }
+}
+
+test "a click anywhere in a katakana or kanji word finds the whole word" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let data = std.path.join(tmp.path(), "words")
+        install(data)?
+        // 大0 き1 な2 ロ3 ボ4 ッ5 ト6 だ7 。8 工9 場10 は11 静12 か13 だ14
+        let line = "大きなロボットだ。工場は静かだ"
+        for at in [3u64, 4, 5, 6] {
+            // ボット starts at 4 and is a word as well; the longer word of the run wins.
+            let l = find_word(data, line, at)?
+            assert l.at == 3 && l.chars() == 4 && l.heading() == "ロボット"
+        }
+        let compound = find_word(data, line, 10)?
+        assert compound.at == 9 && compound.heading() == "工場"
+        // Hiragana is not looked back over while something starts at the click, but か starts
+        // nothing here and 静か, one character earlier, reaches it.
+        let tail = find_word(data, line, 13)?
+        assert tail.at == 12 && tail.heading() == "静か" && tail.chars() == 2
+        let none = find_word(data, line, 2)?
+        assert none.hits.len() == 0 && none.at == 2 && none.note == NO_WORD
+        let past = find_word(data, line, 40)?
+        assert past.hits.len() == 0 && past.note == NO_WORD
+    }
+}

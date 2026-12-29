@@ -1,0 +1,268 @@
+/// Draws the panel for a looked-up word, and the screen of saved words and dictionaries.
+namespace studio
+
+/// How wide the panel for a looked-up word is.
+priv const LOOKUP_W: f32 = 430.0
+/// How wide the dictionaries column of the words screen is.
+priv const DICT_W: f32 = 440.0
+
+/// `text`, cut to `max` characters with an ellipsis when it is longer.
+priv fn clipped(text: str, max: u64) -> str {
+    if vn.jp.char_count(text) <= max { return text.clone() }
+    let cut = words.char_offset(text, max)
+    "${text[0..cut]}…"
+}
+
+priv fn small_button(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(rgba(INK, 0.06))
+        hover_bg: .Some(rgba(INK, 0.16))
+        border: .Some(rgba(INK, 0.22))
+        border_w: 1.0
+        radius: 9.0
+        pad: ui.Insets.xy(12.0, 6.0)
+        color: .Some(rgba(INK, 0.85))
+        font: jp(14.0)
+    })
+}
+
+/// The dictionary entries for the word the reader clicked, with the buttons to save it.
+priv fn lookup_panel(l: Lookup, mut v: ui.View<Msg>) {
+    let inner = LOOKUP_W - 2.0 * 18.0
+    let panel = v.style(ui.Style {
+        // Solid, so the characters standing behind it do not show through.
+        bg: .Some(rgb(0x0e1219))
+        border: .Some(rgba(ACCENT, 0.5))
+        border_w: 1.0
+        radius: 16.0
+        pad: ui.Insets.all(18.0)
+    })
+    let head = v.style(ui.Style { color: .Some(rgb(INK)), font: jp(22.0) })
+    let term = v.style(ui.Style { color: .Some(rgb(INK)), font: jp(21.0) })
+    let reading = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: jp(15.0) })
+    let kind = v.style(ui.Style { color: .Some(rgba(INK, 0.45)), font: jp(12.0) })
+    let meaning = v.style(ui.Style { color: .Some(rgba(INK, 0.9)), font: jp(15.0) })
+    let remark = v.style(ui.Style { color: .Some(rgba(INK, 0.48)), font: jp(12.5) })
+    let also = v.style(ui.Style { color: .Some(rgba(INK, 0.6)), font: jp(13.0) })
+    let quiet = v.style(ui.Style { color: .Some(rgba(INK, 0.7)), font: jp(15.0) })
+    let warn = v.style(ui.Style { color: .Some(rgb(0xe5c07b)), font: jp(13.0) })
+    let keep = v.style(ui.Style {
+        bg: .Some(rgba(ACCENT, 0.85))
+        hover_bg: .Some(rgb(ACCENT))
+        radius: 10.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        color: .Some(rgb(NIGHT))
+        font: jp(15.0)
+    })
+    let kept = v.style(ui.Style {
+        bg: .Some(rgba(ACCENT, 0.14))
+        hover_bg: .Some(rgba(ACCENT, 0.26))
+        border: .Some(rgba(ACCENT, 0.7))
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        color: .Some(rgb(INK))
+        font: jp(15.0)
+    })
+    let close = small_button(mut v)
+    v.col("lookup", ui.Box { w: .Fixed(LOOKUP_W), h: .Fill, gap: 10.0, style: panel }) { mut v =>
+        // A click on the panel itself is not a click on the stage behind it.
+        v.on_click(Msg.Stay)
+        if l.hits.len() == 0 {
+            v.text_box("none", l.note, .Fixed(inner), .Hug, quiet)
+            v.space()
+        } else {
+            // The heading says how the text became its dictionary form, or which spelling was
+            // matched. When it would only repeat the first entry, the entry is heading enough.
+            let top = l.headwords(0)
+            if top.len() == 0 || l.heading() != top[0].term { v.text_box("head", l.heading(), .Fixed(inner), .Hug, head) }
+            v.scroll("entries", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+                for hi in 0..l.hits.len() {
+                    let heads = l.headwords(hi)
+                    if heads.len() == 0 { continue }
+                    v.col_ix(hi, ui.Box { gap: 12.0 }) { mut v =>
+                        // The shorter words that start at the same place.
+                        if hi > 0 { v.text("also", "Also starting here: ${l.hits[hi].text}", also) }
+                        for wi in 0..heads.len() {
+                            v.col_ix(wi, ui.Box { gap: 3.0 }) { mut v =>
+                                v.row("top", ui.Box { gap: 10.0, align: .End }) { mut v =>
+                                    v.text("term", heads[wi].term, term)
+                                    if !heads[wi].reading.is_empty() { v.text("reading", heads[wi].reading, reading) }
+                                    v.space()
+                                    if !heads[wi].kind.is_empty() { v.text("kind", heads[wi].kind, kind) }
+                                }
+                                for si in 0..heads[wi].senses.len() {
+                                    let number: str = if heads[wi].senses.len() > 1 { "${si + 1}. " } else { "" }
+                                    v.text_box("m$si", "$number${heads[wi].senses[si].meaning}", .Fixed(inner - 16.0), .Hug, meaning)
+                                    if !heads[wi].senses[si].notes.is_empty() {
+                                        v.text_box("n$si", clipped(heads[wi].senses[si].notes, 150), .Fixed(inner - 16.0), .Hug, remark)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !l.note.is_empty() { v.text_box("note", l.note, .Fixed(inner), .Hug, warn) }
+        }
+        v.row("acts", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            if l.word().is_some() {
+                if l.saved {
+                    v.button_styled("keep", "★ Saved · S to forget", kept, Msg.Keep)
+                } else {
+                    v.button_styled("keep", "☆ Save word · S", keep, Msg.Keep)
+                }
+            }
+            v.space()
+            v.button_styled("close", "Close · Esc", close, Msg.CloseLookup)
+        }
+    }
+}
+
+/// The saved words, the ones that give the most trouble first.
+priv fn saved_list(s: App, mut v: ui.View<Msg>, wide: f32) {
+    let card = v.style(ui.Style {
+        bg: .Some(rgba(INK, 0.04))
+        border: .Some(rgba(INK, 0.10))
+        border_w: 1.0
+        radius: 14.0
+        pad: ui.Insets.xy(20.0, 12.0)
+    })
+    let word = v.style(ui.Style { color: .Some(rgb(INK)), font: jp(24.0) })
+    let reading = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: jp(15.0) })
+    let body = v.style(ui.Style { color: .Some(rgba(INK, 0.72)), font: jp(14.0) })
+    let from = v.style(ui.Style { color: .Some(rgba(INK, 0.42)), font: jp(13.0) })
+    let badge = v.style(ui.Style { color: .Some(rgb(0xe5c07b)), font: latin(13.0) })
+    let forget = small_button(mut v)
+    v.col("saved", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.text("h", "Saved words · ${s.saved.len()}", heading_style(mut v))
+        if s.saved.len() == 0 {
+            v.text_box("none", "No words yet. Open a story, click a word in a line of Japanese, and save it. The words you look up again most often are offered for your next story.", .Fixed(wide), .Hug, body)
+            return
+        }
+        v.text_box("how", "The words you looked up again most often come first. “Use my hardest words” on the home screen puts the first $PRACTISE_WORDS into a new story.", .Fixed(wide), .Hug, from)
+        v.scroll("list", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            for i in 0..s.saved.len() {
+                v.col_ix(i, ui.Box { gap: 4.0, style: card }) { mut v =>
+                    v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        v.text("word", s.saved[i].word, word)
+                        if !s.saved[i].reading.is_empty() { v.text("reading", s.saved[i].reading, reading) }
+                        v.space()
+                        if s.saved[i].lookups > 0 { v.text("count", "looked up again ${s.saved[i].lookups}×", badge) }
+                        v.button_styled("forget", "Forget", forget, Msg.Forget(i))
+                    }
+                    if !s.saved[i].meaning.is_empty() { v.text_box("meaning", s.saved[i].meaning, .Fixed(wide - 44.0), .Hug, body) }
+                    if !s.saved[i].sentence.is_empty() {
+                        let story: str = if s.saved[i].story.is_empty() { "" } else { "  ·  ${s.saved[i].story}" }
+                        v.text_box("from", "${s.saved[i].sentence}$story", .Fixed(wide - 44.0), .Hug, from)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The installed dictionaries, and the box that adds one.
+priv fn dictionaries(s: App, mut v: ui.View<Msg>) {
+    let inner = DICT_W - 2.0 * 24.0
+    let panel = v.style(ui.Style {
+        bg: .Some(rgba(INK, 0.04))
+        border: .Some(rgba(INK, 0.10))
+        border_w: 1.0
+        radius: 18.0
+        pad: ui.Insets.all(24.0)
+    })
+    let box = v.style(ui.Style {
+        bg: .Some(rgba(NIGHT, 0.9))
+        border: .Some(rgba(INK, 0.22))
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        color: .Some(rgb(INK))
+        font: jp(15.0)
+    })
+    let spec = ui.FieldSpec { h: .Fixed(42.0), font: .Some(jp(15.0)), style: box }
+    let title = v.style(ui.Style { color: .Some(rgb(INK)), font: jp(16.0) })
+    let body = v.style(ui.Style { color: .Some(rgba(INK, 0.62)), font: jp(13.5) })
+    let label = label_style(mut v)
+    let remove = small_button(mut v)
+    v.col("dicts", ui.Box { w: .Fixed(DICT_W), h: .Fill, gap: 10.0, style: panel }) { mut v =>
+        v.text("h", "Dictionaries", heading_style(mut v))
+        if s.dicts.len() == 0 {
+            v.text_box("none", "None is installed, so a click on a word finds nothing yet.", .Fixed(inner), .Hug, body)
+        }
+        for i in 0..s.dicts.len() {
+            v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.col("about", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("title", s.dicts[i].title, title)
+                    v.text("size", "${grouped(s.dicts[i].entries)} entries", body)
+                }
+                v.button_styled("remove", "Remove", remove, Msg.RemoveDict(i))
+            }
+        }
+
+        v.spacer("g1", .Fixed(1.0), .Fixed(8.0))
+        v.text("add", "Add a dictionary", label)
+        // An empty label: the toolkit draws a field's label inside it as bright as typed text.
+        v.field("path", "", s.dict_path, spec, { move text => Msg.DictPath(text) })
+        v.text_box("eg", "The path of a dictionary in Yomitan's format (.zip). A free Japanese to English one is JMdict_english.zip, from github.com/yomidevs/jmdict-yomitan/releases.", .Fixed(inner), .Hug, body)
+        if s.importing is .Some(job) {
+            let name: str = std.path.file_name(job.file) catch {
+                std.NotFound { .. } => job.file.clone()
+            }
+            let busy = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: jp(15.0) })
+            v.text_box("busy", "Adding $name … ${job.seconds()} s", .Fixed(inner), .Hug, busy)
+        } else if s.dict_path.trim().is_empty() {
+            let idle = v.style(ui.Style {
+                bg: .Some(rgba(INK, 0.06))
+                radius: 10.0
+                pad: ui.Insets.xy(18.0, 9.0)
+                color: .Some(rgba(INK, 0.35))
+                font: latin(15.0)
+            })
+            v.row("idle", ui.Box { w: .Hug }) { mut v => v.text("label", "Add dictionary", idle) }
+        } else {
+            let go = v.style(ui.Style {
+                bg: .Some(rgba(ACCENT, 0.85))
+                hover_bg: .Some(rgb(ACCENT))
+                radius: 10.0
+                pad: ui.Insets.xy(18.0, 9.0)
+                color: .Some(rgb(NIGHT))
+                font: latin(15.0)
+            })
+            v.row("go", ui.Box { w: .Hug }) { mut v => v.button_styled("import", "Add dictionary", go, Msg.Import) }
+        }
+        if !s.words_note.is_empty() {
+            let note = v.style(ui.Style {
+                bg: .Some(rgba(0xe5c07b, 0.12))
+                border: .Some(rgba(0xe5c07b, 0.5))
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.xy(14.0, 10.0)
+                color: .Some(rgb(0xf0d9a0))
+                font: jp(14.0)
+            })
+            v.col("note", ui.Box { style: note }) { mut v =>
+                v.text_box("text", s.words_note, .Fixed(inner - 30.0), .Hug, ui.StyleId.none())
+            }
+        }
+    }
+}
+
+priv fn words_screen(s: App, mut v: ui.View<Msg>, w: f32) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
+    if s.importing.is_none() && !s.dict_path.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Import) }
+    let name = v.style(ui.Style { color: .Some(rgb(INK)), font: latin(30.0) })
+    let back = small_button(mut v)
+    v.col("words", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets { left: EDGE, right: EDGE, top: 34.0, bottom: 34.0 } }) { mut v =>
+        v.row("head", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+            v.text("name", "Your words", name)
+            v.space()
+            v.button_styled("back", "Back to stories · Esc", back, Msg.Back)
+        }
+        v.row("body", ui.Box { h: .Fill, gap: GUTTER }) { mut v =>
+            saved_list(s, mut v, w - 2.0 * EDGE - DICT_W - GUTTER)
+            dictionaries(s, mut v)
+        }
+    }
+}

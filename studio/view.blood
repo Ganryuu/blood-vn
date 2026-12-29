@@ -60,7 +60,11 @@ priv fn character_name(s: Book, who: str) -> str {
 }
 
 /// Marked-up Japanese text, wrapped to `max_w`, with readings above the words that show one.
-priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: Book, text: str, size: f32, color: ui.Color, max_w: f32) {
+///
+/// With `pick`, every character is a thing to click: a click looks up the word that starts
+/// there, and the word last looked up is lit. The text is then laid out a character at a time,
+/// where otherwise neighbours with no reading are drawn as one run.
+priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: Book, text: str, size: f32, color: ui.Color, max_w: f32, pick: bool) {
     let segs = vn.jp.parse_lenient(text)
     let ps = vn.jp.pieces(segs, s.readings, s.level, s.table)
     let base_font = jp(size)
@@ -71,14 +75,24 @@ priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: Book, text: str, size: f32, 
         p.w = if bw > rw { bw } else { rw }
     }
     let with_ruby = vn.jp.any_ruby(ps)
-    let lines = vn.jp.wrap(ps, max_w)
+    let lines = if pick { vn.jp.wrap_apart(ps, max_w) } else { vn.jp.wrap(ps, max_w) }
     let base_style = v.style(ui.Style { color: .Some(color), font: base_font })
     let ruby_style = v.style(ui.Style { color: .Some(color.with_alpha(0.82)), font: ruby_font })
+    let inviting = v.style(ui.Style { hover_bg: .Some(rgba(ACCENT, 0.24)), pressed_bg: .Some(rgba(ACCENT, 0.40)), radius: 5.0 })
+    let lit = v.style(ui.Style { bg: .Some(rgba(ACCENT, 0.30)), hover_bg: .Some(rgba(ACCENT, 0.40)) })
     v.col(key, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
         for li in 0..lines.len() {
             v.row_ix(li, ui.Box { w: .Hug, align: .End }) { mut v =>
                 for pi in 0..lines[li].len() {
-                    v.col_ix(pi, ui.Box { w: .Hug, align: .Center }) { mut v =>
+                    let at = lines[li][pi].at
+                    let can = pick && pointable(lines[li][pi].base)
+                    let found = pick && match s.lookup {
+                        .Some(l) => l.covers(at, vn.jp.char_count(lines[li][pi].base))
+                        .None => false
+                    }
+                    let cell: ui.StyleId = if found { lit } else if can { inviting } else { ui.StyleId.none() }
+                    v.col_ix(pi, ui.Box { w: .Hug, align: .Center, style: cell }) { mut v =>
+                        if can { v.on_click(Msg.Lookup(at)) }
                         if with_ruby {
                             let reading: str = if lines[li][pi].ruby.is_empty() { " " } else { lines[li][pi].ruby.clone() }
                             v.text("r", reading, ruby_style)
@@ -161,7 +175,7 @@ priv fn hint_bar(s: Book, mut v: ui.View<Msg>) {
     v.row("hints", ui.Box { align: .Center, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
         v.text("story", vn.jp.strip(s.story.title), title)
         v.space()
-        v.text("keys", "Space next · E English · F ${s.readings.label()} · Esc title", small)
+        v.text("keys", "Click a word to look it up · Space next · E English · F ${s.readings.label()} · Esc title", small)
     }
 }
 
@@ -177,7 +191,7 @@ priv fn dialogue(s: Book, mut v: ui.View<Msg>, w: f32) {
     let inner = w - 2.0 * 40.0 - 2.0 * 34.0
     v.col("panel", ui.Box { gap: 10.0, min_h: 176.0, style: panel }) { mut v =>
         if s.player.phase == vn.play.Phase.Choice && !s.player.prompt.is_empty() {
-            ruby_text(mut v, "prompt", s, s.player.prompt, 26.0, rgb(INK), inner)
+            ruby_text(mut v, "prompt", s, s.player.prompt, 26.0, rgb(INK), inner, true)
             if s.show_en && !s.player.prompt_en.is_empty() {
                 v.text("prompt_en", s.player.prompt_en, v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(17.0) }))
             }
@@ -189,7 +203,7 @@ priv fn dialogue(s: Book, mut v: ui.View<Msg>, w: f32) {
             v.text("who", vn.jp.strip(character_name(s, line.who)), plate)
         }
         let ink: u32 = if line.who.is_empty() { 0xdfe5f0 } else { INK }
-        ruby_text(mut v, "line", s, line.text, 30.0, rgb(ink), inner)
+        ruby_text(mut v, "line", s, line.text, 30.0, rgb(ink), inner, true)
         if s.show_en && !line.en.is_empty() {
             v.text_box("en", line.en, .Fixed(inner), .Hug, v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(17.0) }))
         }
@@ -207,7 +221,10 @@ priv fn dialogue(s: Book, mut v: ui.View<Msg>, w: f32) {
 }
 
 priv fn choices(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let wide: f32 = if w < 900.0 { w - 120.0 } else { 760.0 }
+    // A looked-up word takes the right of the stage; the options move over beside it.
+    let taken: f32 = if s.lookup.is_some() { LOOKUP_W + 56.0 } else { 0.0 }
+    let room = w - taken
+    let wide: f32 = if room < 900.0 { room - 120.0 } else { 760.0 }
     // Solid, so the characters standing behind the options do not show through them.
     let option = v.style(ui.Style {
         bg: .Some(rgb(0x0e1219))
@@ -220,13 +237,13 @@ priv fn choices(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
     })
     let english = v.style(ui.Style { color: .Some(rgb(MUTED)), font: latin(15.0) })
     let number = v.style(ui.Style { color: .Some(rgb(ACCENT)), font: latin(18.0) })
-    v.col("choices", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 14.0, pad: ui.Insets { bottom: h * 0.22 } }) { mut v =>
+    v.col("choices", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 14.0, pad: ui.Insets { bottom: h * 0.22, right: taken } }) { mut v =>
         for i in 0..s.player.picks.len() {
             v.row_ix(i, ui.Box { w: .Fixed(wide), gap: 18.0, align: .Center, style: option }) { mut v =>
                 v.on_click(Msg.Pick(i))
                 v.text("n", "${i + 1}", number)
                 v.col("text", ui.Box { gap: 4.0 }) { mut v =>
-                    ruby_text(mut v, "jp", s, s.player.picks[i].text, 24.0, rgb(INK), wide - 110.0)
+                    ruby_text(mut v, "jp", s, s.player.picks[i].text, 24.0, rgb(INK), wide - 110.0, false)
                     if s.show_en && !s.player.picks[i].en.is_empty() { v.text("en", s.player.picks[i].en, english) }
                 }
             }
@@ -257,7 +274,7 @@ priv fn ending(s: Book, mut v: ui.View<Msg>, w: f32) {
     })
     v.col("ending", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 18.0, style: veil }) { mut v =>
         v.text("label", "ENDING · ${e.kind}", label)
-        ruby_text(mut v, "title", s, e.title, 52.0, rgb(INK), w - 160.0)
+        ruby_text(mut v, "title", s, e.title, 52.0, rgb(INK), w - 160.0, false)
         if !e.summary.is_empty() { v.text_box("summary", e.summary, .Fixed(560.0), .Hug, summary) }
         v.button_styled("again", "Back to the title", button, Msg.Back)
     }
@@ -267,9 +284,17 @@ priv fn reading_screen(s: Book, mut v: ui.View<Msg>, w: f32, h: f32) {
     backdrop(s, mut v, w, h)
     actors(s, mut v, h)
     v.col("hud", ui.Box { h: .Fill, pad: ui.Insets { left: 40.0, right: 40.0, bottom: 28.0 } }) { mut v =>
-        v.on_click(Msg.Advance)
+        v.on_click(Msg.Tap)
         hint_bar(s, mut v)
-        v.space()
+        if s.lookup is .Some(found) {
+            // Between the hints and the dialogue, on the right, as tall as the room there is.
+            v.row("mid", ui.Box { h: .Fill, pad: ui.Insets { top: 4.0, bottom: 14.0 } }) { mut v =>
+                v.space()
+                lookup_panel(found, mut v)
+            }
+        } else {
+            v.space()
+        }
         if s.player.phase != vn.play.Phase.Ended { dialogue(s, mut v, w) }
     }
     if s.player.phase == vn.play.Phase.Choice { choices(s, mut v, w, h) }
@@ -302,7 +327,7 @@ priv fn title_screen(s: Book, mut v: ui.View<Msg>, w: f32) {
     let lines = s.story.scenes.len()
     v.col("title", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 16.0, style: v.style(ui.Style { bg: .Some(rgb(NIGHT)) }) }) { mut v =>
         v.text("badge", "JLPT ${s.level.name()} · $lines scenes · ${s.story.endings.len()} endings", badge)
-        ruby_text(mut v, "name", s, s.story.title, 60.0, rgb(INK), w - 160.0)
+        ruby_text(mut v, "name", s, s.story.title, 60.0, rgb(INK), w - 160.0, false)
         if !s.story.title_en.is_empty() { v.text("name_en", s.story.title_en, english) }
         if !s.story.synopsis.is_empty() { v.text_box("synopsis", s.story.synopsis, .Fixed(wide), .Hug, body) }
         v.spacer("gap", .Fixed(1.0), .Fixed(14.0))
@@ -311,7 +336,7 @@ priv fn title_screen(s: Book, mut v: ui.View<Msg>, w: f32) {
                 v.on_click(Msg.Begin(i))
                 v.text("n", "${i + 1}", number)
                 let label: str = if s.story.starts[i].title.is_empty() { s.story.starts[i].id.clone() } else { s.story.starts[i].title.clone() }
-                ruby_text(mut v, "label", s, label, 24.0, rgb(INK), 320.0)
+                ruby_text(mut v, "label", s, label, 24.0, rgb(INK), 320.0, false)
             }
         }
         v.text("hint", "Press a number to begin · F ${s.readings.label()} · Esc library · Q quit", hint)
@@ -326,6 +351,7 @@ priv fn story_keys(s: Book, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'e' }, none, Msg.ToggleEnglish)
     v.key(ui.KeyIn.Char { ch: 'f' }, none, Msg.CycleReadings)
     v.key(ui.KeyIn.Char { ch: 'q' }, none, Msg.Quit)
+    if s.lookup.is_some() { v.key(ui.KeyIn.Char { ch: 's' }, none, Msg.Keep) }
     for n in 0..9u64 {
         if s.number_key(n) is .Some(msg) {
             let digit: u32 = '1'
@@ -356,6 +382,8 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             story_screen(b, mut v, w, h)
         } else if s.screen == Screen.Writing && s.writing is .Some(job) {
             writing_screen(job, mut v, w)
+        } else if s.screen == Screen.Words {
+            words_screen(s, mut v, w)
         } else {
             home_screen(s, mut v, w, h)
         }

@@ -18,6 +18,8 @@ pub struct Book {
     pub pictures: Map<str, ui.ImageId>
     /// Something the reader should know, such as a story that cannot go on. "" when all is well.
     pub problem: str = ""
+    /// The word the reader clicked in the line on screen, while its entries are shown.
+    pub lookup: Option<Lookup> = .None
 }
 
 /// `story`, opened at its title page.
@@ -27,6 +29,18 @@ pub fn Book.open(move story: vn.story.Story, folder: str) -> Book fails { vn.pla
     let player = vn.play.Player.begin(story.clone(), first)?
     let level = vn.jp.Level.from_name(story.level) ?? vn.jp.Level.N4
     Book { folder: folder.clone(), story, table: vn.jp.Kanji.standard(), level, player, pictures: Map.new() }
+}
+
+/// The Japanese the reader can click words in: the question at a choice, else the line being
+/// said. With its markup. "" when neither is on screen.
+pub fn Book.shown_text(b: Book) -> str {
+    if b.page != Page.Reading { return "" }
+    if b.player.phase == vn.play.Phase.Choice && !b.player.prompt.is_empty() { return b.player.prompt.clone() }
+    if b.player.phase == vn.play.Phase.Ended { return "" }
+    match b.player.line {
+        .Some(l) => l.text.clone()
+        .None => ""
+    }
 }
 
 /// Begins reading from the start at index `i`.
@@ -79,14 +93,39 @@ pub fn Book.number_key(b: Book, n: u64) -> Option<Msg> {
 
 /// Applies a message meant for an open story. False when the story has no use for it, which for
 /// `Back` means the reader is already at the title page.
+///
+/// A looked-up word belongs to the line it was clicked in: moving on closes it, a click on the
+/// stage or `Back` closes it and does nothing else.
 pub fn Book.apply(mut b: Book, msg: Msg) -> bool {
     match msg {
-        .Begin(i) => b.begin(i)
-        .Advance => b.advance()
-        .Pick(n) => b.pick(n)
+        .Begin(i) => {
+            b.lookup = .None
+            b.begin(i)
+        }
+        .Advance => {
+            b.lookup = .None
+            b.advance()
+        }
+        .Tap => {
+            if b.lookup.is_some() {
+                b.lookup = .None
+            } else {
+                b.advance()
+            }
+        }
+        .Pick(n) => {
+            b.lookup = .None
+            b.pick(n)
+        }
+        .CloseLookup => b.lookup = .None
+        .Stay => {}
         .ToggleEnglish => b.show_en = !b.show_en
         .CycleReadings => b.readings = b.readings.next()
         .Back => {
+            if b.lookup.is_some() {
+                b.lookup = .None
+                return true
+            }
             if b.page != Page.Reading { return false }
             b.page = Page.Title
         }

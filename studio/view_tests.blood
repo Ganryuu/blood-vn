@@ -1,0 +1,98 @@
+/// Clicks sent through the real drawing code, in a scene with no window.
+namespace studio
+
+/// The app, and every message its screen sent, in order.
+priv struct Probe {
+    app: App
+    got: Vec<Msg>
+}
+
+priv fn probe_draw(p: Probe, mut v: ui.View<Msg>) {
+    draw(p.app, mut v)
+}
+
+priv fn probe_on(mut p: Probe, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    p.got.push(msg)
+    cmds
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut p: Probe, x: f32, y: f32) {
+    w.input_with(mut p, .Move { x, y }, probe_draw, probe_on)
+    w.input_with(mut p, .Down { x, y }, probe_draw, probe_on)
+    w.input_with(mut p, .Up { x, y }, probe_draw, probe_on)
+}
+
+/// Clicks every few points of the rectangle from (`x0`, `y0`) to (`x1`, `y1`).
+priv fn sweep(mut w: ui.Scene<Msg>, mut p: Probe, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            click(mut w, mut p, x, y)
+            x += 5.0
+        }
+        y += 7.0
+    }
+}
+
+/// The tiny story on its first line, 夜。工場は静かだ。, in a scene the size of the app's window.
+priv fn staged() -> Probe fails { std.json.Bad, vn.play.Stuck } {
+    let app = App.new("stories")
+    let book = Book.open(vn.story.from_json(vn.story.tiny_json())?, "stories/tiny")?
+    app.show(move book)
+    app.apply(Msg.Begin(0))
+    Probe { app, got: [] }
+}
+
+test "a click on a character of the line asks for the word there, and the stage around it is a tap" {
+    let p = staged()?
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 720.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+
+    // The dialogue panel is at the foot of the stage.
+    sweep(mut w, mut p, 60.0, 480.0, 700.0, 700.0)
+    let asked: Vec<u64> = []
+    for m in p.got {
+        if m is .Lookup(at) && !asked.contains(at) { asked.push(at) }
+    }
+    asked.sort()
+    // Every character but the two full stops, at 1 and 8. 工場 is written with one reading over
+    // both characters, so it is one thing to click, and a click on either asks from its start.
+    std.test.assert_msg(asked == [0, 2, 4, 5, 6, 7], "asked for $asked")
+    assert p.got.contains(Msg.Tap)
+
+    p.got.clear()
+    click(mut w, mut p, 400.0, 250.0)
+    assert p.got == [Msg.Tap]
+}
+
+test "a looked-up word opens a panel whose buttons save and close, and a click on it is not a tap" {
+    let p = staged()?
+    let .Some(book) = p.app.book.take() else {
+        assert false
+        return
+    }
+    book.lookup = .Some(Lookup {
+        line: "夜。工場は静かだ。", at: 2,
+        hits: [words.Hit {
+            text: "工場", start: 6, len: 6, chars: 2, base: "工場", chain: [],
+            entries: [words.Entry { dict: "Tiny", term: "工場", reading: "こうじょう", tags: "n", glossary: ["factory; plant"] }],
+        }],
+    })
+    p.app.book = .Some(book)
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 720.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+
+    // The panel takes the right of the stage between the hints and the dialogue.
+    sweep(mut w, mut p, 830.0, 70.0, 1230.0, 470.0)
+    assert p.got.contains(Msg.Keep) && p.got.contains(Msg.CloseLookup) && p.got.contains(Msg.Stay)
+    assert !p.got.contains(Msg.Tap)
+
+    p.got.clear()
+    click(mut w, mut p, 300.0, 250.0)
+    assert p.got == [Msg.Tap]
+}

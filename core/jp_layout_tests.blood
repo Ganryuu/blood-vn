@@ -18,7 +18,7 @@ priv fn bases(line: Vec<Piece>) -> Vec<str> {
 test "hard mode shows a reading only where a kanji is above the level" {
     let ps = measured("{敵|てき}が{来|く}る", Readings.Hard)?
     assert ps[0] == Piece { base: "敵", ruby: "てき", w: 1.0 }
-    assert ps[2] == Piece { base: "来", ruby: "", w: 1.0 }
+    assert ps[2] == Piece { base: "来", ruby: "", w: 1.0, at: 2 }
     assert measured("{敵|てき}が{来|く}る", Readings.All)?[2].ruby == "く"
     assert !any_ruby(measured("{敵|てき}が{来|く}る", Readings.Hidden)?)
 }
@@ -48,6 +48,19 @@ test "a newline breaks and a space never starts a line" {
     assert lines.len() == 3
     assert bases(lines[1]) == ["うえ "]
     assert bases(lines[2]) == ["おか"]
+}
+
+test "pieces know where they start, and kept apart each character is its own" {
+    let ps = measured("{約束|やくそく}を{守|まも}る。\nね", Readings.All)?
+    assert ps.map({ p => p.at }) == [0, 2, 3, 4, 5, 6, 7]
+    let joined = wrap(ps, 100.0)
+    assert bases(joined[0]) == ["約束", "を", "守", "る。"]
+    assert joined[0][3].at == 4
+    let apart = wrap_apart(ps, 100.0)
+    assert bases(apart[0]) == ["約束", "を", "守", "る", "。"]
+    assert apart[0].map({ p => p.at }) == [0, 2, 3, 4, 5]
+    assert apart[1][0].at == 7
+    assert char_count("約束を") == 3
 }
 
 test "the reading mode cycles" {

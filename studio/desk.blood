@@ -1,0 +1,332 @@
+/// The parts of the app that touch the dictionaries and the saved words on disk: looking a
+/// clicked word up, saving and forgetting words, and adding or removing a dictionary.
+namespace studio
+
+/// How long adding a dictionary may take, in seconds.
+priv const IMPORT_TIMEOUT_S: u64 = 900
+
+/// Seconds since 1970.
+pub fn unix_now() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
+}
+
+/// Opens the saved words, waiting up to half a second for another program to let go of them.
+/// The table is a database one program holds at a time, and an agent's tools use it too.
+priv fn open_saved(dir: str) -> words.Saved needs { std.sys.Fs, std.sys.Clock } fails { words.Problem } {
+    for _ in 0..20 {
+        match words.Saved.try_open(dir)? {
+            .Some(s) => return s
+            .None => std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+        }
+    }
+    words.Saved.open(dir)?
+}
+
+/// Every saved word, the ones that give the most trouble first. Reading does not create the table.
+priv fn read_saved(dir: str) -> Vec<words.SavedWord> needs { std.sys.Fs, std.sys.Clock } fails { words.Problem } {
+    let there = std.sys.Fs.exists(std.path.join(dir, "saved")) catch {
+        std.sys.IoError { .. } => false
+    }
+    if !there { return [] }
+    let t = open_saved(dir)?
+    defer t.close()?
+    let all = t.list()?
+    words.hardest(all, all.len())
+}
+
+/// Reads the saved words and the installed dictionaries again.
+pub fn refresh_words(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        s.dicts = words.installed(s.data)?
+        s.saved = read_saved(s.data)?
+    } catch {
+        words.Problem { message } => s.words_note = message
+    }
+}
+
+/// How far before a click to look for the start of the word it landed in, in characters.
+priv const LOOK_BACK: u64 = 7
+
+/// The scripts whose words are written without a break inside them: 1 for kanji, 2 for
+/// katakana, 0 for everything else.
+priv fn run_of(c: u32) -> u8 {
+    if vn.jp.is_kanji(c) || c == 0x3005 { return 1 }
+    if c >= 0x30A0 && c <= 0x30FF && c != 0x30FB { return 2 }
+    0
+}
+
+/// What the dictionaries have for the word at character `at` of `line`.
+///
+/// Yomitan reads the text under a cursor from that character on, and so does this: the longest
+/// word that starts at the click. A click is not a cursor, though, and often lands inside a
+/// word, so two things are added. In a run of katakana or of kanji, a longer word that starts
+/// earlier in the run and reaches the click wins: any character of ロボット finds ロボット, not
+/// the ボット that starts at its second. And when nothing starts at the click at all, the
+/// nearest earlier start whose word reaches it is taken. The lookup says where its word begins.
+priv fn find_word(data: str, line: str, at: u64) -> Lookup needs { std.sys.Fs } fails { words.Problem } {
+    let d = words.Dict.open(data)?
+    defer d.close()
+    if d.is_empty() { return Lookup { line: line.clone(), at, note: NO_DICTIONARY } }
+    let cs: Vec<u32> = []
+    for c: u32 in line.chars() { cs.push(c) }
+    if at >= cs.len() { return Lookup { line: line.clone(), at, note: NO_WORD } }
+    let hits = d.scan(line, words.char_offset(line, at))?
+    let from = at
+    let reach: u64 = if hits.len() > 0 { hits[0].chars } else { 0 }
+    let run = run_of(cs[at])
+    let back: u64 = 1
+    while run != 0 && back <= LOOK_BACK && back <= at && run_of(cs[at - back]) == run {
+        let earlier = d.scan(line, words.char_offset(line, at - back))?
+        if earlier.len() > 0 && earlier[0].chars > back && earlier[0].chars > reach {
+            reach = earlier[0].chars
+            hits = earlier
+            from = at - back
+        }
+        back += 1
+    }
+    back = 1
+    while hits.len() == 0 && back <= LOOK_BACK && back <= at {
+        let earlier = d.scan(line, words.char_offset(line, at - back))?
+        if earlier.len() > 0 && earlier[0].chars > back {
+            hits = earlier
+            from = at - back
+        }
+        back += 1
+    }
+    if hits.len() == 0 { return Lookup { line: line.clone(), at, note: NO_WORD } }
+    Lookup { line: line.clone(), at: from, hits }
+}
+
+/// Counts one more lookup of the saved word `word`. Says what went wrong, or "".
+priv fn count_lookup(mut s: App, word: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let t = open_saved(s.data)?
+        defer t.close()?
+        let _ = t.looked_up(word, unix_now())?
+        let all = t.list()?
+        s.saved = words.hardest(all, all.len())
+        ""
+    } catch {
+        words.Problem { message } => message
+    }
+}
+
+/// Looks up the word that starts at character `at` of the line on screen and shows it. A saved
+/// word looked up again is one that gives trouble, so the lookup is counted against it.
+pub fn look_up(mut s: App, at: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.screen != Screen.Story { return }
+    let .Some(book) = s.book.take() else { return }
+    let line = vn.jp.strip(book.shown_text())
+    if at < vn.jp.char_count(line) {
+        let found = find_word(s.data, line, at) catch {
+            words.Problem { message } => Lookup { line: line.clone(), at, note: message }
+        }
+        if found.word() is .Some(w) && s.is_saved(w.word) {
+            found.saved = true
+            found.note = count_lookup(mut s, w.word)
+        }
+        book.lookup = .Some(found)
+    }
+    s.book = .Some(book)
+}
+
+/// The last part of a story's folder, which is how a saved word remembers where it came from.
+priv fn folder_name(folder: str) -> str {
+    std.path.file_name(folder) catch {
+        std.NotFound { .. } => folder.clone()
+    }
+}
+
+/// Saves the looked-up word, or forgets it when it is saved already.
+pub fn keep(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    if s.screen != Screen.Story { return }
+    let .Some(book) = s.book.take() else { return }
+    let .Some(found) = book.lookup.take() else {
+        s.book = .Some(book)
+        return
+    }
+    if found.word() is .Some(w) {
+        let story = folder_name(book.folder)
+        let wrong: str = try {
+            let t = open_saved(s.data)?
+            defer t.close()?
+            if found.saved {
+                let _ = t.remove(w.word)?
+            } else {
+                let _ = t.save(words.SavedWord { story, saved_at: unix_now(), ..w })?
+            }
+            let all = t.list()?
+            s.saved = words.hardest(all, all.len())
+            ""
+        } catch {
+            words.Problem { message } => message
+        }
+        if wrong.is_empty() { found.saved = !found.saved }
+        found.note = wrong
+    }
+    book.lookup = .Some(found)
+    s.book = .Some(book)
+}
+
+/// Forgets the saved word at place `i` of the list on the words screen.
+pub fn forget(mut s: App, i: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.screen != Screen.Words || i >= s.saved.len() { return }
+    let word = s.saved[i].word.clone()
+    try {
+        let t = open_saved(s.data)?
+        defer t.close()?
+        let _ = t.remove(word)?
+        let all = t.list()?
+        s.saved = words.hardest(all, all.len())
+        s.words_note = ""
+    } catch {
+        words.Problem { message } => s.words_note = message
+    }
+}
+
+/// Removes the installed dictionary at place `i` of the list on the words screen.
+pub fn remove_dictionary(mut s: App, i: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.screen != Screen.Words || i >= s.dicts.len() || s.importing.is_some() { return }
+    let title = s.dicts[i].title.clone()
+    try {
+        let _ = words.remove_dict(s.data, s.dicts[i].name)?
+        s.words_note = "Removed $title."
+    } catch {
+        words.Problem { message } => s.words_note = message
+    }
+    refresh_words(mut s)
+}
+
+/// A path as people paste it: without the quotes or the `file://` a file manager adds, and with
+/// a leading `~/` as the home folder.
+pub fn clean_path(typed: str, home: str) -> str {
+    let t: str = typed.trim().clone()
+    let n = t.len()
+    if n >= 2 && ((t.byte(0) == '\'' && t.byte(n - 1) == '\'') || (t.byte(0) == '"' && t.byte(n - 1) == '"')) {
+        t = t[1..(n - 1)].trim().clone()
+    }
+    if t.starts_with("file://") { t = t[7..].clone() }
+    if t == "~" { return home.clone() }
+    if t.starts_with("~/") && !home.is_empty() {
+        let rest: str = t[2..].clone()
+        return std.path.join(home, rest)
+    }
+    t
+}
+
+/// This program's own file, for running a second copy of it.
+priv fn own_program() -> Option<str> needs { std.sys.Fs } {
+    let path = std.sys.Fs.read_link("/proc/self/exe") catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(path)
+}
+
+/// Starts adding the dictionary at the typed path. The work is done by a second copy of this
+/// program (`blood-vn --import-dictionary FILE`), started the way an agent is and looked at on
+/// the same timer, so the window keeps drawing however large the dictionary is.
+pub fn begin_import(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if s.screen != Screen.Words || s.importing.is_some() { return }
+    if running.is_some() {
+        s.words_note = "A story is being written. Add the dictionary when it is done."
+        return
+    }
+    let typed = clean_path(s.dict_path, std.sys.Env.var_non_empty("HOME") ?? "")
+    if typed.is_empty() {
+        s.words_note = "Type or paste the path of a dictionary file first."
+        return
+    }
+    // `resolve` makes the path whole, and is content with a file that is not there.
+    let found: Option<str> = try {
+        let whole = std.sys.Fs.resolve(typed)?
+        if std.sys.Fs.exists(whole)? { .Some(whole) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(file) = found else {
+        s.words_note = "There is no file at $typed."
+        return
+    }
+    let .Some(program) = own_program() else {
+        s.words_note = "This program could not find its own file to run the import with. Use `blood-vn-words import` instead."
+        return
+    }
+    std.sys.Fs.make_dir_all(s.data) catch {
+        std.sys.IoError { .. } => {
+            s.words_note = "The folder ${s.data} could not be made."
+            return
+        }
+    }
+    let helper = agents.Agent {
+        id: "import", name: "The import", program, args: ["--import-dictionary", "{prompt}", "--data", "{dir}"], basis: "checked",
+    }
+    let started = agents.start(helper, file, s.data, IMPORT_TIMEOUT_S) catch {
+        agents.Failed { why, .. } => {
+            s.words_note = "The import could not begin: $why"
+            return
+        }
+    }
+    seat(mut running, move started)
+    let now = std.sys.Clock.now()
+    s.importing = .Some(Importing { file, began_ns: now, now_ns: now })
+    s.words_note = ""
+}
+
+/// What the import itself said went wrong, without the name of the program that said it.
+priv fn import_trouble(why: str) -> str {
+    let at = why.find("failed: ") catch {
+        std.NotFound { .. } => return why.clone()
+    }
+    why[(at + 8)..].trim().clone()
+}
+
+/// Looks at the dictionary being added. When it is done, says what was added or why not.
+pub fn poll_import(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(job) = s.importing.take() else { return }
+    job.now_ns = std.sys.Clock.now()
+    let .Some(helper) = running.take() else {
+        s.words_note = "The import stopped before it finished."
+        return
+    }
+    if !helper.finished() {
+        seat(mut running, move helper)
+        s.importing = .Some(job)
+        return
+    }
+    let said = helper.reply() catch {
+        agents.Failed { why, .. } => {
+            s.words_note = "The dictionary was not added. ${import_trouble(why)}"
+            return
+        }
+    }
+    s.dict_path = ""
+    refresh_words(mut s)
+    s.words_note = said.trim()
+}
+
+/// Waits for the dictionary being added, looking ten times a second. For scripts and tests.
+pub fn wait_import(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    while s.importing.is_some() {
+        poll_import(mut s, mut running)
+        if s.importing.is_some() { std.time.sleep(std.time.millis(100)) }
+    }
+}
+
+/// `n` with a comma between each three digits: 530128 is "530,128".
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out: str = ""
+    let len = digits.len()
+    for i in 0..len {
+        if i > 0 && (len - i) % 3 == 0 { out.push(",") }
+        out.push_byte(digits.byte(i) & 127)
+    }
+    out
+}
+
+/// Adds the dictionary in `file` to the data folder `data` and says what was added. This is what
+/// `blood-vn --import-dictionary FILE` does, with no window.
+pub fn import_dictionary(file: str, data: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { words.Problem } {
+    let info = words.import_zip(data, file, words.ImportOptions { replace: true, now: unix_now() })?
+    "Added ${info.title}: ${grouped(info.entries)} entries."
+}

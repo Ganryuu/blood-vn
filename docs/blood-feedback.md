@@ -52,6 +52,16 @@ immaturity, not design.
   the tag" rows below were confirmed by running, not by reading.
 - **Upstream's tracker.** Thirteen of our findings were already there, most with a reproduction and
   several with a patch.
+- **A screen can be clicked in a test, with no window.** `ui.Scene.open`, `ui.FakeShell` and
+  `Scene.input_with` run pointer events through the app's real `draw` function, so
+  `studio/view_tests.blood` sweeps clicks over the stage and collects the messages they send. It
+  worked on the first attempt, and a real window under real clicks (xdotool on a private X
+  display) sent the same messages. A nested `on_click` winning over its parent's is tested
+  upstream, which is what let every character of a line be its own thing to click inside a stage
+  that is itself one.
+- **The linear rule caught a real leak in a test.** A `?` after a child-process handle was bound
+  could have left the process running on failure; the compiler refused the test until the
+  fallible setup came first.
 
 ## What we got wrong
 
@@ -126,6 +136,9 @@ No existing issue was found for it.
 | `blood profile --sample` needs `perf_event_paranoid` below 4 | The error message | `--heap-live` and `blood bench` were enough. |
 | No `Stdio.println`: writing to stdout can fail, so it is `write_out` | The compiler's hint | |
 | A raw string containing `"#` needs `r##"..."##` | Not in the guides | A one-line note in `blood guide language` would help. |
+| A `Dep` must grant every capability the dependency's package declares, whichever of its functions are called | `blood guide packages`; the error names the missing ones | `words` is a library and a command-line program in one package, so the app grants `.Stdio`, `.Env` and `.Clock` to a library that only reads files. Splitting each tool into a library package and a program package would let a dependent grant less. Worth asking upstream whether `caps` could be stated per entry point. |
+| A `priv` function's bare name is taken in every file of its namespace, test files included | `blood guide language`, "Definitions & visibility" | Two files each wanted a `priv fn scan`; one was renamed. The message names both files. |
+| `std.sys.Fs.resolve` succeeds for a file that is not there; only the folders before it must exist | The doc comment on `Fs.resolve` | We used it as an existence check and started an import on a missing file; a test caught it. `Fs.exists` follows it now. |
 
 ## Leads not yet checked
 

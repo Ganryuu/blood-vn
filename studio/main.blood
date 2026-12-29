@@ -15,6 +15,9 @@ With no FOLDER, opens the library: ./stories when it exists, else ~/.local/share
 FOLDER is a story to open, or a folder of stories to use as the library.
 
   --library DIR    the folder new stories are saved in
+  --data DIR       the folder dictionaries and saved words are in (default: the same one
+                   blood-vn-words and blood-vn-tools use, ~/.local/share/blood-vn/words)
+  --dict FILE      fill in the path of a dictionary to add
   --prompt TEXT    fill in what to read          --level N5..N1    fill in the level
   --length NAME    short, medium or long         --words LIST      word:reading:meaning,...
   --agent ID       the agent to write with: claude, opencode, codex, agy, hermes
@@ -22,11 +25,13 @@ FOLDER is a story to open, or a folder of stories to use as the library.
                    and {dir} become the request and the story's folder; it must print the story
   --start ID       begin FOLDER's story at this start
   --script KEYS    press these keys before the window opens (g write, w wait, o0 open, ...)
-  --live-input     with --headless-render, act on the test input the window host sends"
+  --live-input     with --headless-render, act on the test input the window host sends
+
+  --import-dictionary FILE   add a dictionary in Yomitan's format and exit, with no window"
 
 /// Flags whose next argument is their value, ours and the window host's.
 priv fn takes_value(arg: str) -> bool {
-    for f in ["--library", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
+    for f in ["--library", "--data", "--dict", "--import-dictionary", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
         if arg == f { return true }
     }
     false
@@ -67,6 +72,14 @@ priv fn default_library() -> str needs { std.sys.Fs, std.sys.Env } {
     std.path.join(home, ".local/share/blood-vn/stories")
 }
 
+/// Where dictionaries and saved words are kept when no folder is named: the folder
+/// `blood-vn-words` and `blood-vn-tools` use, so the reader and an agent share one list.
+priv fn default_data() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(data) { return std.path.join(data, "blood-vn/words") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    std.path.join(home, ".local/share/blood-vn/words")
+}
+
 priv fn index_of(names: [str], name: str) -> Option<u64> {
     for i in 0..names.len() {
         if names[i].lower() == name.lower() { return .Some(i) }
@@ -97,6 +110,7 @@ priv fn prefill(mut s: App, args: Vec<str>) {
         s.writers = all
         s.form.writer = 0
     }
+    if flag_value(args, "--dict") is .Some(path) { s.dict_path = path }
     if flag_value(args, "--prompt") is .Some(text) { s.form.prompt = text }
     if flag_value(args, "--words") is .Some(text) { s.form.words = text }
     if flag_value(args, "--level") is .Some(name) && index_of(LEVELS, name) is .Some(i) { s.form.level = i }
@@ -154,6 +168,20 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
         }
         return 0
     }
+    let data: str = flag_value(args, "--data") ?? default_data()
+    // The app runs itself this way to add a dictionary while its window keeps drawing.
+    if flag_value(args, "--import-dictionary") is .Some(file) {
+        let said = import_dictionary(file, data) catch {
+            words.Problem { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            }
+        }
+        std.sys.Stdio.write_out("$said\n") catch {
+            std.sys.IoError { .. } => return 1
+        }
+        return 0
+    }
     let library: str = flag_value(args, "--library") ?? default_library()
     let opened: Option<str> = .None
     if operand(args) is .Some(arg) {
@@ -167,7 +195,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
     }
 
     let app = App.new(library)
+    app.data = data
     look_around(mut app)
+    refresh_words(mut app)
     prefill(mut app, args)
     let first: Option<u64> = .None
     if opened is .Some(folder) {
@@ -199,8 +229,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
                 mut app,
                 { s, mut sh =>
                     sh.window(ui.app.MAIN, "blood-vn", WIDTH, HEIGHT)
-                    // While a story is being written, look at the agent four times a second.
-                    if s.screen == Screen.Writing && !s.frozen { sh.every("agent", std.time.millis(250), Msg.Tick) }
+                    // While a story is being written or a dictionary added, look at the program
+                    // doing it four times a second.
+                    if (s.screen == Screen.Writing || s.importing.is_some()) && !s.frozen { sh.every("agent", std.time.millis(250), Msg.Tick) }
                 },
                 { _id, s, mut v => draw(s, mut v) },
                 { mut s, move msg, mut cmds =>

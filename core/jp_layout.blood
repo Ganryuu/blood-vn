@@ -36,6 +36,15 @@ pub struct Piece {
     pub base: str
     pub ruby: str = ""
     pub w: f32 = 0.0
+    /// Where `base` starts in the text without its markup, counted in characters.
+    pub at: u64 = 0
+}
+
+/// How many characters `text` has.
+pub fn char_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _c in text.chars() { n += 1 }
+    n
 }
 
 priv fn has_hard(base: str, level: Level, table: Kanji) -> bool {
@@ -49,9 +58,13 @@ priv fn has_hard(base: str, level: Level, table: Kanji) -> bool {
 /// Cuts text into pieces: a word with a reading is one piece, and every other character is its own.
 pub fn pieces(segs: Vec<Seg>, mode: Readings, level: Level, table: Kanji) -> Vec<Piece> {
     let out: Vec<Piece> = []
+    let at: u64 = 0
     for s in segs {
         if s.ruby.is_empty() {
-            for c: u32 in s.base.chars() { out.push(Piece { base: std.text.from_scalar(c) }) }
+            for c: u32 in s.base.chars() {
+                out.push(Piece { base: std.text.from_scalar(c), at })
+                at += 1
+            }
             continue
         }
         let show = match mode {
@@ -59,7 +72,8 @@ pub fn pieces(segs: Vec<Seg>, mode: Readings, level: Level, table: Kanji) -> Vec
             .Hidden => false
             .Hard => has_hard(s.base, level, table)
         }
-        out.push(Piece { base: s.base.clone(), ruby: if show { s.ruby.clone() } else { "" } })
+        out.push(Piece { base: s.base.clone(), ruby: if show { s.ruby.clone() } else { "" }, at })
+        at += char_count(s.base)
     }
     out
 }
@@ -77,13 +91,13 @@ priv fn may_not_start(base: str) -> bool {
     false
 }
 
-priv fn push_piece(mut line: Vec<Piece>, p: Piece) {
+priv fn push_piece(mut line: Vec<Piece>, p: Piece, join: bool) {
     let n = line.len()
-    if n > 0 && p.ruby.is_empty() && line[n - 1].ruby.is_empty() {
+    if join && n > 0 && p.ruby.is_empty() && line[n - 1].ruby.is_empty() {
         line[n - 1].base.push(p.base)
         line[n - 1].w += p.w
     } else {
-        line.push(Piece { base: p.base.clone(), ruby: p.ruby.clone(), w: p.w })
+        line.push(Piece { base: p.base.clone(), ruby: p.ruby.clone(), w: p.w, at: p.at })
     }
 }
 
@@ -91,6 +105,15 @@ priv fn push_piece(mut line: Vec<Piece>, p: Piece) {
 /// into one run. A line may run over rather than start with closing punctuation, and a "\n"
 /// always breaks.
 pub fn wrap(ps: Vec<Piece>, max_w: f32) -> Vec<Vec<Piece>> {
+    break_lines(ps, max_w, true)
+}
+
+/// `wrap` with every piece left on its own, so that each character can be pointed at.
+pub fn wrap_apart(ps: Vec<Piece>, max_w: f32) -> Vec<Vec<Piece>> {
+    break_lines(ps, max_w, false)
+}
+
+priv fn break_lines(ps: Vec<Piece>, max_w: f32, join: bool) -> Vec<Vec<Piece>> {
     let lines: Vec<Vec<Piece>> = []
     let line: Vec<Piece> = []
     let used: f32 = 0.0
@@ -107,7 +130,7 @@ pub fn wrap(ps: Vec<Piece>, max_w: f32) -> Vec<Vec<Piece>> {
             used = 0.0
         }
         if line.len() == 0 && (p.base == " " || p.base == "　") { continue }
-        push_piece(mut line, p)
+        push_piece(mut line, p, join)
         used += p.w
     }
     if line.len() > 0 { lines.push(line) }
