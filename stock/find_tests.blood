@@ -1,0 +1,197 @@
+namespace stock
+
+test "keywords are the plain words, lower case, without filler or repeats" {
+    assert keywords("A dark robot hangar at night, wide shot, no people", .Picture) == ["dark", "robot", "hangar", "night"]
+    assert keywords("Rain rain on a Window", .Effect) == ["rain", "window"]
+    assert keywords("ロボットの工場", .Picture).is_empty()
+    // "loop" and "music" say something to a sound library, and nothing to a picture library.
+    assert keywords("sad piano music loop", .Music) == ["sad", "piano", "music", "loop"]
+    assert keywords("metal door sound effect", .Effect) == ["metal", "door"]
+}
+
+test "queries go from exact to loose, and fall back on the description" {
+    assert queries("aircraft hangar night", "anything", .Picture) == ["aircraft hangar night", "hangar night", "aircraft hangar"]
+    assert queries("", "a quiet harbour town at dawn, seen from the hill above it", .Picture) == ["quiet harbour town", "harbour town", "quiet harbour"]
+    // The writer's own words are trusted further than a description: four of them, not three.
+    assert queries("old stone bridge river mist", "", .Picture)[0] == "old stone bridge river"
+    assert queries("rain", "", .Effect) == ["rain"]
+    assert queries("door slam", "", .Effect) == ["door slam", "slam", "door"]
+    assert queries("", "夜の町", .Picture).is_empty()
+}
+
+test "an address carries the query safely" {
+    assert encode("door slam") == "door%20slam"
+    assert encode("a&b=c/d\"") == "a%26b%3Dc%2Fd%22"
+    let pictures = openverse_url(.Picture, "aircraft hangar")
+    assert pictures.starts_with("https://api.openverse.org/v1/images/?format=json&q=aircraft%20hangar&")
+    assert pictures.contains("license=cc0,pdm,by,by-sa") && pictures.contains("aspect_ratio=wide")
+    let effects = openverse_url(.Effect, "door")
+    assert effects.starts_with("https://api.openverse.org/v1/audio/?") && effects.contains("length=shortest")
+    assert !effects.contains("by-sa")
+}
+
+test "a Freesound address asks for free licences and a fitting length, and hides its key in messages" {
+    let url = freesound_url(.Effect, "door slam", "sekret")
+    assert url.starts_with("https://freesound.org/apiv2/search/?format=json&query=door%20slam&filter=")
+    assert url.contains(encode("license:(\"Creative Commons 0\" OR \"Attribution\") duration:[0.1 TO 15]"))
+    assert url.contains("fields=id,name,url,license,username,duration,previews")
+    assert url.ends_with("&token=sekret")
+    assert freesound_url(.Music, "calm piano", "k").contains(encode("duration:[15 TO 360]"))
+    assert !without_key(url).contains("sekret")
+    assert without_key(url).ends_with("&token=...")
+    assert without_key("https://x/?token=abc&page=2") == "https://x/?token=...&page=2"
+    assert without_key("https://x/?q=1") == "https://x/?q=1"
+}
+
+/// An Openverse answer cut down from a real one: a Wikimedia photograph, an entry whose
+/// licence forbids changes, one marked mature, and one with most fields null.
+priv const PICTURES: str = r#"{"result_count":4,"page_count":1,"page_size":20,"page":1,"results":[
+{"id":"9eec4bc6","title":"D-ADBQ inside Maintenance Hangar","foreign_landing_url":"https://commons.wikimedia.org/w/index.php?curid=34886518","url":"https://upload.wikimedia.org/wikipedia/commons/4/4e/D-ADBQ_inside_Maintenance_Hangar.JPG","creator":"MARIUS-FFB","license":"by-sa","license_version":"4.0","provider":"wikimedia","category":null,"filesize":1439267,"filetype":"JPG","tags":[],"mature":false,"height":1944,"width":2592},
+{"id":"nd","title":"No changes","url":"https://example.org/nd.jpg","creator":"x","license":"by-nd","license_version":"2.0","filetype":"jpg","mature":false,"height":1000,"width":2000},
+{"id":"m","title":"Mature","url":"https://example.org/m.jpg","creator":"x","license":"cc0","license_version":"1.0","filetype":"jpg","mature":true,"height":1000,"width":2000},
+{"id":"bare","title":null,"url":"https://live.staticflickr.com/1/2_b.jpg","creator":null,"license":"cc0","license_version":"1.0","filesize":null,"filetype":null,"height":null,"width":null}
+]}"#
+
+test "an Openverse answer is read into what can be used" {
+    let finds = read_openverse(PICTURES)?
+    assert finds.len() == 2
+    assert finds[0] == Find {
+        url: "https://upload.wikimedia.org/wikipedia/commons/4/4e/D-ADBQ_inside_Maintenance_Hangar.JPG"
+        page: "https://commons.wikimedia.org/w/index.php?curid=34886518"
+        title: "D-ADBQ inside Maintenance Hangar"
+        author: "MARIUS-FFB"
+        license: "CC BY-SA 4.0"
+        via: "Openverse"
+        filetype: "jpg"
+        width: 2592
+        height: 1944
+        bytes: 1439267
+    }
+    assert finds[1].title == "" && finds[1].license == "CC0 1.0" && finds[1].width == 0
+    assert finds[0].suits(.Picture) && finds[1].suits(.Picture)
+}
+
+/// An Openverse sound that is hosted by Freesound, as Openverse gives it.
+priv const SOUNDS: str = r#"{"result_count":1,"results":[{"id":"bae79a22","title":"Door slam 1.wav","foreign_landing_url":"https://freesound.org/people/bennstir/sounds/80928","url":"https://cdn.freesound.org/previews/80/80928_16052-hq.mp3","creator":"bennstir","license":"by","license_version":"4.0","provider":"freesound","genres":null,"filesize":30630,"filetype":"mp3","alt_files":[{"url":"https://freesound.org/apiv2/sounds/80928/download/","filetype":"wav"}],"mature":false,"duration":1295,"bit_rate":128000,"sample_rate":null,"thumbnail":null}]}"#
+
+test "a Freesound preview found through Openverse is taken as Ogg, with the MP3 to fall back on" {
+    let finds = read_openverse(SOUNDS)?
+    assert finds.len() == 1
+    assert finds[0].url == "https://cdn.freesound.org/previews/80/80928_16052-hq.ogg"
+    assert finds[0].other == "https://cdn.freesound.org/previews/80/80928_16052-hq.mp3"
+    assert finds[0].filetype == "ogg" && finds[0].millis == 1295 && finds[0].license == "CC BY 4.0"
+    assert finds[0].suits(.Effect) && !finds[0].suits(.Music)
+}
+
+/// A Freesound answer in the shape its documentation gives, with the licence written both of
+/// the ways it has been seen: as a name and as an address.
+priv const FREESOUND: str = r#"{"count":3,"next":null,"previous":null,"results":[
+{"id":80928,"name":"Door slam 1.wav","url":"https://freesound.org/people/bennstir/sounds/80928/","license":"Attribution","username":"bennstir","duration":1.2954,"previews":{"preview-hq-mp3":"https://cdn.freesound.org/previews/80/80928_16052-hq.mp3","preview-hq-ogg":"https://cdn.freesound.org/previews/80/80928_16052-hq.ogg","preview-lq-mp3":"https://cdn.freesound.org/previews/80/80928_16052-lq.mp3","preview-lq-ogg":"https://cdn.freesound.org/previews/80/80928_16052-lq.ogg"}},
+{"id":2,"name":"Rain","url":"https://freesound.org/people/a/sounds/2/","license":"http://creativecommons.org/publicdomain/zero/1.0/","username":"a","duration":8.0,"previews":{"preview-hq-mp3":"https://cdn.freesound.org/previews/0/2_1-hq.mp3"}},
+{"id":3,"name":"Not for sale","url":"https://freesound.org/people/b/sounds/3/","license":"https://creativecommons.org/licenses/by-nc/4.0/","username":"b","duration":2.0,"previews":{"preview-hq-ogg":"https://cdn.freesound.org/previews/0/3_1-hq.ogg"}}
+]}"#
+
+test "a Freesound answer is read into its previews, without the non-commercial ones" {
+    let finds = read_freesound(FREESOUND)?
+    assert finds.len() == 2
+    assert finds[0].url.ends_with("80928_16052-hq.ogg") && finds[0].other.ends_with("80928_16052-hq.mp3")
+    assert finds[0].license == "CC BY" && finds[0].author == "bennstir" && finds[0].millis == 1295
+    assert finds[0].page == "https://freesound.org/people/bennstir/sounds/80928/" && finds[0].via == "Freesound"
+    assert finds[1].url.ends_with("-hq.mp3") && finds[1].other == "" && finds[1].license == "CC0 1.0" && finds[1].filetype == "mp3"
+}
+
+test "licences are named in short, and the ones that restrict use are refused" {
+    assert openverse_license("by", "4.0") == "CC BY 4.0"
+    assert openverse_license("by-sa", "") == "CC BY-SA"
+    assert openverse_license("pdm", "1.0") == "Public domain"
+    assert openverse_license("by-nc", "4.0") == "" && openverse_license("by-nd", "4.0") == ""
+    assert freesound_license("https://creativecommons.org/licenses/by/4.0/") == "CC BY 4.0"
+    assert freesound_license("Attribution NonCommercial") == ""
+    assert freesound_license("http://creativecommons.org/licenses/sampling+/1.0/") == ""
+    assert freesound_license("") == ""
+}
+
+test "a file suits by its size, shape and length" {
+    let wide = Find { url: "https://e/a.jpg", width: 1600, height: 900 }
+    assert wide.suits(.Picture)
+    assert !Find { url: "https://e/a.jpg", width: 800, height: 450 }.suits(.Picture)
+    assert !Find { url: "https://e/a.jpg", width: 1200, height: 1600 }.suits(.Picture)
+    assert !Find { url: "https://e/a.gif", filetype: "gif", width: 1600, height: 900 }.suits(.Picture)
+    assert !Find { url: "https://e/a.jpg", width: 1600, height: 900, bytes: 40000000 }.suits(.Picture)
+    assert Find { url: "https://e/a.ogg", millis: 90000 }.suits(.Music)
+    assert !Find { url: "https://e/a.ogg", millis: 90000 }.suits(.Effect)
+    assert !Find { url: "https://e/a.ogg", millis: 5000 }.suits(.Music)
+}
+
+test "a shortlist keeps the order, skips what does not suit and what is taken" {
+    let finds: Vec<Find> = [
+        Find { url: "https://e/small.jpg", width: 400, height: 225 },
+        Find { url: "https://e/one.jpg", width: 1600, height: 900 },
+        Find { url: "https://e/two.jpg", width: 1920, height: 1080 },
+        Find { url: "https://e/three.jpg", width: 1920, height: 1080 },
+    ]
+    let taken: Set<str> = Set.new()
+    taken.insert("https://e/one.jpg")
+    let short = shortlist(finds, .Picture, taken, 2)
+    assert short.len() == 2 && short[0].url == "https://e/two.jpg" && short[1].url == "https://e/three.jpg"
+}
+
+test "a Commons search asks for one kind of file" {
+    assert commons_search_url(.Picture, "aircraft hangar") == "https://commons.wikimedia.org/w/rest.php/v1/search/page?q=aircraft%20hangar%20filetype%3Abitmap&limit=12"
+    assert commons_search_url(.Music, "calm piano").contains("q=calm%20piano%20filetype%3Aaudio&")
+    let info = commons_info_url(["File:Hangar 11.jpg", "File:A & B.jpg"])
+    assert info.ends_with("&titles=File%3AHangar%2011.jpg%7CFile%3AA%20%26%20B.jpg")
+    assert info.contains("iiurlwidth=1920") && info.contains("formatversion=2")
+}
+
+/// A Commons search answer cut down from a real one.
+priv const COMMONS_HITS: str = r#"{"pages":[
+{"id":163221338,"key":"File:A_Nimitz_Sailor_Observes_the_Night_Sky_From_the_Hangar_Bay_(8842115).jpg","title":"File:A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115).jpg","excerpt":"Domain","matched_title":null,"anchor":null,"description":null,"thumbnail":{"mimetype":"image/jpeg","width":60,"height":40,"duration":null,"url":"//upload.wikimedia.org/x.jpg"}},
+{"id":90484251,"key":"File:Hangar_11.jpg","title":"File:Hangar 11.jpg","excerpt":"","thumbnail":null},
+{"id":5,"key":"Hangar","title":"Hangar","excerpt":"a gallery page, not a file"}
+]}"#
+
+/// What Commons says about those files, cut down from a real answer: one large photograph in
+/// the public domain, one small one under CC BY-SA, one that is missing, and a sound.
+priv const COMMONS_INFO: str = r#"{"batchcomplete":true,"query":{"normalized":[{"fromencoded":false,"from":"File:Hangar_11.jpg","to":"File:Hangar 11.jpg"}],"pages":[
+{"ns":6,"title":"File:Nope missing.jpg","missing":true,"imagerepository":""},
+{"pageid":90484251,"ns":6,"title":"File:Hangar 11.jpg","imagerepository":"local","imageinfo":[{"size":408574,"width":668,"height":501,"thumburl":"https://upload.wikimedia.org/wikipedia/commons/2/28/Hangar_11.jpg?utm_content=thumbnail_unscaled","thumbwidth":1920,"thumbheight":1440,"url":"https://upload.wikimedia.org/wikipedia/commons/2/28/Hangar_11.jpg?utm_content=original","descriptionurl":"https://commons.wikimedia.org/wiki/File:Hangar_11.jpg","extmetadata":{"ObjectName":{"value":"Hangar 11","source":"mediawiki-metadata"},"Artist":{"value":"<a href=\"//commons.wikimedia.org/w/index.php?title=User:X&amp;action=edit\" class=\"new\" title=\"User:אילן ארד (page does not exist)\">אילן ארד</a>","source":"commons-desc-page"},"LicenseShortName":{"value":"CC BY-SA 3.0","source":"commons-desc-page","hidden":""}},"mime":"image/jpeg"}]},
+{"pageid":163221338,"ns":6,"title":"File:A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115).jpg","imagerepository":"local","imageinfo":[{"size":2865676,"width":8256,"height":5504,"thumburl":"https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4f/A_Nimitz_Sailor.jpg/1920px-A_Nimitz_Sailor.jpg?utm_content=thumbnail","thumbwidth":1920,"thumbheight":1280,"url":"https://upload.wikimedia.org/wikipedia/commons/4/4f/A_Nimitz_Sailor.jpg?utm_content=original","descriptionurl":"https://commons.wikimedia.org/wiki/File:A_Nimitz_Sailor_Observes_the_Night_Sky_From_the_Hangar_Bay_(8842115).jpg","extmetadata":{"Artist":{"value":"Petty Officer 3rd Class Timothy Meyer","source":"commons-desc-page"},"LicenseShortName":{"value":"Public domain","source":"commons-desc-page","hidden":""}},"mime":"image/jpeg"}]},
+{"pageid":85709029,"ns":6,"title":"File:Slam closet door (Gravity Sound).wav","imagerepository":"local","imageinfo":[{"size":530988,"width":0,"height":0,"duration":2,"thumburl":"https://commons.wikimedia.org/w/resources/assets/file-type-icons/fileicon-ogg.png","url":"https://upload.wikimedia.org/wikipedia/commons/d/d2/Slam_closet_door_%28Gravity_Sound%29.wav?utm_content=original","descriptionurl":"https://commons.wikimedia.org/wiki/File:Slam_closet_door_(Gravity_Sound).wav","extmetadata":{"ObjectName":{"value":"Slam closet door (Gravity Sound)","source":"mediawiki-metadata"},"Artist":{"value":"<a rel=\"nofollow\" class=\"external text\" href=\"https://www.gravitysound.studio/\">Gravity Sound</a>","source":"commons-desc-page"},"LicenseShortName":{"value":"CC BY 4.0","source":"commons-desc-page","hidden":""}},"mime":"audio/wav"}]}
+]}}"#
+
+test "a Commons answer is read in the order of the search, with makers as plain text" {
+    let names = read_commons_search(COMMONS_HITS)?
+    assert names == ["File:A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115).jpg", "File:Hangar 11.jpg"]
+    names.push("File:Nope missing.jpg")
+    names.push("File:Slam closet door (Gravity Sound).wav")
+    let finds = read_commons_info(COMMONS_INFO, names)?
+    assert finds.len() == 3
+    // The large photograph comes as the copy Commons makes at 1920 wide, and keeps its real
+    // size for judging whether it will do.
+    assert finds[0].url == "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4f/A_Nimitz_Sailor.jpg/1920px-A_Nimitz_Sailor.jpg?utm_content=thumbnail"
+    assert finds[0].width == 8256 && finds[0].height == 5504 && finds[0].bytes == 0
+    assert finds[0].license == "Public domain" && finds[0].author == "Petty Officer 3rd Class Timothy Meyer"
+    assert finds[0].title == "A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115)"
+    assert finds[0].via == "Wikimedia Commons" && finds[0].suits(.Picture)
+    // The small one comes as it is, and is too small to use.
+    assert finds[1].url == "https://upload.wikimedia.org/wikipedia/commons/2/28/Hangar_11.jpg?utm_content=original"
+    assert finds[1].author == "אילן ארד" && finds[1].license == "CC BY-SA 3.0" && finds[1].title == "Hangar 11"
+    assert finds[1].page == "https://commons.wikimedia.org/wiki/File:Hangar_11.jpg" && !finds[1].suits(.Picture)
+    assert finds[2].filetype == "wav" && finds[2].millis == 2000 && finds[2].author == "Gravity Sound"
+    assert finds[2].suits(.Effect) && finds[2].bytes == 530988
+    // An answer with no files in it is no error.
+    assert read_commons_info("{\"batchcomplete\":true}", names)?.is_empty()
+}
+
+test "Commons licences and HTML are read plainly" {
+    assert commons_license("CC BY-SA 4.0") == "CC BY-SA 4.0"
+    assert commons_license("CC0") == "CC0 1.0"
+    assert commons_license("Public domain") == "Public domain"
+    assert commons_license("PD-USGov") == "Public domain"
+    assert commons_license("GFDL") == "" && commons_license("CC BY-NC 2.0") == "" && commons_license("") == ""
+    assert plain_text("<a href=\"x\">Gravity  Sound</a>\n studio") == "Gravity Sound studio"
+    assert plain_text("Tom &amp; Jerry&#039;s &quot;film&quot;") == "Tom & Jerry's \"film\""
+    assert plain_text("  山田 <b>太郎</b> ") == "山田 太郎"
+    assert plain_text("") == ""
+}

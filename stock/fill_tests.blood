@@ -1,0 +1,225 @@
+namespace stock
+
+/// A story that asks for a background, a sound and a track it does not have, has a sprite
+/// nobody can search for, and one background that is already there.
+priv const STORY: str = r#"{
+  "format": 1, "title": "{夜|よる}の{工場|こうじょう}", "level": "N4",
+  "assets": [
+    {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.png", "wanted": "a dark robot hangar at night", "search": "aircraft hangar night"},
+    {"id": "sfx_door", "kind": "sound", "path": "assets/sound/door.ogg", "wanted": "a heavy door slamming", "search": "door slam"},
+    {"id": "bgm_calm", "kind": "music", "path": "", "wanted": "calm piano", "search": "calm piano"},
+    {"id": "rin_neutral", "kind": "sprite", "path": "assets/sprite/rin.png", "wanted": "a girl in a flight suit"},
+    {"id": "bg_have", "kind": "background", "path": "assets/bg/have.jpg", "source": "made for this story", "license": "CC0"}
+  ],
+  "starts": [{"id": "s", "scene": "one"}],
+  "scenes": [{"id": "one", "beats": [{"do": "bg", "asset": "bg_hangar"}], "next": {"kind": "end", "ending": "e"}}],
+  "endings": [{"id": "e", "title": "{終|お}わり"}]
+}"#
+
+priv fn ogg_bytes() -> Vec<u8> {
+    std.bytes.of_str("OggS........a short stand-in for a sound")
+}
+
+priv fn seed(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(folder, "assets/bg"))?
+    std.sys.write_text(std.path.join(folder, "story.json"), STORY)?
+    std.sys.write_text(std.path.join(folder, "assets/bg/have.jpg"), "already here")?
+}
+
+test "a story is filled from what the services offer, and says where each file came from" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let jpeg = test_picture(2400, 1800)?
+        let asked: Vec<str> = []
+        let heard: Vec<str> = []
+        let out = fill(folder, Sources {},
+            { url, _limit =>
+                asked.push(url.clone())
+                if url.starts_with("https://api.openverse.org/v1/images/") {
+                    Reply { status: 200, body: std.bytes.of_str(PICTURES) }
+                } else if url.starts_with("https://api.openverse.org/v1/audio/") && url.contains("q=door") {
+                    Reply { status: 200, body: std.bytes.of_str(SOUNDS) }
+                } else if url.starts_with("https://api.openverse.org/v1/audio/") {
+                    Reply { status: 200, body: std.bytes.of_str("{\"results\":[]}") }
+                } else if url.starts_with("https://upload.wikimedia.org/") {
+                    Reply { status: 200, body: jpeg.clone() }
+                } else if url.ends_with("-hq.ogg") {
+                    // The Ogg is missing: the MP3 beside it has to do.
+                    Reply { status: 404 }
+                } else if url.ends_with("-hq.mp3") {
+                    Reply { status: 200, body: std.bytes.of_str("ID3.....a short stand-in for a sound") }
+                } else {
+                    Reply { error: "unexpected address" }
+                }
+            },
+            { p => heard.push("${p.at}/${p.of} ${p.id}") })?
+
+        assert heard == ["1/3 bg_hangar", "2/3 sfx_door", "3/3 bgm_calm"]
+        assert out.looked.len() == 3 && out.found() == 2
+        assert out.sentence() == "Found 2 of 3 pictures and sounds."
+        assert out.looked[0].found && out.looked[0].note == "\"D-ADBQ inside Maintenance Hangar\" by MARIUS-FFB, CC BY-SA 4.0"
+        assert out.looked[1].found
+        assert !out.looked[2].found && out.looked[2].note == "nothing was found for \"calm piano\""
+        assert out.warnings.is_empty()
+        // No key, so Freesound itself was never asked.
+        assert !asked.any({ u => u.starts_with("https://freesound.org/") })
+
+        let story = vn.story.from_json(std.sys.Fs.read_text(std.path.join(folder, "story.json"))?)?
+        let bg = story.asset("bg_hangar") ?? fail std.NotFound {}
+        assert bg.path == "assets/bg/bg_hangar.jpg" && bg.license == "CC BY-SA 4.0" && bg.author == "MARIUS-FFB"
+        assert bg.source == "https://commons.wikimedia.org/w/index.php?curid=34886518" && bg.title == "D-ADBQ inside Maintenance Hangar"
+        let picture = image.decode(std.sys.Fs.read(std.path.join(folder, bg.path))?, image.Caps.default())?
+        assert picture.w == 1920 && picture.h == 1080
+        let door = story.asset("sfx_door") ?? fail std.NotFound {}
+        // The file is saved as what it is, whatever ending the first address had.
+        assert door.path == "assets/sound/sfx_door.mp3" && door.license == "CC BY 4.0"
+        assert std.sys.Fs.read_text(std.path.join(folder, door.path))?.starts_with("ID3")
+        // What was not looked for is as it was.
+        let had = story.asset("bg_have") ?? fail std.NotFound {}
+        assert had.path == "assets/bg/have.jpg" && had.source == "made for this story"
+        let calm = story.asset("bgm_calm") ?? fail std.NotFound {}
+        assert calm.path == "" && calm.source == ""
+
+        let page = std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?
+        assert page.contains("- \"D-ADBQ inside Maintenance Hangar\" by MARIUS-FFB, CC BY-SA 4.0, https://commons.wikimedia.org/w/index.php?curid=34886518 (cut to 16:9 and resized)")
+        assert page.contains("- \"Door slam 1.wav\" by bennstir, CC BY 4.0, https://freesound.org/people/bennstir/sounds/80928")
+        assert page.contains("- bg_have, CC0, made for this story")
+        assert missing(story, folder) == 1
+    }
+}
+
+test "with a key Freesound is asked first, and a refused key is said once and not asked again" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let asked: Vec<str> = []
+        let good = fill(folder, Sources { freesound_key: "sekret" },
+            { url, _limit =>
+                asked.push(url.clone())
+                if url.starts_with("https://freesound.org/apiv2/search/") && url.contains("query=door%20slam") {
+                    Reply { status: 200, body: std.bytes.of_str(FREESOUND) }
+                } else if url.ends_with("80928_16052-hq.ogg") {
+                    Reply { status: 200, body: ogg_bytes() }
+                } else {
+                    Reply { status: 200, body: std.bytes.of_str("{\"results\":[]}") }
+                }
+            },
+            { _p => {} })?
+        assert good.found() == 1 && good.looked[1].found && good.looked[1].note == "\"Door slam 1.wav\" by bennstir, CC BY"
+        let first_sound = asked.find_index({ u => u.contains("query=door%20slam") }) ?? 99
+        assert asked[first_sound].starts_with("https://freesound.org/apiv2/search/") && asked[first_sound].ends_with("&token=sekret")
+        // Pictures are never asked of Freesound.
+        assert !asked.any({ u => u.starts_with("https://freesound.org/") && u.contains("hangar") })
+        let story = vn.story.from_json(std.sys.Fs.read_text(std.path.join(folder, "story.json"))?)?
+        let door = story.asset("sfx_door") ?? fail std.NotFound {}
+        assert door.path == "assets/sound/sfx_door.ogg" && door.source == "https://freesound.org/people/bennstir/sounds/80928/"
+
+        let refusals: u64 = 0
+        let bad = fill(folder, Sources { freesound_key: "wrong" },
+            { url, _limit =>
+                if url.starts_with("https://freesound.org/") {
+                    refusals += 1
+                    Reply { status: 401 }
+                } else {
+                    Reply { status: 200, body: std.bytes.of_str("{\"results\":[]}") }
+                }
+            },
+            { _p => {} })?
+        assert bad.found() == 0 && refusals == 1
+        assert bad.warnings == ["Freesound refused the key (HTTP 401). Check it in Settings."]
+    }
+}
+
+test "a file that is not what it should be is passed over" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let out = fill(folder, Sources {},
+            { url, _limit =>
+                if url.starts_with("https://api.openverse.org/v1/images/") {
+                    Reply { status: 200, body: std.bytes.of_str(PICTURES) }
+                } else if url.starts_with("https://api.openverse.org/v1/audio/") {
+                    Reply { status: 200, body: std.bytes.of_str(SOUNDS) }
+                } else {
+                    // Every file turns out to be a web page.
+                    Reply { status: 200, body: std.bytes.of_str("<html>moved</html>") }
+                }
+            },
+            { _p => {} })?
+        assert out.found() == 0
+        assert out.looked[0].note == "nothing found for \"aircraft hangar night\" could be used"
+        // Nothing was written and the story is untouched.
+        assert std.sys.Fs.read_text(std.path.join(folder, "story.json"))? == STORY
+        assert !std.sys.Fs.exists(std.path.join(folder, "CREDITS.md"))?
+    }
+}
+
+test "a folder without a story is trouble, in words" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let got = try fill(dir.path(), Sources {}, { _u, _l => Reply {} }, { _p => {} })
+        assert got is .Err(Trouble { message }) && message.ends_with("story.json cannot be read")
+    }
+}
+
+test "file names are made from ids" {
+    assert file_stem("bg_Hangar-2") == "bg_hangar-2"
+    assert file_stem("../../etc/passwd") == "etcpasswd"
+    assert file_stem("夜") == "asset"
+    assert folder_of(.Music) == "assets/music"
+}
+
+test "a sound file is known by how it begins" {
+    assert sound_kind(ogg_bytes()) == .Some("ogg")
+    assert sound_kind(std.bytes.of_str("RIFF....WAVEfmt ")) == .Some("wav")
+    assert sound_kind(std.bytes.of_str("fLaC........")) == .Some("flac")
+    assert sound_kind(std.bytes.of_str("ID3.........")) == .Some("mp3")
+    assert sound_kind([0xff, 0xfb, 0x90, 0x64, 0, 0, 0, 0, 0, 0, 0, 0]) == .Some("mp3")
+    assert sound_kind(std.bytes.of_str("<html>not found</html>")).is_none()
+    assert sound_kind(std.bytes.of_str("Ogg")).is_none()
+}
+
+test "pictures come from Commons first, which is asked again when it is too busy" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let jpeg = test_picture(2400, 1800)?
+        let searches: u64 = 0
+        let asked: Vec<str> = []
+        let out = fill(folder, Sources {},
+            { url, _limit =>
+                asked.push(url.clone())
+                if url.starts_with("https://commons.wikimedia.org/w/rest.php/") && url.contains("hangar%20night%20filetype%3Abitmap") {
+                    searches += 1
+                    if searches == 1 { Reply { status: 500 } } else { Reply { status: 200, body: std.bytes.of_str(COMMONS_HITS) } }
+                } else if url.starts_with("https://commons.wikimedia.org/w/api.php") {
+                    Reply { status: 200, body: std.bytes.of_str(COMMONS_INFO) }
+                } else if url.starts_with("https://thumb.wikimedia.org/") {
+                    Reply { status: 200, body: jpeg.clone() }
+                } else {
+                    Reply { status: 429 }
+                }
+            },
+            { _p => {} })?
+        assert out.looked[0].found && out.looked[0].note == "\"A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115)\" by Petty Officer 3rd Class Timothy Meyer, Public domain"
+        assert searches == 2
+        // Openverse was never needed for the picture, and its refusal later is nobody's business.
+        assert !asked.any({ u => u.starts_with("https://api.openverse.org/v1/images/") })
+        assert asked.count({ u => u.starts_with("https://api.openverse.org/") }) == 1
+        assert out.warnings.is_empty()
+        let story = vn.story.from_json(std.sys.Fs.read_text(std.path.join(folder, "story.json"))?)?
+        let bg = story.asset("bg_hangar") ?? fail std.NotFound {}
+        assert bg.source == "https://commons.wikimedia.org/wiki/File:A_Nimitz_Sailor_Observes_the_Night_Sky_From_the_Hangar_Bay_(8842115).jpg"
+        assert bg.license == "Public domain"
+    }
+}

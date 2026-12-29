@@ -1,0 +1,260 @@
+/// Finding a story's pictures and sounds on the internet. The searching and downloading is done
+/// by a second copy of this program (`blood-vn --find-assets FOLDER`), started the way an agent
+/// is and looked at on the same timer, so the window keeps drawing. The copy says how far it is
+/// in a small file in the story's folder.
+namespace studio
+
+/// How long finding may take in all, in seconds.
+priv const FIND_TIMEOUT_S: u64 = 1200
+
+/// The name `blood-vn` gives itself to the services it asks. No address and no name of a person.
+priv const USER_AGENT: str = "blood-vn/0.1"
+
+/// The pause before each request, in milliseconds: at most three a second in all.
+priv const PAUSE_MS: i64 = 350
+
+/// The file in a story's folder that says how far finding has come: "3 12 bg_hangar".
+pub fn progress_file(folder: str) -> str {
+    std.path.join(folder, ".finding")
+}
+
+/// Removes the progress file of the story in `folder`. False when it is still there; the next
+/// search writes over it.
+pub fn forget_progress(folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(progress_file(folder))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// What `blood-vn --find-assets FOLDER` does, with no window: fills the story's folder and
+/// prints how it went, a sentence first and then a line for each thing worth knowing.
+pub fn find_assets(folder: str, prefs: Prefs) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let progress = progress_file(folder)
+    let code: u8 = {
+        let base = crawl.Config { seeds: [], obey_robots: false, timeout_ms: 60000, user_agent: USER_AGENT }
+        let done = try stock.fill(
+            folder,
+            stock.Sources { freesound_key: prefs.freesound_key.clone() },
+            { url, limit =>
+                std.time.sleep(std.time.millis(PAUSE_MS))
+                let page = crawl.fetch(url, crawl.Config { max_body: limit, ..base.clone() })
+                if page.truncated {
+                    stock.Reply { error: "larger than $limit bytes" }
+                } else {
+                    stock.Reply { status: page.status, body: page.body.clone(), error: page.error.clone() }
+                }
+            },
+            { p =>
+                std.sys.write_text(progress, "${p.at} ${p.of} ${p.id}\n") catch {
+                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("blood-vn: $progress could not be written; the window will not see how far this is")
+                }
+            },
+        )
+        match done {
+            .Ok(out) => {
+                let said: str = "${out.sentence()}\n"
+                for w in out.warnings { said.push("$w\n") }
+                for l in out.looked {
+                    if !l.found { said.push("${l.id}: ${l.note}\n") }
+                }
+                let told = try std.sys.Stdio.write_out(said)
+                if told.is_err() { return 1 }
+                0
+            }
+            .Err(stock.Trouble { message }) => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+        }
+    }
+    let _ = forget_progress(folder)
+    code
+}
+
+/// How far the copy that is finding has come, read from its file: which asset, of how many,
+/// and its id. `.None` before it has begun on the first.
+pub fn read_progress(folder: str) -> Option<(u64, u64, str)> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(progress_file(folder)) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let parts = text.trim().split(" ")
+    if parts.len() < 3 { return .None }
+    let at = std.num.parse_u64(parts[0]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    let of = std.num.parse_u64(parts[1]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some((at, of, parts[2].clone()))
+}
+
+/// Starts finding what the story in `folder` asks for. False, with `why` filled in, when it
+/// could not begin.
+priv fn start_finding(mut s: App, mut running: Option<agents.Running>, folder: str, after_writing: bool, mut why: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if running.is_some() {
+        why = "Something else is still at work. Try again when it is done."
+        return false
+    }
+    let helper: agents.Agent = match s.finder.clone() {
+        .Some(stand_in) => stand_in
+        .None => {
+            let .Some(program) = own_program() else {
+                why = "This program could not find its own file to start the search with."
+                return false
+            }
+            agents.Agent { id: "find", name: "The search", program, args: ["--find-assets", "{dir}", "--settings", "{prompt}"], basis: "checked" }
+        }
+    }
+    let started = agents.start(helper, s.prefs_file, folder, FIND_TIMEOUT_S) catch {
+        agents.Failed { why: failed, .. } => {
+            why = "The search could not begin: $failed"
+            return false
+        }
+    }
+    seat(mut running, move started)
+    let now = std.sys.Clock.now()
+    s.finding = .Some(Finding { folder: folder.clone(), after_writing, began_ns: now, now_ns: now })
+    true
+}
+
+/// Starts finding the pictures and sounds the open story asks for and does not have.
+pub fn begin_finding(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if s.screen != Screen.Story || s.finding.is_some() { return }
+    let .Some(book) = s.book else { return }
+    if book.missing == 0 { return }
+    let folder = book.folder.clone()
+    let why: str = ""
+    if start_finding(mut s, mut running, folder, false, mut why) {
+        s.story_note = ""
+    } else {
+        s.story_note = why
+    }
+}
+
+/// Starts finding the pictures and sounds of the story that has just been written into `folder`.
+/// False when it could not begin, in which case the story is simply opened as it is.
+pub fn begin_finding_after_writing(mut s: App, mut running: Option<agents.Running>, folder: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let why: str = ""
+    start_finding(mut s, mut running, folder, true, mut why)
+}
+
+/// The assets of the story in `folder` as they now are on disk.
+priv fn fresh_assets(folder: str) -> Option<Vec<vn.story.Asset>> needs { std.sys.Fs } {
+    let story = read_story(folder) catch {
+        Trouble { .. } => return .None
+    }
+    .Some(story.assets.clone())
+}
+
+/// Shows what finding came to. After writing, the story is opened; a story that was already
+/// open gets its new files and stays where the reader is.
+priv fn finish_finding(mut s: App, job: Finding, note: str) needs { std.sys.Fs } {
+    if job.after_writing {
+        s.writing = .None
+        s.screen = Screen.Home
+        s.shelf = scan(s.library)
+        s.form.prompt = ""
+        open_story(mut s, job.folder)
+        s.story_note = note.clone()
+        return
+    }
+    if s.book.take() is .Some(open) {
+        let book = open
+        if book.folder == job.folder && fresh_assets(job.folder) is .Some(assets) {
+            book.story.assets = assets
+            book.missing = stock.missing(book.story, book.folder)
+            s.new_pictures = true
+        }
+        s.book = .Some(book)
+    }
+    s.story_note = note.clone()
+}
+
+/// What the search itself said went wrong, without the name of the program that said it.
+priv fn find_trouble(why: str) -> str {
+    let at = why.find("failed: ") catch {
+        std.NotFound { .. } => return why.clone()
+    }
+    why[(at + 8)..].trim().clone()
+}
+
+/// Whether `line` is about one asset: its id, a colon, and what became of it.
+priv fn about_one_asset(line: str) -> bool {
+    let colon = line.find(": ") catch {
+        std.NotFound { .. } => return false
+    }
+    let space = line.find(" ") catch {
+        std.NotFound { .. } => return false
+    }
+    space == colon + 1
+}
+
+/// What to tell the reader of the search's own words: its sentence, and any warning a reader
+/// can act on. The lines about single assets stay in the terminal.
+pub fn finding_note(said: str) -> str {
+    let out: str = ""
+    for line in said.lines() {
+        let l = line.trim()
+        if l.is_empty() || about_one_asset(l) { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(l)
+    }
+    out
+}
+
+/// Looks at the search. While it runs, notes how far it is; when it is done, shows the story
+/// with what was found.
+pub fn poll_finding(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(job) = s.finding.take() else { return }
+    job.now_ns = std.sys.Clock.now()
+    let .Some(helper) = running.take() else {
+        finish_finding(mut s, job, "The search stopped before it finished.")
+        return
+    }
+    if !helper.finished() {
+        seat(mut running, move helper)
+        if read_progress(job.folder) is .Some((at, of, id)) {
+            job.at = at
+            job.of = of
+            job.id = id
+        }
+        if job.after_writing && s.writing.take() is .Some(w) {
+            let writing = w
+            writing.now_ns = job.now_ns
+            writing.note = job.sentence()
+            s.writing = .Some(writing)
+        }
+        s.finding = .Some(job)
+        return
+    }
+    let note: str = match try helper.reply() {
+        .Ok(said) => finding_note(said)
+        .Err(agents.Failed { why, .. }) => "Pictures and sounds could not be looked for: ${find_trouble(why)}"
+    }
+    let _ = forget_progress(job.folder)
+    finish_finding(mut s, job, note)
+}
+
+/// Stops the search, keeping what it has found so far.
+pub fn cancel_finding(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(job) = s.finding.take() else { return }
+    halt(mut running)
+    let _ = forget_progress(job.folder)
+    finish_finding(mut s, job, "Stopped looking. The story has what was found until then.")
+}
+
+/// Waits for the search, looking ten times a second. For scripts and tests.
+pub fn wait_finding(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    while s.finding.is_some() {
+        poll_finding(mut s, mut running)
+        if s.finding.is_some() { std.time.sleep(std.time.millis(100)) }
+    }
+}

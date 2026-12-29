@@ -27,11 +27,15 @@ FOLDER is a story to open, or a folder of stories to use as the library.
   --script KEYS    press these keys before the window opens (g write, w wait, o0 open, ...)
   --live-input     with --headless-render, act on the test input the window host sends
 
-  --import-dictionary FILE   add a dictionary in Yomitan's format and exit, with no window"
+  --settings FILE  the file the settings are kept in (default: ~/.config/blood-vn/settings.json)
+
+  --import-dictionary FILE   add a dictionary in Yomitan's format and exit, with no window
+  --find-assets FOLDER       find the pictures and sounds the story in FOLDER asks for among
+                             freely licensed ones on the internet and exit, with no window"
 
 /// Flags whose next argument is their value, ours and the window host's.
 priv fn takes_value(arg: str) -> bool {
-    for f in ["--library", "--data", "--dict", "--import-dictionary", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
+    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
         if arg == f { return true }
     }
     false
@@ -160,7 +164,9 @@ priv fn refresh_pictures(mut sh: ui.Window, mut s: App, mut held: Vec<ui.ImageId
     s.book = .Some(book)
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+{
     let args = std.os.args()
     if args.any({ a => a == "--help" || a == "-h" }) {
         std.sys.Stdio.write_out("$USAGE\n") catch {
@@ -182,6 +188,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
         }
         return 0
     }
+    let prefs_file: str = flag_value(args, "--settings") ?? default_prefs_file()
+    // The app runs itself this way too, to fetch a story's pictures and sounds.
+    if flag_value(args, "--find-assets") is .Some(folder) {
+        let prefs = load_prefs(prefs_file)
+        if std.sys.Env.var_non_empty("FREESOUND_API_KEY") is .Some(key) { prefs.freesound_key = clean_key(key) }
+        return provide { std.tasks.PoolTasks, http.DnsLookup } { find_assets(folder, prefs) }
+    }
     let library: str = flag_value(args, "--library") ?? default_library()
     let opened: Option<str> = .None
     if operand(args) is .Some(arg) {
@@ -196,6 +209,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
 
     let app = App.new(library)
     app.data = data
+    app.prefs_file = prefs_file.clone()
+    app.prefs = load_prefs(prefs_file)
     look_around(mut app)
     refresh_words(mut app)
     prefill(mut app, args)
@@ -212,6 +227,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
     if first is .Some(i) { handle(mut app, Msg.Begin(i), mut running) }
     if flag_value(args, "--script") is .Some(script) { run_script(mut app, script, mut running) }
     app.frozen = flag_value(args, "--headless-render").is_some() && !args.any({ a => a == "--live-input" })
+    // What is heard follows the app's state: a story opened straight into a scene has its
+    // music from the first frame.
+    let desk = SoundDesk.open()
+    if !app.frozen { desk.follow(mut app) }
 
     let code: u8 = provide { ui.WindowHost } {
         // `ui.app.Runner` rather than `ui.Window.run_with`: while a story is being written the
@@ -231,7 +250,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
                     sh.window(ui.app.MAIN, "blood-vn", WIDTH, HEIGHT)
                     // While a story is being written or a dictionary added, look at the program
                     // doing it four times a second.
-                    if (s.screen == Screen.Writing || s.importing.is_some()) && !s.frozen { sh.every("agent", std.time.millis(250), Msg.Tick) }
+                    if (s.screen == Screen.Writing || s.importing.is_some() || s.finding.is_some()) && !s.frozen { sh.every("agent", std.time.millis(250), Msg.Tick) }
+                    // Music is a program that ends with its file: look in five times a second
+                    // to start it again.
+                    if s.sounding && !s.frozen { sh.every("sound", std.time.millis(200), Msg.Tick) }
                 },
                 { _id, s, mut v => draw(s, mut v) },
                 { mut s, move msg, mut cmds =>
@@ -239,6 +261,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
                     if !s.frozen {
                         if msg == Msg.Quit { cmds.quit() }
                         handle(mut s, msg, mut running)
+                        desk.follow(mut s)
                     }
                 },
             )
@@ -257,5 +280,6 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
         }
     }
     dismiss(move running)
+    desk.close()
     code
 }

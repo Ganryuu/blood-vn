@@ -1,0 +1,45 @@
+namespace studio
+
+test "settings are kept in a file, and a missing or broken file gives the defaults" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let file = std.path.join(tmp.path(), "nested/settings.json")
+        assert load_prefs(file) == Prefs { freesound_key: "", sound: true, find_online: true, volume: 70 }
+        assert save_prefs(file, Prefs { freesound_key: "abc123", sound: false, volume: 40 })
+        assert load_prefs(file) == Prefs { freesound_key: "abc123", sound: false, volume: 40 }
+        std.sys.write_text(file, "{\"volume\": 900, \"something_new\": 1}")?
+        assert load_prefs(file) == Prefs { volume: 100 }
+        std.sys.write_text(file, "not json")?
+        assert load_prefs(file) == Prefs {}
+    }
+}
+
+test "a pasted key is tidied, and something that is not a key is refused" {
+    assert clean_key("  AbC123xyz\n") == "AbC123xyz"
+    assert clean_key("abc def") == ""
+    assert clean_key("https://freesound.org/apiv2/apply") == ""
+    assert clean_key("") == ""
+    assert masked_key("AbC123xyz") == "AbC1•••••"
+    assert masked_key("abc") == "•••"
+}
+
+test "progress is read from the file the search keeps, and its last words are sorted for the reader" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        assert read_progress(folder).is_none()
+        std.sys.write_text(progress_file(folder), "3 12 bg_hangar\n")?
+        assert read_progress(folder) == .Some((3, 12, "bg_hangar"))
+        std.sys.write_text(progress_file(folder), "half a line")?
+        assert read_progress(folder).is_none()
+    }
+    let said = "Found 9 of 12 pictures and sounds.\nFreesound refused the key (HTTP 401). Check it in Settings.\nbgm_calm: nothing was found for \"calm piano\"\nsfx_door: nothing found for \"door slam\" could be used\n"
+    assert finding_note(said) == "Found 9 of 12 pictures and sounds. Freesound refused the key (HTTP 401). Check it in Settings."
+    assert finding_note("") == ""
+    let f = Finding { folder: "f", after_writing: true, began_ns: 0, now_ns: 0 }
+    assert f.sentence() == "The story is written. Looking for its pictures and sounds."
+    assert Finding { at: 3, of: 12, id: "bg", ..f }.sentence() == "The story is written. Finding its pictures and sounds: 3 of 12."
+    assert Finding { folder: "f", after_writing: false, began_ns: 0, now_ns: 0, at: 1, of: 2 }.sentence() == "Finding its pictures and sounds: 1 of 2."
+}

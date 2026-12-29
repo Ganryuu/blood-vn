@@ -1,0 +1,64 @@
+/// Making a downloaded picture into a background: the stage is 16:9 and stretches whatever it
+/// is given to fit, so the picture is cut to that shape first.
+namespace stock
+
+/// The largest background kept. A stage is rarely drawn larger.
+pub const STAGE_W: u32 = 1920
+pub const STAGE_H: u32 = 1080
+
+/// The narrowest picture that still looks whole behind a line of dialogue.
+pub const MIN_W: u32 = 960
+
+/// Why a file could not be made into a background.
+@derive(Eq, Show)
+pub struct Unusable {
+    pub why: str
+}
+
+/// The part of a `w` by `h` picture that is 16:9 and centred: left edge, top edge, width, height.
+pub fn stage_cut(w: u32, h: u32) -> (u32, u32, u32, u32) {
+    let w64 = w.to_u64()
+    let h64 = h.to_u64()
+    if w64 * 9 >= h64 * 16 {
+        // Too wide: lose the sides.
+        let keep = (h64 * 16 / 9).to_u32()
+        return ((w - keep) / 2, 0, keep, h)
+    }
+    // Too tall: lose a little more below than above, since the sky is on top and the dialogue
+    // box covers the bottom anyway.
+    let keep = (w64 * 9 / 16).to_u32()
+    ((0), (h - keep) / 3, w, keep)
+}
+
+/// The `cw` by `ch` part of `source` whose top left corner is at (`x`, `y`).
+priv fn crop(source: view image.Image, x: u32, y: u32, cw: u32, ch: u32) -> image.Image {
+    let row = cw.to_u64() * 4
+    let pixels: Vec<u8> = Vec.with_capacity(row * ch.to_u64())
+    let stride = source.w.to_u64() * 4
+    for line in 0..ch.to_u64() {
+        let from = (y.to_u64() + line) * stride + x.to_u64() * 4
+        for i in from..(from + row) { pixels.push(source.pixels[i]) }
+    }
+    image.Image { w: cw, h: ch, pixels: move pixels }
+}
+
+/// The picture in `bytes` as a background: cut to 16:9 around its middle, shrunk to at most
+/// 1920 by 1080, and written as a JPEG. Returns the JPEG with its width and height.
+pub fn backdrop(bytes: [u8]) -> (Vec<u8>, u32, u32) fails { Unusable } {
+    let source = image.decode(bytes, image.Caps.default()) catch {
+        e => fail Unusable { why: "it is not a picture this can read ($e)" }
+    }
+    let (x, y, cw, ch) = stage_cut(source.w, source.h)
+    if cw < MIN_W { fail Unusable { why: "it is only $cw pixels wide once cut to 16:9" } }
+    let cut = crop(source, x, y, cw, ch)
+    let (w, h) = pix.fit(cw, ch, STAGE_W, STAGE_H)
+    let sized = if w == cw && h == ch { move cut } else {
+        pix.resize(cut, w, h, .Lanczos3) catch {
+            e => fail Unusable { why: "it could not be resized ($e)" }
+        }
+    }
+    let jpeg = image.jpeg_encode_420(sized, 86) catch {
+        e => fail Unusable { why: "it could not be written as a JPEG ($e)" }
+    }
+    (jpeg, w, h)
+}

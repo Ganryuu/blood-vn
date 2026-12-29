@@ -1,0 +1,70 @@
+/// The reader's settings, kept in one small file that only they can read: it holds their
+/// Freesound key.
+namespace studio
+
+@derive(std.Json, Eq, Show)
+pub struct Prefs {
+    /// The reader's Freesound key, for finding sounds. "" when they have none.
+    pub freesound_key: str = ""
+    /// Whether music and sounds are played.
+    pub sound: bool = true
+    /// Whether a new story's pictures and sounds are looked for on the internet. What is sent
+    /// is a few plain words for each, such as "aircraft hangar night".
+    pub find_online: bool = true
+    /// How loud, 0 to 100.
+    pub volume: u64 = 70
+}
+
+/// Where the settings are kept when no file is named: `$XDG_CONFIG_HOME/blood-vn/settings.json`,
+/// else `~/.config/blood-vn/settings.json`.
+pub fn default_prefs_file() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(config) { return std.path.join(config, "blood-vn/settings.json") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    std.path.join(home, ".config/blood-vn/settings.json")
+}
+
+/// The settings in `file`. A file that is missing or cannot be read as settings gives the
+/// settings a new reader starts with.
+pub fn load_prefs(file: str) -> Prefs needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => return Prefs {}
+        std.Malformed { .. } => return Prefs {}
+    }
+    let prefs = std.json.decode<Prefs>(text) catch {
+        std.json.Bad { .. } => return Prefs {}
+    }
+    if prefs.volume > 100 { prefs.volume = 100 }
+    prefs
+}
+
+/// Writes `prefs` to `file`, readable by its owner only. False when it could not be written.
+pub fn save_prefs(file: str, prefs: Prefs) -> bool needs { std.sys.Fs } {
+    try {
+        let folder: str = std.path.parent(file) ?? "."
+        std.sys.Fs.make_dir_all(folder)?
+        let text = std.json.encode(prefs)
+        // `write_atomic` makes the file for its owner alone.
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(std.json.format_pretty(text) ?? text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// A key as it is typed or pasted: without the spaces and line ends around it. Freesound keys
+/// are letters and digits, so anything else in it is a slip, and the key is refused as "".
+pub fn clean_key(typed: str) -> str {
+    let t: str = typed.trim().clone()
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !plain { return "" }
+    }
+    t
+}
+
+/// `key` for showing: its first four characters and how many more there are.
+pub fn masked_key(key: str) -> str {
+    if key.len() <= 4 { return "•".repeat(key.len()) }
+    "${key[..4]}${"•".repeat(key.len() - 4)}"
+}

@@ -1,0 +1,564 @@
+/// Finding freely licensed pictures and sounds: what to ask the search services, how to read
+/// their answers, and which of the files they offer will do.
+///
+/// Nothing here touches the network. A caller fetches the addresses these functions build and
+/// hands back what came (see `fill`).
+///
+/// Two services are asked. Openverse (api.openverse.org) needs no key and indexes pictures from
+/// Wikimedia Commons, Flickr and museums, and sounds from Freesound and Jamendo. Freesound
+/// (freesound.org/apiv2) needs the reader's own key, and searches its sounds better than
+/// Openverse does: by length, and by licence.
+namespace stock
+
+/// The kind of file a story asset needs.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A background: a wide picture.
+    Picture,
+    /// A sound played once: a door, an alarm.
+    Effect,
+    /// A track that plays under a scene.
+    Music,
+}
+
+/// The kind of file an asset of the story format's `kind` needs. `.None` for sprites and
+/// voices, which cannot be found by searching.
+pub fn Kind.of(asset_kind: str) -> Option<Kind> {
+    if asset_kind == "background" { return .Some(.Picture) }
+    if asset_kind == "sound" { return .Some(.Effect) }
+    if asset_kind == "music" { return .Some(.Music) }
+    .None
+}
+
+/// One file a search service offered.
+@derive(Eq, Show)
+pub struct Find {
+    /// The file itself.
+    pub url: str
+    /// The same sound in another format, to try when `url` cannot be had. "" when there is none.
+    pub other: str = ""
+    /// The page that describes it.
+    pub page: str = ""
+    pub title: str = ""
+    pub author: str = ""
+    /// The licence in short: "CC0 1.0", "CC BY 4.0", "Public domain".
+    pub license: str = ""
+    /// Which service offered it: "Openverse" or "Freesound".
+    pub via: str = ""
+    /// The file's kind as the service names it, in lower case: "jpg", "mp3". "" when it does not say.
+    pub filetype: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+    /// Length in milliseconds, for a sound. 0 when the service does not say.
+    pub millis: u64 = 0
+    /// Size in bytes. 0 when the service does not say.
+    pub bytes: u64 = 0
+}
+
+// ---- what to ask ----
+
+/// Words that say nothing a picture library can search by.
+priv const PICTURE_FILLER: [str; 32] = [
+    "a", "an", "the", "of", "at", "in", "on", "with", "and", "or", "no", "without", "to", "from", "by", "for", "is", "are",
+    "wide", "shot", "view", "scene", "background", "image", "picture", "photo", "people", "person", "nobody", "empty", "anime", "style",
+]
+
+/// Words that say nothing a sound library can search by.
+priv const SOUND_FILLER: [str; 25] = [
+    "a", "an", "the", "of", "at", "in", "on", "with", "and", "or", "no", "without", "to", "from", "by", "for", "is", "are",
+    "sound", "sounds", "effect", "sfx", "noise", "track", "bgm",
+]
+
+priv fn is_filler(word: str, kind: Kind) -> bool {
+    if kind == Kind.Picture {
+        for f in PICTURE_FILLER {
+            if f == word { return true }
+        }
+        return false
+    }
+    for f in SOUND_FILLER {
+        if f == word { return true }
+    }
+    false
+}
+
+/// The words of `text` worth searching for: its ASCII words in lower case, without filler and
+/// without repeats, in the order they were written.
+pub fn keywords(text: str, kind: Kind) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let n = text.len()
+    for i in 0..=n {
+        let c: u8 = if i < n { text.byte(i) } else { ' ' }
+        let upper = c >= 'A' && c <= 'Z'
+        if upper || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            let lower: u8 = if upper { c + 32 } else { c }
+            word.push_byte(lower & 127)
+            continue
+        }
+        if word.is_empty() { continue }
+        if !is_filler(word, kind) && !out.contains(word) { out.push(word.clone()) }
+        word = ""
+    }
+    out
+}
+
+priv fn words_from(words: [str], from: u64, to: u64) -> str {
+    let out: str = ""
+    for i in from..to {
+        if i > from { out.push(" ") }
+        out.push(words[i])
+    }
+    out
+}
+
+/// What to ask a service for, most exact first. The words come from `search`, which the writer
+/// chose for this (at most four are used), or from the first three of the description `wanted`
+/// when there is no `search`. A search has to match every word, so the looser tries leave one
+/// out: the first, which is most often a describing word, then the last.
+pub fn queries(search: str, wanted: str, kind: Kind) -> Vec<str> {
+    let words = keywords(search, kind)
+    let most: u64 = if words.is_empty() { 3 } else { 4 }
+    if words.is_empty() { words = keywords(wanted, kind) }
+    let n = if words.len() > most { most } else { words.len() }
+    let out: Vec<str> = []
+    if n == 0 { return out }
+    out.push(words_from(words, 0, n))
+    if n > 1 { out.push(words_from(words, 1, n)) }
+    if n > 1 { out.push(words_from(words, 0, n - 1)) }
+    out
+}
+
+priv const HEX: str = "0123456789ABCDEF"
+
+/// `text` as it is written inside the query of an address.
+pub fn encode(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+        if plain {
+            out.push_byte(c & 127)
+        } else {
+            out.push("%")
+            out.push_byte(HEX.byte((c >> 4).to_u64()) & 127)
+            out.push_byte(HEX.byte((c & 15).to_u64()) & 127)
+        }
+    }
+    out
+}
+
+/// How many answers one search asks for. Openverse gives no more to a caller without a key.
+priv const PAGE: u64 = 20
+
+/// The Openverse search for `query`. Only licences that let a story be changed and passed on:
+/// CC0, the public domain mark, CC BY and, for pictures, CC BY-SA.
+pub fn openverse_url(kind: Kind, query: str) -> str {
+    let q = encode(query)
+    match kind {
+        .Picture => "https://api.openverse.org/v1/images/?format=json&q=$q&page_size=$PAGE&license=cc0,pdm,by,by-sa&aspect_ratio=wide&size=large"
+        .Effect => "https://api.openverse.org/v1/audio/?format=json&q=$q&page_size=$PAGE&license=cc0,pdm,by&length=shortest"
+        .Music => "https://api.openverse.org/v1/audio/?format=json&q=$q&page_size=$PAGE&license=cc0,pdm,by&length=short,medium"
+    }
+}
+
+/// The shortest and longest sound of `kind` worth having, in milliseconds.
+pub fn length_range(kind: Kind) -> (u64, u64) {
+    match kind {
+        .Picture => (0, 0)
+        .Effect => (150, 15000)
+        .Music => (15000, 360000)
+    }
+}
+
+/// The Freesound search for `query`, signed with the reader's `key`. Only CC0 and CC BY sounds
+/// of a fitting length.
+pub fn freesound_url(kind: Kind, query: str, key: str) -> str {
+    let (low, high) = length_range(kind)
+    let low_s = if low % 1000 == 0 { "${low / 1000}" } else { "0.${low / 100}" }
+    let filter = "license:(\"Creative Commons 0\" OR \"Attribution\") duration:[$low_s TO ${high / 1000}]"
+    "https://freesound.org/apiv2/search/?format=json&query=${encode(query)}&filter=${encode(filter)}&fields=id,name,url,license,username,duration,previews&page_size=$PAGE&token=${encode(key)}"
+}
+
+/// `address` with any `token=` value blanked, for messages: the key must never be shown.
+pub fn without_key(address: str) -> str {
+    let at = address.find("token=") catch {
+        std.NotFound { .. } => return address.clone()
+    }
+    let end = address.find_from("&", at) catch {
+        std.NotFound { .. } => address.len()
+    }
+    "${address[..at]}token=...${address[end..]}"
+}
+
+// ---- what came back ----
+
+@derive(std.Json)
+priv struct OpenverseItem {
+    title: Option<str> = .None
+    url: Option<str> = .None
+    foreign_landing_url: Option<str> = .None
+    creator: Option<str> = .None
+    license: Option<str> = .None
+    license_version: Option<str> = .None
+    filetype: Option<str> = .None
+    filesize: Option<u64> = .None
+    width: Option<u64> = .None
+    height: Option<u64> = .None
+    /// Milliseconds.
+    duration: Option<u64> = .None
+    mature: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct OpenversePage {
+    results: Vec<OpenverseItem>
+}
+
+/// The short name of an Openverse licence: `by-sa` at version `4.0` is "CC BY-SA 4.0". "" for
+/// a licence this does not take.
+pub fn openverse_license(code: str, version: str) -> str {
+    if code == "pdm" { return "Public domain" }
+    if code == "cc0" { return "CC0 1.0" }
+    if code != "by" && code != "by-sa" { return "" }
+    let name = if code == "by" { "CC BY" } else { "CC BY-SA" }
+    if version.is_empty() { return name }
+    "$name $version"
+}
+
+/// A Freesound preview as Ogg Vorbis when `url` is one as MP3; else "". The two sit side by
+/// side on Freesound's file server, and every player this app starts reads Ogg.
+priv fn ogg_twin(url: str) -> str {
+    if url.starts_with("https://cdn.freesound.org/previews/") && url.ends_with("-hq.mp3") {
+        return "${url[..(url.len() - 4)]}.ogg"
+    }
+    ""
+}
+
+/// The files in an Openverse answer, in its order. Entries with no address or with a licence
+/// this does not take are left out.
+pub fn read_openverse(json: str) -> Vec<Find> fails { std.json.Bad } {
+    let page = std.json.decode<OpenversePage>(json)?
+    let out: Vec<Find> = []
+    for item in page.results {
+        let .Some(url) = item.url.clone() else { continue }
+        if item.mature ?? false { continue }
+        let license = openverse_license(item.license.clone() ?? "", item.license_version.clone() ?? "")
+        if license.is_empty() || !url.starts_with("https://") { continue }
+        let twin = ogg_twin(url)
+        out.push(Find {
+            url: if twin.is_empty() { url.clone() } else { twin.clone() }
+            other: if twin.is_empty() { "" } else { url.clone() }
+            page: item.foreign_landing_url.clone() ?? ""
+            title: item.title.clone() ?? ""
+            author: item.creator.clone() ?? ""
+            license
+            via: "Openverse"
+            filetype: if twin.is_empty() { (item.filetype.clone() ?? "").lower() } else { "ogg" }
+            width: item.width ?? 0
+            height: item.height ?? 0
+            millis: item.duration ?? 0
+            bytes: item.filesize ?? 0
+        })
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct FreesoundItem {
+    name: Option<str> = .None
+    url: Option<str> = .None
+    license: Option<str> = .None
+    username: Option<str> = .None
+    /// Seconds.
+    duration: Option<f64> = .None
+    previews: Option<Map<str, str>> = .None
+}
+
+@derive(std.Json)
+priv struct FreesoundPage {
+    results: Vec<FreesoundItem>
+}
+
+/// The short name of a Freesound licence, which it gives as a name ("Attribution") or as the
+/// licence's address. "" for a licence this does not take, such as a non-commercial one.
+pub fn freesound_license(text: str) -> str {
+    if text == "Creative Commons 0" || text.contains("publicdomain/zero") { return "CC0 1.0" }
+    if text.contains("NonCommercial") || text.contains("-nc") || text.contains("sampling") { return "" }
+    if text == "Attribution" { return "CC BY" }
+    let at = text.find("/licenses/by/") catch {
+        std.NotFound { .. } => return ""
+    }
+    let version: str = text[(at + 13)..].clone().replace("/", "")
+    if version.is_empty() { return "CC BY" }
+    "CC BY $version"
+}
+
+/// The files in a Freesound answer, in its order: each sound's preview, as Ogg Vorbis when
+/// there is one. Freesound gives the original file only to a signed-in person, not to a key.
+pub fn read_freesound(json: str) -> Vec<Find> fails { std.json.Bad } {
+    let page = std.json.decode<FreesoundPage>(json)?
+    let out: Vec<Find> = []
+    for item in page.results {
+        let license = freesound_license(item.license.clone() ?? "")
+        let .Some(previews) = item.previews.clone() else { continue }
+        let ogg: str = previews.lookup("preview-hq-ogg") ?? ""
+        let mp3: str = previews.lookup("preview-hq-mp3") ?? ""
+        let url = if ogg.is_empty() { mp3.clone() } else { ogg.clone() }
+        if license.is_empty() || !url.starts_with("https://") { continue }
+        out.push(Find {
+            url
+            other: if ogg.is_empty() { "" } else { mp3 }
+            page: item.url.clone() ?? ""
+            title: item.name.clone() ?? ""
+            author: item.username.clone() ?? ""
+            license
+            via: "Freesound"
+            filetype: if ogg.is_empty() { "mp3" } else { "ogg" }
+            millis: ((item.duration ?? 0.0) * 1000.0).to_u64()
+        })
+    }
+    out
+}
+
+// ---- which will do ----
+
+/// The largest file of `kind` that is downloaded, in bytes.
+pub fn max_bytes(kind: Kind) -> u64 {
+    match kind {
+        .Picture => 24 * 1024 * 1024
+        .Effect => 2 * 1024 * 1024
+        .Music => 12 * 1024 * 1024
+    }
+}
+
+/// Whether `f` can serve as a `kind`, going by what the service said of it. What it left
+/// unsaid is found out when the file is in hand.
+pub fn Find.suits(f: Find, kind: Kind) -> bool {
+    if f.bytes > max_bytes(kind) { return false }
+    match kind {
+        .Picture => {
+            let known = f.filetype.is_empty() || f.filetype == "jpg" || f.filetype == "jpeg" || f.filetype == "png"
+            // At least 1000 wide, and wider than 4:3, so that cutting it to 16:9 loses little.
+            let big = f.width == 0 || (f.width >= 1000 && f.height >= 560 && f.width * 3 >= f.height * 4)
+            known && big
+        }
+        _ => {
+            let (low, high) = length_range(kind)
+            let known = f.filetype.is_empty() || f.filetype == "ogg" || f.filetype == "mp3" || f.filetype == "flac" || f.filetype == "wav"
+            known && (f.millis == 0 || (f.millis >= low && f.millis <= high))
+        }
+    }
+}
+
+/// The first `most` of `finds` that suit `kind` and whose address is not in `taken`.
+pub fn shortlist(finds: Vec<Find>, kind: Kind, taken: Set<str>, most: u64) -> Vec<Find> {
+    let out: Vec<Find> = []
+    for f in finds {
+        if out.len() >= most { break }
+        if f.suits(kind) && !taken.contains(f.url) { out.push(f.clone()) }
+    }
+    out
+}
+
+
+// ---- Wikimedia Commons ----
+
+/// How many files one Commons search asks about.
+priv const COMMONS_PAGE: u64 = 12
+
+/// The Wikimedia Commons search for `query`: the names of files that match.
+pub fn commons_search_url(kind: Kind, query: str) -> str {
+    let only = if kind == Kind.Picture { "filetype:bitmap" } else { "filetype:audio" }
+    "https://commons.wikimedia.org/w/rest.php/v1/search/page?q=${encode("$query $only")}&limit=$COMMONS_PAGE"
+}
+
+@derive(std.Json)
+priv struct CommonsHit {
+    title: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct CommonsHits {
+    pages: Vec<CommonsHit>
+}
+
+/// The file names in a Commons search answer, best match first: "File:Hangar 11.jpg".
+pub fn read_commons_search(json: str) -> Vec<str> fails { std.json.Bad } {
+    let hits = std.json.decode<CommonsHits>(json)?
+    let out: Vec<str> = []
+    for h in hits.pages {
+        if h.title is .Some(t) && t.starts_with("File:") { out.push(t.clone()) }
+    }
+    out
+}
+
+/// The address that asks Commons about the files called `titles`: where each is, how large,
+/// who made it and under what licence.
+pub fn commons_info_url(titles: Vec<str>) -> str {
+    "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=1920&iiextmetadatafilter=LicenseShortName%7CArtist%7CObjectName&titles=${encode(std.text.join(titles, "|"))}"
+}
+
+@derive(std.Json)
+priv struct CommonsValue {
+    value: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct CommonsFile {
+    size: Option<u64> = .None
+    width: Option<u64> = .None
+    height: Option<u64> = .None
+    /// Seconds, for a sound.
+    duration: Option<f64> = .None
+    /// The picture no wider than 1920.
+    thumburl: Option<str> = .None
+    url: Option<str> = .None
+    descriptionurl: Option<str> = .None
+    mime: Option<str> = .None
+    extmetadata: Option<Map<str, CommonsValue>> = .None
+}
+
+@derive(std.Json)
+priv struct CommonsPage {
+    title: Option<str> = .None
+    imageinfo: Option<Vec<CommonsFile>> = .None
+}
+
+@derive(std.Json)
+priv struct CommonsQuery {
+    pages: Option<Vec<CommonsPage>> = .None
+}
+
+@derive(std.Json)
+priv struct CommonsAnswer {
+    query: Option<CommonsQuery> = .None
+}
+
+/// A Commons licence as this names licences. "" for one this does not take: anything that is
+/// not Creative Commons or the public domain, such as the GNU Free Documentation License alone.
+pub fn commons_license(short: str) -> str {
+    let s: str = short.trim().clone()
+    if s == "CC0" || s.starts_with("CC0 ") { return "CC0 1.0" }
+    if s.lower().starts_with("public domain") || s == "PD" || s.starts_with("PD-") || s == "Pdm" { return "Public domain" }
+    if s.contains("NC") || s.contains("ND") { return "" }
+    if s.starts_with("CC BY") { return s }
+    ""
+}
+
+/// The text of a scrap of HTML: its tags taken out, its commonest entities read, and its runs
+/// of blank space made one space. Commons gives a file's maker as a link.
+pub fn plain_text(html: str) -> str {
+    let out: str = ""
+    let in_tag = false
+    let gap = false
+    let i: u64 = 0
+    let n = html.len()
+    while i < n {
+        let c = html.byte(i)
+        if in_tag {
+            if c == '>' { in_tag = false }
+            i += 1
+            continue
+        }
+        if c == '<' {
+            in_tag = true
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            gap = !out.is_empty()
+            i += 1
+            continue
+        }
+        if gap {
+            out.push(" ")
+            gap = false
+        }
+        let rest = html[i..]
+        let entity: (str, str) = if rest.starts_with("&amp;") { ("&amp;", "&") } else if rest.starts_with("&quot;") { ("&quot;", "\"") } else if rest.starts_with("&#039;") { ("&#039;", "'") } else if rest.starts_with("&lt;") { ("&lt;", "<") } else if rest.starts_with("&gt;") { ("&gt;", ">") } else if rest.starts_with("&nbsp;") { ("&nbsp;", " ") } else { ("", "") }
+        if !entity.0.is_empty() {
+            out.push(entity.1)
+            i += entity.0.len()
+            continue
+        }
+        // A whole character at a time, so that text beyond ASCII comes through as it is.
+        let d = std.text.decode_char(html, i)
+        out.push(html[i..(i + d.len)])
+        i += d.len
+    }
+    out
+}
+
+priv fn commons_filetype(mime: str) -> str {
+    if mime == "image/jpeg" { return "jpg" }
+    if mime == "image/png" { return "png" }
+    if mime == "audio/ogg" || mime == "application/ogg" { return "ogg" }
+    if mime == "audio/wav" || mime == "audio/x-wav" { return "wav" }
+    if mime == "audio/flac" || mime == "audio/x-flac" { return "flac" }
+    if mime == "audio/mpeg" { return "mp3" }
+    // Named, so that `suits` turns it down: SVG, TIFF, MIDI and the rest.
+    mime.clone()
+}
+
+/// A Commons file name as a title: without "File:" and without its ending.
+priv fn commons_title(name: str) -> str {
+    let t: str = if name.starts_with("File:") { name[5..].clone() } else { name.clone() }
+    let dot: u64 = t.len()
+    for i in 0..t.len() {
+        if t.byte(i) == '.' { dot = i }
+    }
+    if dot + 6 >= t.len() { return t[..dot].clone() }
+    t
+}
+
+priv fn commons_field(meta: Map<str, CommonsValue>, key: str) -> str {
+    match meta.lookup(key) {
+        .Some(v) => v.value.clone() ?? ""
+        .None => ""
+    }
+}
+
+/// The files in a Commons answer about `order`, in that order. A picture's address is the copy
+/// no wider than 1920, which Commons makes; a sound's is the file itself.
+pub fn read_commons_info(json: str, order: Vec<str>) -> Vec<Find> fails { std.json.Bad } {
+    let answer = std.json.decode<CommonsAnswer>(json)?
+    let pages: Vec<CommonsPage> = match answer.query {
+        .Some(q) => q.pages.clone() ?? []
+        .None => []
+    }
+    let out: Vec<Find> = []
+    for name in order {
+        for p in pages {
+            if (p.title.clone() ?? "") != name { continue }
+            let infos: Vec<CommonsFile> = p.imageinfo.clone() ?? []
+            if infos.is_empty() { continue }
+            let f = infos[0]
+            let meta: Map<str, CommonsValue> = f.extmetadata.clone() ?? Map.new()
+            let license = commons_license(commons_field(meta, "LicenseShortName"))
+            let filetype = commons_filetype(f.mime.clone() ?? "")
+            let original: str = f.url.clone() ?? ""
+            let sized: str = f.thumburl.clone() ?? ""
+            let is_picture = filetype == "jpg" || filetype == "png"
+            let width = f.width ?? 0
+            let url = if is_picture && width > 1920 && sized.starts_with("https://") { sized.clone() } else { original.clone() }
+            if license.is_empty() || !url.starts_with("https://") { continue }
+            let named = plain_text(commons_field(meta, "ObjectName"))
+            out.push(Find {
+                url
+                page: f.descriptionurl.clone() ?? ""
+                title: if named.is_empty() { commons_title(name) } else { named }
+                author: plain_text(commons_field(meta, "Artist"))
+                license
+                via: "Wikimedia Commons"
+                filetype
+                width
+                height: f.height ?? 0
+                millis: ((f.duration ?? 0.0) * 1000.0).to_u64()
+                // A picture comes as the smaller copy, whose size Commons does not say.
+                bytes: if is_picture && width > 1920 { 0 } else { f.size ?? 0 }
+            })
+        }
+    }
+    out
+}

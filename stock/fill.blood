@@ -1,0 +1,331 @@
+/// Filling a story's folder: for each background, sound and track the story asks for and does
+/// not have, searches, downloads the first file that will do, and writes down where it came
+/// from. The story is saved after every file, so a run that is stopped keeps what it had.
+///
+/// The network is the caller's: `fill` is handed a function that fetches one address, so it
+/// runs the same against the internet and against canned answers in a test.
+namespace stock
+
+/// What fetching one address gave.
+pub struct Reply {
+    /// The HTTP status. 0 when no answer came.
+    pub status: u16 = 0
+    pub body: Vec<u8> = []
+    /// Why there is no answer. "" when there is one.
+    pub error: str = ""
+}
+
+/// Where to look, beyond Openverse, which is always asked.
+pub struct Sources {
+    /// The reader's Freesound key. With one, sounds are looked for on Freesound first.
+    pub freesound_key: str = ""
+}
+
+/// Why nothing could be done with a story folder.
+@derive(Eq, Show)
+pub struct Trouble {
+    pub message: str
+}
+
+/// One step of the work, for whoever is watching.
+pub struct Progress {
+    /// Which asset this is, counting from 1, and of how many.
+    pub at: u64
+    pub of: u64
+    pub id: str
+    pub kind: Kind
+}
+
+/// An asset that was looked for.
+pub struct Looked {
+    pub id: str
+    pub kind: Kind
+    /// Whether a file is now in the folder.
+    pub found: bool
+    /// The file's title and maker when found, else why there is none.
+    pub note: str
+}
+
+/// What a run came to.
+pub struct Outcome {
+    pub looked: Vec<Looked> = []
+    /// Services that stopped answering part of the way, and why. A reader can act on these.
+    pub warnings: Vec<str> = []
+}
+
+pub fn Outcome.found(o: Outcome) -> u64 {
+    let n: u64 = 0
+    for l in o.looked {
+        if l.found { n += 1 }
+    }
+    n
+}
+
+/// A line for the reader: "Found 9 of 12 pictures and sounds."
+pub fn Outcome.sentence(o: Outcome) -> str {
+    if o.looked.is_empty() { return "The story has every picture and sound it asks for." }
+    "Found ${o.found()} of ${o.looked.len()} pictures and sounds."
+}
+
+/// `id` as a file name: its ASCII letters, digits, `-` and `_`, in lower case. "asset" when it
+/// has none.
+pub fn file_stem(id: str) -> str {
+    let out: str = ""
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let upper = c >= 'A' && c <= 'Z'
+        if upper || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+            let lower: u8 = if upper { c + 32 } else { c }
+            out.push_byte(lower & 127)
+        }
+    }
+    if out.is_empty() { return "asset" }
+    out
+}
+
+/// The folder inside a story that files of `kind` are kept in.
+pub fn folder_of(kind: Kind) -> str {
+    match kind {
+        .Picture => "assets/bg"
+        .Effect => "assets/sound"
+        .Music => "assets/music"
+    }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Whether `a` is one this can look for and its file is not in `folder` yet.
+pub fn is_missing(a: vn.story.Asset, folder: str) -> bool needs { std.sys.Fs } {
+    if Kind.of(a.kind).is_none() { return false }
+    a.path.is_empty() || !exists(std.path.join(folder, a.path))
+}
+
+/// How many of `story`'s assets `fill` would look for.
+pub fn missing(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for a in story.assets {
+        if is_missing(a, folder) { n += 1 }
+    }
+    n
+}
+
+/// A service that can be searched.
+@derive(Copy, Eq, Show)
+priv enum Service { Freesound, Commons, Openverse }
+
+/// The state of one run: which services still answer, and what has been taken already.
+priv struct Hunt {
+    sources: Sources
+    /// Addresses already used, so two assets do not get one file.
+    taken: Set<str>
+    freesound_off: bool = false
+    commons_off: bool = false
+    openverse_off: bool = false
+    warnings: Vec<str> = []
+}
+
+/// The services to ask for a `kind`, in order. Freesound knows sounds best and is asked first
+/// when the reader has a key. Openverse comes last: without a key of its own it answers only
+/// ten searches a day.
+priv fn Hunt.services(h: Hunt, kind: Kind) -> Vec<Service> {
+    let out: Vec<Service> = []
+    if kind != Kind.Picture && !h.sources.freesound_key.is_empty() && !h.freesound_off { out.push(.Freesound) }
+    if !h.commons_off { out.push(.Commons) }
+    if !h.openverse_off { out.push(.Openverse) }
+    out
+}
+
+priv fn text_of(r: Reply) -> str {
+    std.text.from_utf8_slice(r.body) ?? ""
+}
+
+/// What `service` offers for `query`. A service that refuses is not asked again in this run;
+/// when it is Freesound, which the reader gave a key for, they are told why.
+priv fn Hunt.ask(mut h: Hunt, service: Service, kind: Kind, query: str, get: (str, u64) -> Reply) -> Vec<Find> {
+    match service {
+        .Freesound => {
+            let r = get(freesound_url(kind, query, h.sources.freesound_key), 1048576)
+            if r.status == 200 { return read_freesound(text_of(r)) ?? [] }
+            if r.status == 401 || r.status == 403 {
+                h.warnings.push("Freesound refused the key (HTTP ${r.status}). Check it in Settings.")
+                h.freesound_off = true
+            }
+            if r.status == 429 {
+                h.warnings.push("Freesound says it has been asked too often for now (HTTP 429). Try again later.")
+                h.freesound_off = true
+            }
+            []
+        }
+        .Commons => {
+            let address = commons_search_url(kind, query)
+            let r = get(address, 1048576)
+            // Its search is at times too busy to answer, and says so with a 500: one more try.
+            if r.status == 500 || r.status == 503 { r = get(address, 1048576) }
+            if r.status == 429 { h.commons_off = true }
+            if r.status != 200 { return [] }
+            let names = read_commons_search(text_of(r)) ?? []
+            if names.is_empty() { return [] }
+            let about = get(commons_info_url(names), 4194304)
+            if about.status != 200 { return [] }
+            read_commons_info(text_of(about), names) ?? []
+        }
+        .Openverse => {
+            let r = get(openverse_url(kind, query), 1048576)
+            if r.status == 200 { return read_openverse(text_of(r)) ?? [] }
+            if r.status == 401 || r.status == 403 || r.status == 429 { h.openverse_off = true }
+            []
+        }
+    }
+}
+
+/// The body of `f`, from its first address that answers with one.
+priv fn download(f: Find, kind: Kind, get: (str, u64) -> Reply) -> Option<Vec<u8>> {
+    for url in [f.url.clone(), f.other.clone()] {
+        if url.is_empty() { continue }
+        let r = get(url, max_bytes(kind))
+        if r.status == 200 && !r.body.is_empty() { return .Some(r.body.clone()) }
+    }
+    .None
+}
+
+/// The kind of sound file `bytes` begin as, as a file ending: "ogg", "flac", "wav" or "mp3".
+/// `.None` when they are none of these, which catches a server that answers a missing file
+/// with a web page.
+pub fn sound_kind(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 12 { return .None }
+    if bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S' { return .Some("ogg") }
+    if bytes[0] == 'f' && bytes[1] == 'L' && bytes[2] == 'a' && bytes[3] == 'C' { return .Some("flac") }
+    if bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' { return .Some("wav") }
+    // MP3: an ID3 tag, or the sync bits of a frame.
+    if (bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') || (bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0) { return .Some("mp3") }
+    .None
+}
+
+/// A file that was found for an asset, ready to be written.
+priv struct Catch {
+    find: Find
+    bytes: Vec<u8>
+    ext: str
+}
+
+/// Looks for one asset: each query in turn, each service in turn, and of what a service offers
+/// the first few files that suit.
+priv fn Hunt.hunt(mut h: Hunt, a: vn.story.Asset, kind: Kind, get: (str, u64) -> Reply) -> Result<Catch, str> {
+    let asked = queries(a.search, a.wanted, kind)
+    if asked.is_empty() { return .Err("it does not say what to look for") }
+    let seen: u64 = 0
+    for query in asked {
+        for service in h.services(kind) {
+            let finds = h.ask(service, kind, query, get)
+            seen += finds.len()
+            for f in shortlist(finds, kind, h.taken, 4) {
+                let .Some(body) = download(f, kind, get) else { continue }
+                if kind == Kind.Picture {
+                    let made = try backdrop(body)
+                    if made is .Ok((jpeg, _, _)) {
+                        h.taken.insert(f.url.clone())
+                        return .Ok(Catch { find: f.clone(), bytes: jpeg, ext: "jpg" })
+                    }
+                    continue
+                }
+                let .Some(ext) = sound_kind(body) else { continue }
+                h.taken.insert(f.url.clone())
+                return .Ok(Catch { find: f.clone(), bytes: body, ext })
+            }
+        }
+    }
+    if seen == 0 { return .Err("nothing was found for \"${asked[0]}\"") }
+    .Err("nothing found for \"${asked[0]}\" could be used")
+}
+
+priv fn save_story(folder: str, story: vn.story.Story) needs { std.sys.Fs } fails { Trouble } {
+    let file = std.path.join(folder, "story.json")
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(vn.story.to_json(story))) catch {
+        std.sys.IoError { .. } => fail Trouble { message: "$file could not be saved" }
+    }
+}
+
+/// The credits of `story` as a Markdown page: every asset that says where it came from.
+pub fn credits(story: vn.story.Story) -> str {
+    let out: str = "# Credits\n\nThe pictures and sounds in ${vn.jp.strip(story.title)}, with thanks to the people who made them free to use.\n"
+    let n: u64 = 0
+    for a in story.assets {
+        if a.source.is_empty() && a.license.is_empty() && a.author.is_empty() { continue }
+        n += 1
+        let title: str = if a.title.is_empty() { a.id.clone() } else { "\"${a.title}\"" }
+        out.push("\n- $title")
+        if !a.author.is_empty() { out.push(" by ${a.author}") }
+        if !a.license.is_empty() { out.push(", ${a.license}") }
+        if !a.source.is_empty() { out.push(", ${a.source}") }
+        if a.kind == "background" && !a.source.is_empty() { out.push(" (cut to 16:9 and resized)") }
+        out.push("\n  `${a.path}`")
+    }
+    if n == 0 { out.push("\nNone of its files says where it came from.\n") } else { out.push("\n") }
+    out
+}
+
+/// Finds what the story in `folder` asks for and does not have. `get` fetches an address and
+/// returns at most that many bytes of it; `tell` hears of each asset as its turn comes.
+pub fn fill(folder: str, move sources: Sources, get: (str, u64) -> Reply, tell: (Progress) -> ()) -> Outcome needs { std.sys.Fs } fails { Trouble } {
+    let file = std.path.join(folder, "story.json")
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => fail Trouble { message: "$file cannot be read" }
+        std.Malformed { .. } => fail Trouble { message: "$file is not UTF-8 text" }
+    }
+    let story = vn.story.from_json(text) catch {
+        e => fail Trouble { message: "$file is not a story: ${e.format_in(text)}" }
+    }
+    let todo: Vec<u64> = []
+    for i in 0..story.assets.len() {
+        if is_missing(story.assets[i], folder) { todo.push(i) }
+    }
+    let taken: Set<str> = Set.new()
+    let h = Hunt { sources: move sources, taken }
+    let out = Outcome {}
+    for n in 0..todo.len() {
+        let a = story.assets[todo[n]].clone()
+        let .Some(kind) = Kind.of(a.kind) else { continue }
+        tell(Progress { at: n + 1, of: todo.len(), id: a.id.clone(), kind })
+        let caught = match h.hunt(a, kind, get) {
+            .Ok(c) => c
+            .Err(why) => {
+                out.looked.push(Looked { id: a.id.clone(), kind, found: false, note: why })
+                continue
+            }
+        }
+        let dir = folder_of(kind)
+        let path = "$dir/${file_stem(a.id)}.${caught.ext}"
+        let wrote = try {
+            std.sys.Fs.make_dir_all(std.path.join(folder, dir))?
+            std.sys.Fs.write_atomic(std.path.join(folder, path), caught.bytes)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !wrote {
+            out.looked.push(Looked { id: a.id.clone(), kind, found: false, note: "$path could not be written" })
+            continue
+        }
+        let f = caught.find
+        story.assets[todo[n]].path = path
+        story.assets[todo[n]].source = if f.page.is_empty() { f.url.clone() } else { f.page.clone() }
+        story.assets[todo[n]].license = f.license.clone()
+        story.assets[todo[n]].author = f.author.clone()
+        story.assets[todo[n]].title = f.title.clone()
+        save_story(folder, story)?
+        let by: str = if f.author.is_empty() { "" } else { " by ${f.author}" }
+        out.looked.push(Looked { id: a.id.clone(), kind, found: true, note: "\"${f.title}\"$by, ${f.license}" })
+    }
+    if out.found() > 0 {
+        let page = std.path.join(folder, "CREDITS.md")
+        std.sys.Fs.write_atomic(page, std.bytes.of_str(credits(story))) catch {
+            std.sys.IoError { .. } => fail Trouble { message: "$page could not be saved" }
+        }
+    }
+    out.warnings = h.warnings.clone()
+    out
+}

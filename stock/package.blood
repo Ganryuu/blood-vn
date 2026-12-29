@@ -1,0 +1,13 @@
+/// `stock`: finds the pictures and sounds a story asks for among freely licensed ones on the
+/// internet, and puts them in the story's folder with a note of where each came from.
+Package {
+    name: "stock"
+    version: "0.1.0"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "vn" }
+        // Every capability the package declares has to be granted; only its library is used here.
+        Dep { name: "pix", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+    ]
+}

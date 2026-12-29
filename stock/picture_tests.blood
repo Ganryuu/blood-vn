@@ -1,0 +1,58 @@
+namespace stock
+
+test "the cut is 16:9 and centred, a little high on a tall picture" {
+    assert stage_cut(1920, 1080) == (0, 0, 1920, 1080)
+    // Too wide: the sides go.
+    assert stage_cut(3000, 1080) == (540, 0, 1920, 1080)
+    // 4:3: a third of what is lost comes off the top.
+    assert stage_cut(1600, 1200) == (0, 100, 1600, 900)
+}
+
+/// A picture `w` by `h` whose left half is red and right half blue, with a green band along
+/// the top eighth, as a JPEG.
+priv fn test_picture(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            if y < h / 8 {
+                pixels.push(0)
+                pixels.push(200)
+                pixels.push(0)
+            } else if x < w / 2 {
+                pixels.push(200)
+                pixels.push(0)
+                pixels.push(0)
+            } else {
+                pixels.push(0)
+                pixels.push(0)
+                pixels.push(200)
+            }
+            pixels.push(255)
+        }
+    }
+    image.jpeg_encode_420(image.Image { w, h, pixels: move pixels }, 90)?
+}
+
+test "a large 4:3 picture becomes a 1920 by 1080 JPEG of its middle" {
+    let (jpeg, w, h) = backdrop(test_picture(2400, 1800)?)?
+    assert w == 1920 && h == 1080
+    let back = image.decode(jpeg, image.Caps.default())?
+    assert back.w == 1920 && back.h == 1080
+    // The left is still red and the right still blue: nothing was squeezed sideways.
+    let left: u64 = (540 * 1920 + 300) * 4
+    let right: u64 = (540 * 1920 + 1600) * 4
+    assert back.pixels[left] > 150 && back.pixels[left + 2] < 80
+    assert back.pixels[right + 2] > 150 && back.pixels[right] < 80
+}
+
+test "a picture already small enough is cut and not enlarged" {
+    let (_, w, h) = backdrop(test_picture(1280, 800)?)?
+    assert w == 1280 && h == 720
+}
+
+test "what is too small or not a picture is refused with a reason" {
+    let small = try backdrop(test_picture(640, 480)?)
+    assert small == .Err(Unusable { why: "it is only 640 pixels wide once cut to 16:9" })
+    let page = try backdrop(std.bytes.of_str("<html>not found</html>"))
+    assert page is .Err(Unusable { why }) && why.starts_with("it is not a picture this can read")
+}

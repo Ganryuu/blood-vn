@@ -56,14 +56,23 @@ pub struct Asset {
     /// Its licence, such as "CC0" or "CC BY 4.0".
     pub license: str = ""
     pub author: str = ""
-    /// What the file should show, when it is still to be found or made: "a hangar at night".
+    /// What the file is called where it came from, for the credits.
+    @std.Json(omit_empty: true)
+    pub title: str = ""
+    /// What the file should show or sound like, when it is still to be found or made: "a hangar
+    /// at night".
     pub wanted: str = ""
+    /// Two to four plain words to look for it by in a library of free pictures or sounds:
+    /// "aircraft hangar night".
+    @std.Json(omit_empty: true)
+    pub search: str = ""
 }
 
 /// A place a reader can begin: a route or a point of view.
 @derive(std.Json, Eq, Show)
 pub struct Start {
     pub id: str
+    @std.Json(omit_empty: true)
     pub title: str = ""
     pub scene: str
 }
@@ -97,6 +106,7 @@ pub struct Note {
 @derive(std.Json, Eq, Show)
 pub struct Scene {
     pub id: str
+    @std.Json(omit_empty: true)
     pub title: str = ""
     /// The stretch of the timeline this scene belongs to, such as "act1".
     pub act: str = ""

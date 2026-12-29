@@ -4,13 +4,18 @@ Package {
     name: "studio"
     version: "0.1.0"
     entry: "studio.main"
-    caps: [.Fs, .Stdio, .Env, .Process, .Clock]
+    // The network is used by one mode only, `blood-vn --find-assets`, which the window starts as
+    // a second copy of itself to fetch a story's pictures and sounds.
+    caps: [.Fs, .Stdio, .Env, .Process, .Clock, .Net, .Scheduler, .Random]
     deps: [
         Dep { name: "vn" }
         Dep { name: "agents", caps: [.Clock, .Env, .Fs, .Process] }
         // Every capability the package declares has to be granted; the library itself only reads and
         // writes files, and its command-line program is what uses the rest.
         Dep { name: "words", caps: [.Fs, .Stdio, .Env, .Clock] }
+        Dep { name: "stock", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "crawl", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "image", source: .Blood }

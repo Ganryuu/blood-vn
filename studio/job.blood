@@ -37,6 +37,7 @@ pub fn open_story(mut s: App, folder: str) needs { std.sys.Fs } {
         book.show_en = old.show_en
         book.readings = old.readings
     }
+    book.missing = stock.missing(book.story, book.folder)
     s.show(move book)
 }
 
@@ -84,6 +85,7 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
     if !s.can_write() { return }
     if running.is_some() {
         if s.importing.is_some() { s.notice = "A dictionary is being added. Ask for the story again in a moment." }
+        if s.finding.is_some() { s.notice = "Pictures and sounds are still being found for another story. Ask again in a moment." }
         return
     }
     let writer = s.writers[s.form.writer].clone()
@@ -125,7 +127,8 @@ pub fn cancel_writing(mut s: App, mut running: Option<agents.Running>) needs { s
 /// Looks at the agent at work. When it has answered, checks the story, then asks again, opens
 /// the finished story, or gives up and says why.
 pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if s.screen != Screen.Writing { return }
+    // Once the story is written the program at work is the search, which `poll_finding` watches.
+    if s.screen != Screen.Writing || s.finding.is_some() { return }
     let now = std.sys.Clock.now()
     let .Some(job) = s.writing.take() else {
         halt(mut running)
@@ -160,6 +163,16 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
             }
         }
         let folder = job.folder.clone()
+        // The story names the pictures and sounds it wants; they are found before it opens.
+        let wanted: u64 = match try read_story(folder) {
+            .Ok(story) => stock.missing(story, folder)
+            .Err(_) => 0
+        }
+        if wanted > 0 && s.prefs.find_online && begin_finding_after_writing(mut s, mut running, folder) {
+            job.note = "The story is written. Looking for its pictures and sounds."
+            s.writing = .Some(job)
+            return
+        }
         s.writing = .None
         s.screen = Screen.Home
         s.shelf = scan(s.library)
@@ -194,10 +207,31 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
 
 /// Waits for the story being written, looking ten times a second. For scripts and tests.
 pub fn wait_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    while s.screen == Screen.Writing {
+    while s.screen == Screen.Writing && s.finding.is_none() {
         poll_writing(mut s, mut running)
-        if s.screen == Screen.Writing { std.time.sleep(std.time.millis(100)) }
+        if s.screen == Screen.Writing && s.finding.is_none() { std.time.sleep(std.time.millis(100)) }
     }
+}
+
+/// Keeps the Freesound key typed in the settings.
+priv fn keep_key(mut s: App) needs { std.sys.Fs } {
+    if s.screen != Screen.Settings { return }
+    if s.key_draft.trim().is_empty() {
+        s.settings_note = "Paste the key first."
+        return
+    }
+    let key = clean_key(s.key_draft)
+    if key.is_empty() {
+        s.settings_note = "That does not look like a Freesound key: a key is letters and digits only."
+        return
+    }
+    s.prefs.freesound_key = key
+    if !save_prefs(s.prefs_file, s.prefs) {
+        s.settings_note = "The key could not be saved to ${s.prefs_file}."
+        return
+    }
+    s.key_draft = ""
+    s.settings_note = "The key is kept. Sounds for the next story are looked for on Freesound first."
 }
 
 /// Applies `msg`, doing whatever it needs of the machine. `Quit` is left to the window loop.
@@ -207,8 +241,26 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
         .Tick => {
             poll_writing(mut s, mut running)
             poll_import(mut s, mut running)
+            poll_finding(mut s, mut running)
         }
-        .Cancel => cancel_writing(mut s, mut running)
+        .Cancel => {
+            // The story is already written when its pictures are being found: stopping keeps it.
+            if s.finding.is_some() { cancel_finding(mut s, mut running) } else { cancel_writing(mut s, mut running) }
+        }
+        .FindAssets => begin_finding(mut s, mut running)
+        .ToggleSound => {
+            s.prefs.sound = !s.prefs.sound
+            let _ = save_prefs(s.prefs_file, s.prefs)
+        }
+        .Volume(n) => {
+            s.prefs.volume = if n > 100 { 100 } else { n }
+            let _ = save_prefs(s.prefs_file, s.prefs)
+        }
+        .SaveKey => keep_key(mut s)
+        .ForgetKey => {
+            s.prefs.freesound_key = ""
+            s.settings_note = if save_prefs(s.prefs_file, s.prefs) { "The key is forgotten." } else { "The settings could not be saved to ${s.prefs_file}." }
+        }
         .Lookup(at) => look_up(mut s, at)
         .Keep => keep(mut s)
         .ShowWords => {
@@ -239,7 +291,8 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
 /// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf, `h` fills
 /// in the hardest saved words, `m` opens the saved words. In a story: `s` and a digit begins
 /// that start, `a` advances, `x` advances to the next choice or the end, `p` and a digit picks
-/// that option, `e` toggles English, `f` cycles readings, `l` and a number looks up the word at
+/// that option, `e` toggles English, `f` cycles readings, `n` finds the story's pictures and
+/// sounds and waits for them, `l` and a number looks up the word at
 /// that character of the line, `k` saves or forgets it, `t` is a click on the stage. On the
 /// words screen: `i` adds the dictionary at the typed path and waits for it. `b` steps back
 /// anywhere.
@@ -250,7 +303,14 @@ pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) 
         let c = script.byte(i)
         i += 1
         if c == 'g' { handle(mut s, Msg.Write, mut running) }
-        if c == 'w' { wait_writing(mut s, mut running) }
+        if c == 'w' {
+            wait_writing(mut s, mut running)
+            wait_finding(mut s, mut running)
+        }
+        if c == 'n' {
+            handle(mut s, Msg.FindAssets, mut running)
+            wait_finding(mut s, mut running)
+        }
         if c == 'h' { handle(mut s, Msg.UseHardest, mut running) }
         if c == 'm' { handle(mut s, Msg.ShowWords, mut running) }
         if c == 'k' { handle(mut s, Msg.Keep, mut running) }

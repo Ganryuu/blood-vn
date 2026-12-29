@@ -1,0 +1,173 @@
+namespace studio
+
+/// A story with a track that starts on the first line and stops before the third, and a door
+/// that is heard with the second.
+priv const SOUND_STORY: str = r#"{"format":1,"title":"{音|おと}","level":"N4",
+ "cast":[{"id":"rin","name":"リン"}],
+ "assets":[{"id":"bgm","kind":"music","path":"assets/music/bgm.ogg"},
+           {"id":"door","kind":"sound","path":"assets/sound/door.ogg"},
+           {"id":"later","kind":"sound","path":"","wanted":"an alarm"}],
+ "starts":[{"id":"s","scene":"one"}],
+ "scenes":[{"id":"one","beats":[
+   {"do":"music","asset":"bgm"},{"do":"narrate","text":"{夜|よる}。","en":"Night."},
+   {"do":"sound","asset":"door"},{"do":"say","who":"rin","text":"だれ？","en":"Who?"},
+   {"do":"music"},{"do":"sound","asset":"later"},{"do":"narrate","text":"しずか。","en":"Quiet."}],
+   "next":{"kind":"end","ending":"e"}}],
+ "endings":[{"id":"e","title":"{終|お}わり"}]}"#
+
+priv fn sound_app(folder: str) -> App fails { std.json.Bad, vn.play.Stuck } {
+    let app = App.new("library")
+    app.show(Book.open(vn.story.from_json(SOUND_STORY)?, folder)?)
+    app
+}
+
+test "what should be heard follows the story, and only while it is read with sound on" {
+    let app = sound_app("/s")?
+    // The title page is silent.
+    assert wanted_sound(app) == Wanted {}
+    app.apply(Msg.Begin(0))
+    assert wanted_sound(app) == Wanted { track: "/s/assets/music/bgm.ogg", effect: "", step: 1 }
+    app.apply(Msg.Advance)
+    assert wanted_sound(app) == Wanted { track: "/s/assets/music/bgm.ogg", effect: "/s/assets/sound/door.ogg", step: 2 }
+    // A `music` beat with no asset stops the music; a sound with no file yet is no sound.
+    app.apply(Msg.Advance)
+    assert wanted_sound(app) == Wanted { track: "", effect: "", step: 3 }
+    app.apply(Msg.Back)
+    assert wanted_sound(app) == Wanted {}
+    app.apply(Msg.Begin(0))
+    app.prefs.sound = false
+    assert wanted_sound(app) == Wanted {}
+    app.prefs.sound = true
+    app.screen = Screen.Home
+    assert wanted_sound(app) == Wanted {}
+}
+
+test "a player's arguments carry the file and the loudness its own way" {
+    let all = players()
+    assert all[0].fill("/a b/x.ogg", 42) == ["--volume", "0.42", "/a b/x.ogg"]
+    assert all[0].fill("x.ogg", 7) == ["--volume", "0.07", "x.ogg"]
+    assert all[0].fill("x.ogg", 250) == ["--volume", "1.00", "x.ogg"]
+    assert all[1].program == "paplay" && all[1].fill("x.ogg", 50) == ["--volume=32768", "x.ogg"]
+    assert all[3].program == "mpv" && all[3].fill("x.ogg", 70) == ["--no-video", "--really-quiet", "--volume=70", "x.ogg"]
+    // aplay reads WAV and nothing else: it must never be handed an Ogg, which it plays as noise.
+    let aplay = all[all.len() - 1].clone()
+    assert aplay.program == "aplay" && aplay.plays("a/b.WAV") && !aplay.plays("a/b.ogg")
+    assert all[0].plays("a/b.ogg")
+    assert music_volume(70) == 38 && music_volume(0) == 0
+}
+
+test "a player can be named by hand" {
+    assert custom_player("  mpv   --no-video {file} ") == .Some(Player { program: "mpv", args: ["--no-video", "{file}"] })
+    // The file goes last when the text does not say where.
+    assert custom_player("play -q") == .Some(Player { program: "play", args: ["-q", "{file}"] })
+    assert custom_player("   ").is_none()
+}
+
+/// Waits up to two seconds for `path` to exist.
+priv fn appears(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..200u64 {
+        if exists_file(path) { return true }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
+}
+
+/// Looks in on the desk until music has been started `n` times, for at most two seconds.
+priv fn until_tracks(mut desk: SoundDesk, mut app: App, n: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    for _ in 0..200u64 {
+        desk.follow(mut app)
+        if starts_of(desk).0 >= n { return true }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "the desk starts the music with the scene, plays a sound once, and stops with the story" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/music"))?
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/sound"))?
+        std.sys.write_text(std.path.join(folder, "assets/music/bgm.ogg"), "stand-in")?
+        std.sys.write_text(std.path.join(folder, "assets/sound/door.ogg"), "stand-in")?
+        let app = sound_app(folder)?
+        // A stand-in player that leaves a mark beside the file it was given and exits at once,
+        // as a real one does when the file ends.
+        let desk = SoundDesk.with_player(Player { program: "touch", args: ["{file}.played"] })
+        desk.follow(mut app)
+        let at_title = (app.sounding, starts_of(desk))
+
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        let at_first = (app.sounding, desk.has_music(), starts_of(desk))
+        let music_heard = appears(std.path.join(folder, "assets/music/bgm.ogg.played"))
+        // The track ends at once. Looking in again starts it over: that is the loop.
+        let looped = until_tracks(mut desk, mut app, 2)
+
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        let door_heard = appears(std.path.join(folder, "assets/sound/door.ogg.played"))
+        let at_second = starts_of(desk).1
+        // The same step looked at again does not play its sound again.
+        desk.follow(mut app)
+        let again = starts_of(desk).1
+
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        let at_third = (app.sounding, desk.has_music(), starts_of(desk).1)
+        desk.close()
+
+        assert at_title == (false, (0, 0))
+        assert at_first == (true, true, (1, 0))
+        assert music_heard && looped && door_heard
+        assert at_second == 1 && again == 1
+        // The music was stopped by the story, and the third line's sound has no file to play.
+        assert at_third == (false, false, 1)
+    }
+}
+
+test "music that is still playing is stopped when the reader leaves or turns sound off" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/music"))?
+        std.sys.write_text(std.path.join(folder, "assets/music/bgm.ogg"), "stand-in")?
+        let app = sound_app(folder)?
+        // A stand-in player that goes on for half a minute, like a long track.
+        let desk = SoundDesk.with_player(Player { program: "sleep", args: ["30"] })
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        assert app.sounding && desk.has_music()
+        // Looking in on a track that is still playing leaves it alone.
+        desk.follow(mut app)
+        assert desk.has_music()
+        app.prefs.sound = false
+        desk.follow(mut app)
+        assert !app.sounding && !desk.has_music()
+        app.prefs.sound = true
+        desk.follow(mut app)
+        assert desk.has_music()
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        assert !desk.has_music()
+        desk.close()
+    }
+}
+
+test "a machine with no player stays silent and says so once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/music"))?
+        std.sys.write_text(std.path.join(folder, "assets/music/bgm.ogg"), "stand-in")?
+        let app = sound_app(folder)?
+        let desk = SoundDesk.with_player(Player { program: "blood-vn-no-such-player", args: ["{file}"] })
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        assert !app.sounding && !desk.has_music()
+        desk.close()
+    }
+}

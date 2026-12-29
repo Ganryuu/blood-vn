@@ -10,6 +10,8 @@ priv fn asking(library: str, move writer: agents.Agent) -> App {
     let app = App.new(library)
     app.writers = [writer]
     app.form.prompt = "A quiet night, in a hangar!"
+    // Nothing in these tests may reach the internet.
+    app.prefs.find_online = false
     app
 }
 
@@ -123,4 +125,63 @@ test "elapsed time reads as minutes and seconds" {
     }
     assert w.elapsed() == "1:07"
     assert w.round() == 1
+}
+
+test "a new story's pictures are looked for before it opens, and it opens whatever the search says" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let good = std.sys.Fs.read_text("stories/last-sky/story.json")?
+        let reply = std.path.join(tmp.path(), "reply.txt")
+        std.sys.write_text(reply, good)?
+        let library = std.path.join(tmp.path(), "stories")
+        let app = asking(library, shell("cat '$reply'"))
+        app.prefs.find_online = true
+        // A stand-in for the search: it prints its own arguments and is done.
+        app.finder = .Some(agents.Agent { id: "find", name: "The search", program: "echo", args: ["Found 0 of 6 pictures and sounds."], basis: "checked" })
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        // The story is written and on disk; the search has the floor, on the writing screen.
+        let folder = std.path.join(library, "a-quiet-night-in-a-hangar")
+        assert app.screen == Screen.Writing && app.finding is .Some(f) && f.after_writing && f.folder == folder
+        assert app.writing is .Some(job) && job.note == "The story is written. Looking for its pictures and sounds."
+        assert exists_file(std.path.join(folder, "story.json"))
+        // While it runs, the screen says how far it is.
+        let _ = try std.sys.write_text(progress_file(folder), "2 6 bg_sky\n")
+        wait_finding(mut app, mut running)
+        let after = app.screen
+        dismiss(move running)
+        assert after == Screen.Story && app.finding.is_none() && app.writing.is_none()
+        assert app.book is .Some(b) && b.story.title_en == "The Last Sky" && b.missing == 6
+        assert app.story_note == "Found 0 of 6 pictures and sounds."
+        assert !std.sys.Fs.exists(progress_file(folder))?
+    }
+}
+
+test "stopping the search keeps the story" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let good = std.sys.Fs.read_text("stories/last-sky/story.json")?
+        let reply = std.path.join(tmp.path(), "reply.txt")
+        std.sys.write_text(reply, good)?
+        let library = std.path.join(tmp.path(), "stories")
+        let app = asking(library, shell("cat '$reply'"))
+        app.prefs.find_online = true
+        // A search that never finishes by itself.
+        app.finder = .Some(agents.Agent { id: "find", name: "The search", program: "sleep", args: ["30"], basis: "checked" })
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        assert app.finding.is_some()
+        handle(mut app, Msg.Tick, mut running)
+        assert app.finding.is_some() && app.screen == Screen.Writing
+        handle(mut app, Msg.Cancel, mut running)
+        let stopped = running.is_none()
+        dismiss(move running)
+        assert stopped && app.finding.is_none() && app.screen == Screen.Story
+        assert app.story_note == "Stopped looking. The story has what was found until then."
+        assert app.shelf.len() == 1
+    }
 }

@@ -35,6 +35,22 @@ pub enum Msg {
     /// Remove the installed dictionary at this place in the list.
     RemoveDict(u64)
 
+    // An open story's pictures and sounds, and the settings.
+    /// Find the pictures and sounds the open story asks for and does not have.
+    FindAssets
+    /// Turn music and sounds on or off.
+    ToggleSound
+    /// Set how loud music and sounds are, 0 to 100.
+    Volume(u64)
+    /// Open the settings screen.
+    ShowSettings
+    /// The Freesound key as typed in the settings.
+    Key(str)
+    /// Keep the typed key.
+    SaveKey
+    /// Forget the kept key.
+    ForgetKey
+
     // While a story is being written.
     Tick
     Cancel
@@ -65,7 +81,7 @@ pub enum Msg {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Home, Writing, Story, Words }
+pub enum Screen { Home, Writing, Story, Words, Settings }
 
 /// How many saved words "Words to practise" is filled with.
 pub const PRACTISE_WORDS: u64 = 8
@@ -138,6 +154,28 @@ pub fn Importing.seconds(i: Importing) -> u64 {
     if i.now_ns > i.began_ns { (i.now_ns - i.began_ns) / 1000000000 } else { 0 }
 }
 
+/// A story's pictures and sounds being found. The work is done by a second copy of this program.
+pub struct Finding {
+    /// The story's folder.
+    pub folder: str
+    /// Whether this is the last step of writing a story, which is opened when it is done.
+    pub after_writing: bool
+    /// The clock when it began and at the last look, in nanoseconds.
+    pub began_ns: u64
+    pub now_ns: u64
+    /// Which asset it is on, counting from 1, of how many, and that asset's id. 0 before the first.
+    pub at: u64 = 0
+    pub of: u64 = 0
+    pub id: str = ""
+}
+
+/// How far it is, for the reader.
+pub fn Finding.sentence(f: Finding) -> str {
+    let lead: str = if f.after_writing { "The story is written. " } else { "" }
+    if f.at == 0 { return "${lead}Looking for its pictures and sounds." }
+    "${lead}Finding its pictures and sounds: ${f.at} of ${f.of}."
+}
+
 pub struct App {
     pub screen: Screen = Screen.Home
     /// The folder the shelf lists and new stories are saved in.
@@ -153,6 +191,23 @@ pub struct App {
     pub importing: Option<Importing> = .None
     /// Something the reader should know on the words screen, such as why a dictionary was not added.
     pub words_note: str = ""
+    /// The reader's settings, and the file they are kept in.
+    pub prefs: Prefs = Prefs {}
+    pub prefs_file: str = ""
+    /// What is typed in the settings' key field.
+    pub key_draft: str = ""
+    /// Something the reader should know on the settings screen, such as that the key was kept.
+    pub settings_note: str = ""
+    pub finding: Option<Finding> = .None
+    /// The program started to do the finding: this program itself unless a test names another.
+    pub finder: Option<agents.Agent> = .None
+    /// Something the reader should know on a story's title page, such as how many of its
+    /// pictures and sounds were found.
+    pub story_note: str = ""
+    /// Whether music is playing, which the window has to look after now and then.
+    pub sounding: bool = false
+    /// Something the reader should know about sound, such as that nothing here can play it.
+    pub sound_note: str = ""
     pub shelf: Vec<Entry>
     /// The agents installed on this machine that can write a story.
     pub writers: Vec<agents.Agent>
@@ -182,6 +237,7 @@ pub fn App.show(mut s: App, move book: Book) {
     s.new_pictures = true
     s.screen = Screen.Story
     s.notice = ""
+    s.story_note = ""
 }
 
 /// Whether `word` is among the saved words.
@@ -190,8 +246,9 @@ pub fn App.is_saved(s: App, word: str) -> bool {
 }
 
 /// Applies the messages that change only what the app knows. The ones that need the machine
-/// (`Write`, `Open`, `Tick`, `Cancel`, `Lookup`, `Keep`, `Forget`, `Import`, `RemoveDict` and
-/// `Quit`) are left to the caller.
+/// (`Write`, `Open`, `Tick`, `Cancel`, `Lookup`, `Keep`, `Forget`, `Import`, `RemoveDict`,
+/// `FindAssets`, `ToggleSound`, `Volume`, `SaveKey`, `ForgetKey` and `Quit`) are left to the
+/// caller.
 pub fn App.apply(mut s: App, msg: Msg) {
     match msg {
         .Prompt(text) => s.form.prompt = text.clone()
@@ -206,8 +263,15 @@ pub fn App.apply(mut s: App, msg: Msg) {
             s.words_note = ""
         }
         .DictPath(text) => s.dict_path = text.clone()
+        .ShowSettings => {
+            if s.screen != Screen.Home { return }
+            s.screen = Screen.Settings
+            s.key_draft = ""
+            s.settings_note = ""
+        }
+        .Key(text) => s.key_draft = text.clone()
         _ => {
-            if s.screen == Screen.Words && msg == Msg.Back { s.screen = Screen.Home }
+            if (s.screen == Screen.Words || s.screen == Screen.Settings) && msg == Msg.Back { s.screen = Screen.Home }
             if s.screen != Screen.Story { return }
             let .Some(book) = s.book.take() else { return }
             let taken = book.apply(msg)
