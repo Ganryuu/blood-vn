@@ -153,8 +153,9 @@ priv fn actors(mut v: ui.View<Msg>, s: Book, h: f32) {
 }
 
 /// The strip along the top of the stage: the story's name, and what the keys do.
-priv fn hint_bar(mut v: ui.View<Msg>, s: Book) {
-    let strip = v.style(ui.Style { bg: .Some(palette().bg.with_alpha(0.72)), radius: ui.tokens.RADIUS_LG, pad: ui.Insets.xy(GAP_MD, GAP_SM) })
+priv fn hint_bar(mut v: ui.View<Msg>, s: Book, sound: bool) {
+    // Dark enough to read over a photograph in daylight, which a found background often is.
+    let strip = v.style(ui.Style { bg: .Some(palette().bg.with_alpha(0.90)), radius: ui.tokens.RADIUS_LG, pad: ui.Insets.xy(GAP_MD, GAP_SM) })
     v.row("hints", ui.Box { align: .Center, gap: GAP_MD, pad: ui.Insets { top: GAP_MD, bottom: GAP_XS } }) { mut v =>
         v.row("strip", ui.Box { align: .Center, gap: GAP_LG, style: strip }) { mut v =>
             v.text("story", vn.jp.strip(s.story.title), jp_style(mut v, 14.0))
@@ -163,6 +164,7 @@ priv fn hint_bar(mut v: ui.View<Msg>, s: Book) {
             key_hint(mut v, "next", "Space", "next")
             key_hint(mut v, "en", "E", "English")
             key_hint(mut v, "rd", "F", s.readings.label())
+            key_hint(mut v, "snd", "M", if sound { "sound on" } else { "sound off" })
             key_hint(mut v, "esc", "Esc", "title")
         }
     }
@@ -172,7 +174,7 @@ priv fn hint_bar(mut v: ui.View<Msg>, s: Book) {
 priv fn dialogue(mut v: ui.View<Msg>, s: Book, w: f32) {
     let t = palette()
     let panel = v.style(ui.Style {
-        bg: .Some(t.bg.with_alpha(0.88))
+        bg: .Some(t.bg.with_alpha(0.95))
         border: .Some(t.subtle.with_alpha(0.28))
         border_w: ui.tokens.BORDER_HAIRLINE
         radius: ui.tokens.RADIUS_XL
@@ -252,12 +254,12 @@ priv fn ending(mut v: ui.View<Msg>, s: Book, w: f32) {
     }
 }
 
-priv fn reading_screen(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
+priv fn reading_screen(mut v: ui.View<Msg>, s: Book, sound: bool, w: f32, h: f32) {
     backdrop(mut v, s, w, h)
     actors(mut v, s, h)
     v.col("hud", ui.Box { h: .Fill, pad: ui.Insets { left: 40.0, right: 40.0, bottom: 28.0 } }) { mut v =>
         v.on_click(Msg.Tap)
-        hint_bar(mut v, s)
+        hint_bar(mut v, s, sound)
         if s.lookup is .Some(found) {
             // Between the hints and the dialogue, on the right, as tall as the room there is.
             v.row("mid", ui.Box { h: .Fill, pad: ui.Insets { top: GAP_XS, bottom: GAP_MD } }) { mut v =>
@@ -273,7 +275,28 @@ priv fn reading_screen(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
     if s.player.phase == vn.play.Phase.Ended { ending(mut v, s, w) }
 }
 
-priv fn title_screen(mut v: ui.View<Msg>, s: Book, w: f32) {
+/// What a story's title page says of its pictures and sounds: the search under way, the
+/// button that starts one, and what the last one came to.
+priv fn assets_row(mut v: ui.View<Msg>, s: Book, app: App, wide: f32) {
+    if app.finding is .Some(f) && f.folder == s.folder {
+        v.row("finding", ui.Box { w: .Hug, gap: GAP_MD, align: .Center }) { mut v =>
+            busy_dots(mut v, "busy", f.now_ns - std.num.min<u64>(f.began_ns, f.now_ns))
+            v.text("far", f.sentence(), body_style(mut v))
+        }
+        return
+    }
+    if s.missing > 0 && app.finding.is_none() {
+        v.row("find_row", ui.Box { w: .Hug, gap: GAP_MD, align: .Center }) { mut v =>
+            let what: str = if s.missing == 1 { "1 picture or sound is" } else { "${s.missing} pictures and sounds are" }
+            v.text("missing", "$what not in this story's folder yet.", muted_style(mut v))
+            ui.kit.button(mut v, "find", "Find them", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, KIT, Msg.FindAssets)
+        }
+    }
+    if !app.story_note.is_empty() { notice(mut v, "note", .Info, app.story_note, wide) }
+    if !app.sound_note.is_empty() { notice(mut v, "sound_note", .Warn, app.sound_note, wide) }
+}
+
+priv fn title_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32) {
     let wide: f32 = if w < 900.0 { w - 120.0 } else { 640.0 }
     let t = palette()
     let english = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(20.0, ui.FACE_REGULAR) })
@@ -298,9 +321,11 @@ priv fn title_screen(mut v: ui.View<Msg>, s: Book, w: f32) {
             }
         }
         v.spacer("gap2", .Fixed(1.0), .Fixed(GAP_XS))
+        assets_row(mut v, s, app, wide)
         v.row("hint", ui.Box { w: .Hug, gap: GAP_LG, align: .Center }) { mut v =>
             v.text("begin", "Press a number to begin", muted_style(mut v))
             key_hint(mut v, "rd", "F", s.readings.label())
+            key_hint(mut v, "snd", "M", if app.prefs.sound { "sound on" } else { "sound off" })
             key_hint(mut v, "esc", "Esc", "library")
             key_hint(mut v, "quit", "Q", "quit")
         }
@@ -314,6 +339,7 @@ priv fn story_keys(mut v: ui.View<Msg>, s: Book) {
     v.key(ui.KeyIn.Escape, none, Msg.Back)
     v.key(ui.KeyIn.Char { ch: 'e' }, none, Msg.ToggleEnglish)
     v.key(ui.KeyIn.Char { ch: 'f' }, none, Msg.CycleReadings)
+    v.key(ui.KeyIn.Char { ch: 'm' }, none, Msg.ToggleSound)
     v.key(ui.KeyIn.Char { ch: 'q' }, none, Msg.Quit)
     if s.lookup.is_some() { v.key(ui.KeyIn.Char { ch: 's' }, none, Msg.Keep) }
     for n in 0..9u64 {
@@ -324,9 +350,9 @@ priv fn story_keys(mut v: ui.View<Msg>, s: Book) {
     }
 }
 
-priv fn story_screen(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
+priv fn story_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32, h: f32) {
     story_keys(mut v, s)
-    if s.page == Page.Title { title_screen(mut v, s, w) } else { reading_screen(mut v, s, w, h) }
+    if s.page == Page.Title { title_screen(mut v, s, app, w) } else { reading_screen(mut v, s, app.prefs.sound, w, h) }
     // Something that went wrong, across the top.
     if !s.problem.is_empty() {
         v.col("problem", ui.Box { pad: ui.Insets.all(GAP_MD) }) { mut v =>
@@ -340,11 +366,13 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
     let h = v.height()
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(palette().bg) }) }) { mut v =>
         if s.screen == Screen.Story && s.book is .Some(b) {
-            story_screen(mut v, b, w, h)
+            story_screen(mut v, b, s, w, h)
         } else if s.screen == Screen.Writing && s.writing is .Some(job) {
-            writing_screen(mut v, job)
+            writing_screen(mut v, job, s.finding)
         } else if s.screen == Screen.Words {
             words_screen(mut v, s, w)
+        } else if s.screen == Screen.Settings {
+            settings_screen(mut v, s)
         } else {
             home_screen(mut v, s, w)
         }

@@ -43,3 +43,12 @@ test "progress is read from the file the search keeps, and its last words are so
     assert Finding { at: 3, of: 12, id: "bg", ..f }.sentence() == "The story is written. Finding its pictures and sounds: 3 of 12."
     assert Finding { folder: "f", after_writing: false, began_ns: 0, now_ns: 0, at: 1, of: 2 }.sentence() == "Finding its pictures and sounds: 1 of 2."
 }
+
+test "searches are paced to what each service allows" {
+    assert pause_before("https://commons.wikimedia.org/w/rest.php/v1/search/page?q=x") == 2000
+    assert pause_before("https://freesound.org/apiv2/search/?query=x&token=k") == 1100
+    assert pause_before("https://api.openverse.org/v1/audio/?q=x") == 1100
+    // Files, and Commons' answers about files it has already named, come at the quicker pace.
+    assert pause_before("https://commons.wikimedia.org/w/api.php?action=query") == 350
+    assert pause_before("https://cdn.freesound.org/previews/80/80928_16052-hq.ogg") == 350
+}

@@ -38,6 +38,8 @@ pub enum Msg {
     // An open story's pictures and sounds, and the settings.
     /// Find the pictures and sounds the open story asks for and does not have.
     FindAssets
+    /// Turn looking for a new story's pictures and sounds on the internet on or off.
+    ToggleFindOnline
     /// Turn music and sounds on or off.
     ToggleSound
     /// Set how loud music and sounds are, 0 to 100.
@@ -247,7 +249,7 @@ pub fn App.is_saved(s: App, word: str) -> bool {
 
 /// Applies the messages that change only what the app knows. The ones that need the machine
 /// (`Write`, `Open`, `Tick`, `Cancel`, `Lookup`, `Keep`, `Forget`, `Import`, `RemoveDict`,
-/// `FindAssets`, `ToggleSound`, `Volume`, `SaveKey`, `ForgetKey` and `Quit`) are left to the
+/// `FindAssets`, `ToggleSound`, `ToggleFindOnline`, `Volume`, `SaveKey`, `ForgetKey` and `Quit`) are left to the
 /// caller.
 pub fn App.apply(mut s: App, msg: Msg) {
     match msg {

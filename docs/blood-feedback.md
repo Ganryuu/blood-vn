@@ -12,7 +12,8 @@ tag and, where possible, against upstream `dev` at `d91143d`; a reading of Blood
 for intent; and a search of upstream's issues. Most of the twelve did not survive. Eight of our
 statements were wrong or partly wrong, thirteen findings were already filed, four were already
 fixed after the tag, and seven are documented design. Eight findings are new. This edition says
-which is which, and [`upstream/`](upstream/) holds the programs and the drafts.
+which is which, and [`upstream/`](upstream/) holds the programs and the drafts. A third round on
+2026-12-29 (the UI kit, pictures from the internet, sound) is near the end.
 
 Upstream takes issues, not outside pull requests ("We're not taking outside pull requests; please
 open an issue instead"), so "filing" below means an issue or a comment on one. **Nothing has been
@@ -148,8 +149,6 @@ minimal program, no search upstream. They are listed so they are not lost, not a
 - A trap in one request ends a long-running server (exit 101); there is no way to contain it.
 - `mcp.Tool.Result.structured` fixes the text block to the JSON; a result with its own sentence
   plus structured content has to be built by hand.
-- `std.Json` derive refuses `null` for a field that has a default, so every optional tool argument
-  becomes an `Option` with the default applied by hand.
 - `std.json.Bad.format()` puts derive-internal names such as `Token.Str` into text a user sees.
 - `?` on an `Option` is refused inside a test, and there is no unwrap for tests.
 - A `const` string passed to a `move` parameter needs `.clone()`.
@@ -166,6 +165,62 @@ minimal program, no search upstream. They are listed so they are not lost, not a
 - `std.sys.Command.env` replaces the child's whole environment, so adding one variable means
   copying `Env.vars()` by hand (met while writing the measuring harness).
 
+
+## Third round, 2026-12-29: the kit, pictures from the internet, and sound
+
+The owner tried the app and asked why it did not use Blood's own design patterns, and why a
+written story had no pictures and no sound. Answering that meant three pieces of work: moving
+every screen to `ui.kit`, `ui.Theme` and `ui.tokens`; a package that finds freely licensed
+pictures and sounds (`stock/`); and playing sound. What follows was met on the way. Nothing here
+has been searched for in upstream's tracker yet, so none of it is a claim that it is new.
+
+### Worked
+
+- **The whole look moved to the kit in one pass.** Buttons, segments, cards, badges, switches,
+  dividers, progress bars, `kbd` chips and callouts replaced hand-drawn ones, and every colour
+  literal in the drawing files went (`studio/look.blood` holds what the kit has no word for).
+  `ui.lint_layout` runs on a windowless `ui.Scene`, so a test lints every screen's layout, and a
+  click sweep proves a kit button with `disabled` sends nothing (`studio/view_tests.blood`).
+- **A capability boundary gave the design.** `stock` holds no network capability: `stock.fill`
+  takes a function that fetches one address. Its tests hand it canned answers; the app hands it
+  `crawl.fetch`. The package that decides what to download cannot itself reach the network.
+- **`std.Json` reads another service's JSON with small structs.** Unknown keys are skipped, and a
+  field typed `Option<T>` takes `null`. Three services' answers are read with a dozen fields each.
+- **The linear rule again.** A sound that is playing is an `Option<std.sys.IoChild>` in a struct.
+  Assigning a new child to the field was refused ("overwriting `d.music` would discard its
+  unconsumed linear value"), which is a player left running that the compiler found. The fix the
+  message names, `std.mem.replace`, became the one helper that swaps a child and stops the old.
+
+### Gaps, each seen by us
+
+| | Finding | How we know | What we do |
+|---|---|---|---|
+| 9 | **Nothing in `std` or Blood's packages plays sound.** `audio` synthesises and writes WAV and `flac` reads and writes FLAC, but no package reaches a sound card on any platform. | `git grep -il` for `alsa`, `pulseaudio`, `pipewire`, `coreaudio`, `AudioUnit`, `AVAudio` and `snd_pcm` over `pkg`, `std` and `docs` at the v0.0.25 tag matched six files, none of them audio (Brotli tables, PNG and zlib code, scrypt's "salsa"). | The app starts the desktop's own player (`pw-play`, `paplay`, ...) as a child for each sound, and starts music again when the child ends. So there is no mixing, no fading, and a short gap at a loop. |
+| 10 | **No decoder for Ogg Vorbis or MP3**, which is what Freesound gives a key (its previews). | The package list: `audio` decodes WAV, `flac` FLAC. | Found sounds are kept as they come and cannot be trimmed or levelled by our own `sound` package. |
+| 11 | **`std.Json` derive fails `Bad` on `null` for a field that has a default.** `{"filesize": null}` into `filesize: u64 = 0` is an error; a missing key is not. | Four probe tests, since deleted: unknown key passes, `null` into `Option<u64>` passes, `null` into `u64 = 0` and into `str = ""` fail. (This was an unverified lead in the second edition.) | Every field a service may send as `null` is an `Option`, with the default applied by hand. |
+| 12 | **A `const` list of strings typed `[str]` is refused with `view_escapes`**, and the hint says to `.clone()`, which a constant cannot do. `[str; 32]` is accepted. | The compiler's output on `priv const FILLER: [str] = ["a", ...]`. | Sized arrays. The message could say so. |
+
+### By design, as far as we can tell
+
+- A layer can be provided only at `main` or a test. A helper that `provide`d
+  `std.tasks.PoolTasks` and `http.DnsLookup` for one mode of the program was refused; the message
+  names the fix (declare `needs` with the services, provide at `main`).
+- A linear local bound in a test must be consumed before any later `?`, so tests of code that
+  holds a child process collect what they saw, close the handle, and assert afterwards.
+
+### Reported by the builder of the kit screens, with evidence, not re-run by us
+
+- **Kit controls cannot draw Japanese on Linux.** They use the system face slots, `Window.font`
+  binds only slots from `FACE_USER` up, and the Linux host has no fallback family: a badge or
+  toast with kana or kanji draws boxes while ★ draws. Related to upstream #2861. Our `notice` and
+  `tag` in `studio/look.blood` redraw the kit's callout and badge in the Japanese face.
+- **`ui.kit.spinner` repaints the window at display rate while it is shown**: 397 CPU ticks in
+  4 s on the writing screen under software Vulkan, against 37 for three dots moved by the app's
+  own timer. The app uses the dots.
+- **Kit cards have no hover or pressed state and cannot fill a height; `drawer` is modal only;
+  `ui.kit.field` needs a `ui.TextField` in the app's state**, with no form over a plain `str`.
+- A dependency already locked through another package needs `blood pkg lock` again when it is
+  named directly ("exceeds its package.blood edge: the ref pin").
 ## How a finding gets into this file
 
 1. Write the smallest program that shows it, with documented API only. If it needs a window, run

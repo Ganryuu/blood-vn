@@ -31,8 +31,13 @@ A story is ONE JSON object with these keys:
   "title": Japanese title, readings marked up        "title_en": English title
   "synopsis": one or two English sentences            "level": the reader's JLPT level, e.g. "N4"
   "cast": [ {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75"} ]
-  "assets": [ {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.png",
-               "wanted": "a dark robot hangar at night, wide shot, no people"} ]
+  "assets": [ {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.jpg",
+               "wanted": "a dark robot hangar at night, wide shot, no people",
+               "search": "aircraft hangar night"},
+              {"id": "bgm_quiet", "kind": "music", "path": "assets/music/quiet.ogg",
+               "wanted": "slow, sad piano for a quiet night", "search": "sad piano"},
+              {"id": "sfx_alarm", "kind": "sound", "path": "assets/sound/alarm.ogg",
+               "wanted": "a base alarm starting up", "search": "alarm siren"} ]
   "starts": [ {"id": "rin", "title": "リンの{夜|よる}", "scene": "hangar_night"} ]
   "scenes": [ {"id": "hangar_night", "title": "The night before", "act": "act1",
                "beats": [ ...beats... ], "next": { ...next... }} ]
@@ -46,6 +51,9 @@ A scene plays its beats in order, then follows "next". Each beat is one of:
    "notes": [{"word": "敵", "reading": "てき", "meaning": "enemy"}]}
   {"do": "narrate", "text": "...", "en": "..."}
   {"do": "bg", "asset": "bg_hangar"}
+  {"do": "music", "asset": "bgm_quiet"}              plays on, over and over, until the next "music" beat;
+                                                     {"do": "music"} with no asset stops it
+  {"do": "sound", "asset": "sfx_alarm"}              heard once, with the line that follows it
   {"do": "enter", "who": "rin", "at": "left"}        "at" is "left", "center" or "right"
   {"do": "exit", "who": "rin"}
   {"do": "set", "flag": "met_kai", "value": 1}
@@ -76,6 +84,11 @@ RULES THE CHECKER ENFORCES
   is an error.
 - "en" is the English translation. Every say, narrate and option needs one.
 - An asset "path" stays inside the story folder: no leading slash and no "..".
+- An asset "kind" is "background", "music" or "sound", and each is used by the beat of its
+  kind. "wanted" says in a sentence what the file should show or sound like. "search" is two
+  to four plain English words to look it up by in a library of free photographs and sounds:
+  real things such a library has ("aircraft hangar night", "rain window", "sad piano"), never
+  a name from the story. Put the thing itself first.
 - "kind" of an ending is "good", "bittersweet", "bad" or "true".
 "##
 
@@ -107,8 +120,13 @@ priv fn assignment(req: Request) -> str {
     out.push("- Original characters and names. Do not use characters, names or settings from existing works.\n")
     out.push("- Put the words a learner should take away in \"vocab\", and add \"notes\" to lines that use a\n")
     out.push("  word above ${req.level}.\n")
-    out.push("- For each place, add a background asset with a \"wanted\" description and show it with a \"bg\"\n")
-    out.push("  beat. Leave \"source\" and \"license\" out: the pictures are found later.\n")
+    out.push("- For each place, add a background asset and show it with a \"bg\" beat when the story gets there.\n")
+    out.push("- Add a music asset for each mood the story moves through, two to four in all, and start each\n")
+    out.push("  with a \"music\" beat where its mood begins. The first scene of every start begins with one.\n")
+    out.push("- Add a sound asset for each thing a reader should hear happen, three to eight in all (a door, an\n")
+    out.push("  alarm, rain, an engine, footsteps), and put its \"sound\" beat just before the line it goes with.\n")
+    out.push("- Give every asset \"wanted\" and \"search\". Leave \"source\", \"license\" and \"author\" out: the\n")
+    out.push("  files are found afterwards, among freely licensed photographs and sounds.\n")
     if req.vocab.len() > 0 {
         out.push("\nWORDS THE STORY MUST USE\n\nUse each of these in the story text, written exactly like this, and list each in \"vocab\":\n\n")
         out.push(vocab_lines(req.vocab))
@@ -172,12 +190,34 @@ pub fn extract_json(text: str) -> Option<str> {
     .None
 }
 
+/// How many times the story shows a background, starts music and plays a sound.
+priv fn staging(s: vn.story.Story) -> (u64, u64, u64) {
+    let shown: u64 = 0
+    let played: u64 = 0
+    let heard: u64 = 0
+    for scene in s.scenes {
+        for b in scene.beats {
+            match b {
+                .Bg(_) => shown += 1
+                .Music(asset) => if !asset.is_empty() { played += 1 }
+                .Sound(_) => heard += 1
+                _ => {}
+            }
+        }
+    }
+    (shown, played, heard)
+}
+
 /// Ways the story falls short of the request, one a line. "" when it meets it.
 pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
     let out: str = ""
     if s.level != req.level { out.push("error[wrong_level] story: \"level\" is ${s.level}; the learner is at ${req.level}\n") }
     if s.starts.len() != req.starts { out.push("error[starts] story: there are ${s.starts.len()} starts; write exactly ${req.starts}\n") }
     if s.endings.len() < req.endings { out.push("error[endings] story: there are ${s.endings.len()} endings; write at least ${req.endings}\n") }
+    let (shown, played, heard) = staging(s)
+    if shown == 0 { out.push("error[no_backgrounds] story: no scene shows a background; add background assets and a \"bg\" beat for each place\n") }
+    if played == 0 { out.push("error[no_music] story: nothing starts any music; add music assets and a \"music\" beat where each mood begins\n") }
+    if heard == 0 { out.push("error[no_sounds] story: nothing is ever heard; add sound assets and a \"sound\" beat before the lines they go with\n") }
     for w in req.vocab {
         if !s.vocab.any({ have => have.word == w.word }) {
             out.push("error[vocab_missing] vocab: add ${w.word} to \"vocab\" and use it in the story\n")

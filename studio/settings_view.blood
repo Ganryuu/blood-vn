@@ -1,0 +1,100 @@
+/// The settings screen: sound, where a story's pictures and sounds come from, and the reader's
+/// Freesound key.
+namespace studio
+
+priv const SETTINGS_W: f32 = 580.0
+
+pub const VOLUME_NAMES: [str; 4] = ["Quiet", "Medium", "Loud", "Full"]
+/// The loudness each name stands for, 0 to 100.
+pub const VOLUMES: [u64; 4] = [30, 50, 70, 100]
+
+/// The place in `VOLUMES` nearest to `volume`.
+pub fn volume_step(volume: u64) -> u64 {
+    let best: u64 = 0
+    let least: u64 = 1000
+    for i in 0..VOLUMES.len() {
+        let off = if VOLUMES[i] > volume { VOLUMES[i] - volume } else { volume - VOLUMES[i] }
+        if off < least {
+            least = off
+            best = i
+        }
+    }
+    best
+}
+
+priv fn sound_card(mut v: ui.View<Msg>, s: App, inner: f32) {
+    ui.kit.card_titled(mut v, "sound", "Sound", "The music and sounds of the story you are reading.", .Default, KIT) { mut v =>
+        ui.kit.switch(mut v, "on", "Play music and sounds", s.prefs.sound, Msg.ToggleSound, KIT)
+        v.col("vol_col", ui.Box { w: .Hug, gap: GAP_SM }) { mut v =>
+            ui.kit.section_heading(mut v, "vol", "Volume", KIT)
+            ui.kit.segments(mut v, "volume", VOLUME_NAMES, volume_step(s.prefs.volume), 320.0, KIT, { i => Msg.Volume(VOLUMES[i]) })
+        }
+        if !s.sound_note.is_empty() { notice(mut v, "note", .Warn, s.sound_note, inner) }
+        v.row("hint", ui.Box { w: .Hug, gap: GAP_SM, align: .Center }) { mut v =>
+            key_hint(mut v, "m", "M", "turns sound on and off while you read")
+        }
+    }
+}
+
+priv fn online_card(mut v: ui.View<Msg>, s: App, inner: f32) {
+    ui.kit.card_titled(mut v, "net", "Pictures and sounds from the internet", "Freely licensed ones, found when a story has been written.", .Default, KIT) { mut v =>
+        ui.kit.switch(mut v, "find", "Look for a new story's pictures and sounds", s.prefs.find_online, Msg.ToggleFindOnline, KIT)
+        v.text_box("how", "Pictures come from Wikimedia Commons and need nothing from you. Sounds and music come from Freesound, with your key. Without a key only about ten a day can be found, through Openverse.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("sent", "All that is sent is a few plain words for each, such as “aircraft hangar night”: nothing about you, and none of the story.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("credit", "Who made each file, and its licence, are written into the story and into CREDITS.md in its folder.", .Fixed(inner), .Hug, muted_style(mut v))
+    }
+}
+
+priv fn key_card(mut v: ui.View<Msg>, s: App, inner: f32) {
+    ui.kit.card_titled(mut v, "key", "Freesound key", "For sound effects and music from freesound.org.", .Default, KIT) { mut v =>
+        if s.prefs.freesound_key.is_empty() {
+            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+                ui.kit.badge(mut v, "none", "No key yet", .Neutral, KIT)
+                v.text("why", "Without one, only about ten sounds a day can be found.", muted_style(mut v))
+            }
+        } else {
+            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+                ui.kit.badge(mut v, "kept", "Key kept", .Ok, KIT)
+                v.text("masked", masked_key(s.prefs.freesound_key), jp_muted(mut v, 13.0))
+                v.space()
+                ui.kit.button(mut v, "forget", "Forget key", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, KIT, Msg.ForgetKey)
+            }
+        }
+
+        ui.kit.divider_h(mut v, "rule", KIT)
+        ui.kit.section_heading(mut v, "paste", "Paste your key", KIT)
+        // An empty label: the toolkit draws a field's label inside it as bright as typed text.
+        v.field("field", "", s.key_draft, field_spec(mut v, 14.0), { move text => Msg.Key(text) })
+        v.row("go", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+            let ready = !s.key_draft.trim().is_empty()
+            ui.kit.button(mut v, "keep", "Keep key", ui.kit.ButtonStyle { kind: .Primary, disabled: !ready }, KIT, Msg.SaveKey)
+            if ready { key_hint(mut v, "enter", "Enter", "keeps it too") }
+        }
+        if !s.settings_note.is_empty() { notice(mut v, "note", .Info, s.settings_note, inner) }
+        v.text_box("get", "A key is free. Sign in at freesound.org, open freesound.org/apiv2/apply, name an application (any name will do) and copy what it shows as “Client secret/Api key”.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("kept", "It is kept in ${s.prefs_file}, which only you can read, and is sent to freesound.org and nowhere else.", .Fixed(inner), .Hug, muted_style(mut v))
+    }
+}
+
+priv fn settings_screen(mut v: ui.View<Msg>, s: App) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
+    if !s.key_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveKey) }
+    let inner = SETTINGS_W - 2.0 * CARD_PAD
+    v.col("settings", ui.Box { h: .Fill, gap: GAP_XL, pad: ui.Insets.all(EDGE) }) { mut v =>
+        v.row("head", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+            v.text("name", "Settings", title_style(mut v))
+            v.space()
+            ui.kit.button(mut v, "back", "Back to stories", ui.kit.ButtonStyle {}, KIT, Msg.Back)
+            ui.kit.kbd(mut v, "esc", "Esc", KIT)
+        }
+        v.row("body", ui.Box { h: .Fill, gap: GAP_XL }) { mut v =>
+            v.col("left", ui.Box { w: .Fixed(SETTINGS_W), gap: GAP_XL }) { mut v =>
+                sound_card(mut v, s, inner)
+                online_card(mut v, s, inner)
+            }
+            v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
+                key_card(mut v, s, inner)
+            }
+        }
+    }
+}

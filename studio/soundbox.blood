@@ -97,12 +97,15 @@ priv fn file_of(book: Book, asset: str) -> str {
 }
 
 /// What the app's state says should be heard: the open story's music and this step's sound
-/// while it is being read with sound on, and nothing otherwise.
+/// while it is being read with sound on, and nothing otherwise. The step is told even with
+/// sound off, so that turning it on brings the music back without repeating a sound.
 pub fn wanted_sound(s: App) -> Wanted {
-    if !s.prefs.sound || s.screen != Screen.Story { return Wanted {} }
+    if s.screen != Screen.Story { return Wanted {} }
     let .Some(book) = s.book else { return Wanted {} }
     if book.page != Page.Reading { return Wanted {} }
-    Wanted { track: file_of(book, book.player.music), effect: file_of(book, book.player.sound), step: book.player.log.len() }
+    let step = book.player.log.len()
+    if !s.prefs.sound { return Wanted { step } }
+    Wanted { track: file_of(book, book.player.music), effect: file_of(book, book.player.sound), step }
 }
 
 /// Music plays under the words, so it is quieter than the sounds.

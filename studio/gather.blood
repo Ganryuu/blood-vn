@@ -10,8 +10,17 @@ priv const FIND_TIMEOUT_S: u64 = 1200
 /// The name `blood-vn` gives itself to the services it asks. No address and no name of a person.
 priv const USER_AGENT: str = "blood-vn/0.1"
 
-/// The pause before each request, in milliseconds: at most three a second in all.
-priv const PAUSE_MS: i64 = 350
+/// The pause before a request to `url`, in milliseconds. Searches are paced to what each
+/// service takes from a caller it does not know: Wikimedia's search answers 429 to more than
+/// about one request a second, and Freesound allows sixty a minute. Files come quicker.
+pub fn pause_before(url: str) -> i64 {
+    if url.starts_with("https://commons.wikimedia.org/w/rest.php/") { return 2000 }
+    if url.starts_with("https://freesound.org/apiv2/") || url.starts_with("https://api.openverse.org/") { return 1100 }
+    350
+}
+
+/// How long to wait before asking once more of a service that said "too often", in milliseconds.
+priv const BACK_OFF_MS: i64 = 8000
 
 /// The file in a story's folder that says how far finding has come: "3 12 bg_hangar".
 pub fn progress_file(folder: str) -> str {
@@ -32,17 +41,25 @@ pub fn forget_progress(folder: str) -> bool needs { std.sys.Fs } {
 /// What `blood-vn --find-assets FOLDER` does, with no window: fills the story's folder and
 /// prints how it went, a sentence first and then a line for each thing worth knowing.
 pub fn find_assets(folder: str, prefs: Prefs) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
 {
     let progress = progress_file(folder)
     let code: u8 = {
         let base = crawl.Config { seeds: [], obey_robots: false, timeout_ms: 60000, user_agent: USER_AGENT }
+        let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
         let done = try stock.fill(
             folder,
             stock.Sources { freesound_key: prefs.freesound_key.clone() },
             { url, limit =>
-                std.time.sleep(std.time.millis(PAUSE_MS))
+                std.time.sleep(std.time.millis(pause_before(url)))
                 let page = crawl.fetch(url, crawl.Config { max_body: limit, ..base.clone() })
+                // A search that says "too often" is asked once more after a wait. A file server
+                // that says it means it for minutes, so the next file is tried instead.
+                if page.status == 429 && pause_before(url) > 1000 {
+                    std.time.sleep(std.time.millis(BACK_OFF_MS))
+                    page = crawl.fetch(url, crawl.Config { max_body: limit, ..base.clone() })
+                }
+                if trace { std.sys.Stdio.eprintln("blood-vn: ${page.status} ${page.bytes} bytes ${page.fetch_ms} ms ${stock.without_key(url)} ${page.error}") }
                 if page.truncated {
                     stock.Reply { error: "larger than $limit bytes" }
                 } else {

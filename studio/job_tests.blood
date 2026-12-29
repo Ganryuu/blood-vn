@@ -138,7 +138,7 @@ test "a new story's pictures are looked for before it opens, and it opens whatev
         let app = asking(library, shell("cat '$reply'"))
         app.prefs.find_online = true
         // A stand-in for the search: it prints its own arguments and is done.
-        app.finder = .Some(agents.Agent { id: "find", name: "The search", program: "echo", args: ["Found 0 of 6 pictures and sounds."], basis: "checked" })
+        app.finder = .Some(agents.Agent { id: "find", name: "The search", program: "echo", args: ["Found 0 of 15 pictures and sounds."], basis: "checked" })
         let running: Option<agents.Running> = .None
         handle(mut app, Msg.Write, mut running)
         wait_writing(mut app, mut running)
@@ -153,8 +153,8 @@ test "a new story's pictures are looked for before it opens, and it opens whatev
         let after = app.screen
         dismiss(move running)
         assert after == Screen.Story && app.finding.is_none() && app.writing.is_none()
-        assert app.book is .Some(b) && b.story.title_en == "The Last Sky" && b.missing == 6
-        assert app.story_note == "Found 0 of 6 pictures and sounds."
+        assert app.book is .Some(b) && b.story.title_en == "The Last Sky" && b.missing == 15
+        assert app.story_note == "Found 0 of 15 pictures and sounds."
         assert !std.sys.Fs.exists(progress_file(folder))?
     }
 }

@@ -252,6 +252,10 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
             s.prefs.sound = !s.prefs.sound
             let _ = save_prefs(s.prefs_file, s.prefs)
         }
+        .ToggleFindOnline => {
+            s.prefs.find_online = !s.prefs.find_online
+            let _ = save_prefs(s.prefs_file, s.prefs)
+        }
         .Volume(n) => {
             s.prefs.volume = if n > 100 { 100 } else { n }
             let _ = save_prefs(s.prefs_file, s.prefs)
@@ -289,7 +293,8 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
 
 /// Runs a script of key presses, for screenshots and tests. On the home screen: `g` writes the
 /// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf, `h` fills
-/// in the hardest saved words, `m` opens the saved words. In a story: `s` and a digit begins
+/// in the hardest saved words, `m` opens the saved words, `c` opens the settings. In a story:
+/// `s` and a digit begins
 /// that start, `a` advances, `x` advances to the next choice or the end, `p` and a digit picks
 /// that option, `e` toggles English, `f` cycles readings, `n` finds the story's pictures and
 /// sounds and waits for them, `l` and a number looks up the word at
@@ -313,6 +318,7 @@ pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) 
         }
         if c == 'h' { handle(mut s, Msg.UseHardest, mut running) }
         if c == 'm' { handle(mut s, Msg.ShowWords, mut running) }
+        if c == 'c' { handle(mut s, Msg.ShowSettings, mut running) }
         if c == 'k' { handle(mut s, Msg.Keep, mut running) }
         if c == 't' { handle(mut s, Msg.Tap, mut running) }
         if c == 'i' {

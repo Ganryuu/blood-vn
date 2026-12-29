@@ -15,7 +15,16 @@
     {"id": "bg_briefing", "kind": "background", "path": "assets/bg/briefing.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
     {"id": "bg_sky", "kind": "background", "path": "assets/bg/sky.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
     {"id": "bg_hill", "kind": "background", "path": "assets/bg/hill.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
-    {"id": "bg_town", "kind": "background", "path": "assets/bg/town.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"}
+    {"id": "bg_town", "kind": "background", "path": "assets/bg/town.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},
+    {"id": "bgm_night", "kind": "music", "path": "assets/music/night.ogg", "wanted": "slow, quiet piano for a still night before a battle", "search": "quiet piano night"},
+    {"id": "bgm_battle", "kind": "music", "path": "assets/music/battle.ogg", "wanted": "fast, tense drums and strings for a battle in the sky", "search": "battle drums tense"},
+    {"id": "bgm_after", "kind": "music", "path": "assets/music/after.ogg", "wanted": "gentle, sad strings for the evening after", "search": "sad strings"},
+    {"id": "sfx_footsteps", "kind": "sound", "path": "assets/sound/footsteps.ogg", "wanted": "footsteps on a concrete floor in a large empty hall", "search": "footsteps concrete"},
+    {"id": "sfx_tools", "kind": "sound", "path": "assets/sound/tools.ogg", "wanted": "a wrench working on metal", "search": "wrench metal"},
+    {"id": "sfx_siren", "kind": "sound", "path": "assets/sound/siren.ogg", "wanted": "an air raid siren starting up", "search": "air raid siren"},
+    {"id": "sfx_launch", "kind": "sound", "path": "assets/sound/launch.ogg", "wanted": "a jet engine roaring at take-off", "search": "jet engine takeoff"},
+    {"id": "sfx_blast", "kind": "sound", "path": "assets/sound/blast.ogg", "wanted": "a large explosion far away", "search": "explosion distant"},
+    {"id": "sfx_wind", "kind": "sound", "path": "assets/sound/wind.ogg", "wanted": "wind blowing over an open hill", "search": "wind hill"}
   ],
   "starts": [
     {"id": "rin", "title": "リンの{夜|よる}", "scene": "hangar_night"},
@@ -28,10 +37,12 @@
       "act": "act1",
       "beats": [
         {"do": "bg", "asset": "bg_hangar"},
+        {"do": "music", "asset": "bgm_night"},
         {"do": "narrate", "text": "{夜|よる}の{工場|こうじょう}は{静|しず}かだった。", "en": "The factory was quiet at night."},
         {"do": "narrate", "text": "{大|おお}きなロボット「アオ」が、{暗|くら}い{中|なか}に{立|た}っている。", "en": "The great robot \"Ao\" stands in the dark."},
         {"do": "enter", "who": "kai", "at": "right"},
         {"do": "enter", "who": "rin", "at": "left"},
+        {"do": "sound", "asset": "sfx_footsteps"},
         {"do": "say", "who": "kai", "text": "まだ{起|お}きているの？ {明日|あした}は{早|はや}いよ。", "en": "Still awake? Tomorrow starts early."},
         {"do": "say", "who": "rin", "text": "うん。{少|すこ}しだけ、アオを{見|み}たかった。", "en": "Yeah. I just wanted to look at Ao for a little while."},
         {"do": "say", "who": "kai", "text": "{明日|あした}、{敵|てき}が{来|く}る。{町|まち}のみんなは、リンを{待|ま}っている。", "en": "Tomorrow the enemy comes. Everyone in town is counting on you, Rin.",
@@ -70,8 +81,10 @@
       "act": "act1",
       "beats": [
         {"do": "bg", "asset": "bg_workshop"},
+        {"do": "music", "asset": "bgm_night"},
         {"do": "narrate", "text": "{夜|よる}{遅|おそ}く、カイは{一人|ひとり}でアオを{調|しら}べていた。", "en": "Late at night, Kai was checking Ao over, alone."},
         {"do": "enter", "who": "kai", "at": "center"},
+        {"do": "sound", "asset": "sfx_tools"},
         {"do": "say", "who": "kai", "text": "…{左|ひだり}の{腕|うで}が{変|へん}だ。{古|ふる}い{傷|きず}がある。", "en": "...Something's wrong with the left arm. There's an old crack."},
         {"do": "narrate", "text": "{直|なお}すには、{朝|あさ}までかかる。でも、リンに{言|い}えば、{心配|しんぱい}させてしまう。", "en": "Fixing it will take until morning. But telling Rin would only make her worry.",
          "notes": [{"word": "直す", "reading": "なおす", "meaning": "to repair"}, {"word": "心配", "reading": "しんぱい", "meaning": "worry"}]}
@@ -107,9 +120,11 @@
       "act": "act1",
       "beats": [
         {"do": "bg", "asset": "bg_briefing"},
+        {"do": "music"},
         {"do": "enter", "who": "haru", "at": "center"},
         {"do": "enter", "who": "rin", "at": "left"},
         {"do": "enter", "who": "kai", "at": "right"},
+        {"do": "sound", "asset": "sfx_siren"},
         {"do": "say", "who": "haru", "text": "{時間|じかん}だ。{敵|てき}は{北|きた}の{空|そら}から{来|く}る。", "en": "It's time. The enemy comes from the northern sky."},
         {"do": "say", "who": "haru", "text": "リン、{町|まち}を{守|まも}れるのは、アオだけだ。", "en": "Rin, only Ao can protect the town.",
          "notes": [{"word": "守る", "reading": "まもる", "meaning": "to protect; to keep (a promise)"}]},
@@ -123,12 +138,15 @@
       "act": "act2",
       "beats": [
         {"do": "bg", "asset": "bg_sky"},
+        {"do": "music", "asset": "bgm_battle"},
         {"do": "exit", "who": "haru"},
         {"do": "exit", "who": "kai"},
         {"do": "enter", "who": "rin", "at": "center"},
+        {"do": "sound", "asset": "sfx_launch"},
         {"do": "narrate", "text": "アオが{空|そら}へ{飛|と}んだ。{風|かぜ}が{強|つよ}い。", "en": "Ao flew up into the sky. The wind is strong."},
         {"do": "narrate", "text": "{雲|くも}の{向|む}こうに、{黒|くろ}い{影|かげ}が{見|み}えた。{敵|てき}だ。", "en": "Beyond the clouds, a black shadow came into view. The enemy."},
         {"do": "say", "who": "rin", "text": "{大|おお}きい…！", "en": "It's huge...!"},
+        {"do": "sound", "asset": "sfx_blast"},
         {"do": "narrate", "text": "{敵|てき}が{光|ひかり}を{撃|う}った。アオは{右|みぎ}に{走|はし}って、よけた。", "en": "The enemy fired a beam of light. Ao dashed to the right and dodged it."}
       ],
       "next": {"kind": "choice", "prompt": "どう{戦|たたか}う？", "en": "How do you fight?", "options": [
@@ -206,6 +224,8 @@
       "beats": [
         {"do": "narrate", "text": "アオは{最後|さいご}の{力|ちから}で{飛|と}んだ。{赤|あか}い{光|ひかり}に{向|む}かって、まっすぐに。", "en": "Ao flew with the last of its strength. Straight toward the red light."},
         {"do": "exit", "who": "rin"},
+        {"do": "music"},
+        {"do": "sound", "asset": "sfx_blast"},
         {"do": "narrate", "text": "{空|そら}が{白|しろ}くなった。", "en": "The sky turned white."}
       ],
       "next": {"kind": "branch", "cases": [
@@ -219,6 +239,8 @@
       "act": "act3",
       "beats": [
         {"do": "bg", "asset": "bg_hill"},
+        {"do": "music", "asset": "bgm_after"},
+        {"do": "sound", "asset": "sfx_wind"},
         {"do": "narrate", "text": "{夕方|ゆうがた}。アオは{町|まち}の{外|そと}に、{静|しず}かに{下|お}りた。", "en": "Evening. Ao came down quietly outside the town."},
         {"do": "enter", "who": "kai", "at": "right"},
         {"do": "enter", "who": "rin", "at": "left"},
@@ -233,6 +255,8 @@
       "act": "act3",
       "beats": [
         {"do": "bg", "asset": "bg_hill"},
+        {"do": "music", "asset": "bgm_after"},
+        {"do": "sound", "asset": "sfx_wind"},
         {"do": "narrate", "text": "{町|まち}は{守|まも}られた。でも、アオは{帰|かえ}ってこなかった。", "en": "The town was saved. But Ao did not come back."},
         {"do": "enter", "who": "kai", "at": "center"},
         {"do": "narrate", "text": "カイは{毎日|まいにち}、{丘|おか}の{上|うえ}で{空|そら}を{見|み}ている。", "en": "Every day, Kai watches the sky from the top of the hill."},
@@ -245,6 +269,8 @@
       "act": "act3",
       "beats": [
         {"do": "bg", "asset": "bg_town"},
+        {"do": "music", "asset": "bgm_after"},
+        {"do": "sound", "asset": "sfx_wind"},
         {"do": "narrate", "text": "{戦|たたか}いは{終|お}わった。でも、{町|まち}にはもう、{誰|だれ}もいない。", "en": "The fighting was over. But there was no one left in the town."},
         {"do": "enter", "who": "rin", "at": "center"},
         {"do": "say", "who": "rin", "text": "{私|わたし}は、{何|なに}を{守|まも}りたかったんだろう。", "en": "What was it that I wanted to protect?"},

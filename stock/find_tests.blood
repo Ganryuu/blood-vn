@@ -136,9 +136,8 @@ test "a shortlist keeps the order, skips what does not suit and what is taken" {
     assert short.len() == 2 && short[0].url == "https://e/two.jpg" && short[1].url == "https://e/three.jpg"
 }
 
-test "a Commons search asks for one kind of file" {
-    assert commons_search_url(.Picture, "aircraft hangar") == "https://commons.wikimedia.org/w/rest.php/v1/search/page?q=aircraft%20hangar%20filetype%3Abitmap&limit=12"
-    assert commons_search_url(.Music, "calm piano").contains("q=calm%20piano%20filetype%3Aaudio&")
+test "a Commons search asks for pictures" {
+    assert commons_search_url("aircraft hangar") == "https://commons.wikimedia.org/w/rest.php/v1/search/page?q=aircraft%20hangar%20filetype%3Abitmap&limit=12"
     let info = commons_info_url(["File:Hangar 11.jpg", "File:A & B.jpg"])
     assert info.ends_with("&titles=File%3AHangar%2011.jpg%7CFile%3AA%20%26%20B.jpg")
     assert info.contains("iiurlwidth=1920") && info.contains("formatversion=2")
@@ -166,20 +165,15 @@ test "a Commons answer is read in the order of the search, with makers as plain 
     names.push("File:Nope missing.jpg")
     names.push("File:Slam closet door (Gravity Sound).wav")
     let finds = read_commons_info(COMMONS_INFO, names)?
-    assert finds.len() == 3
-    // The large photograph comes as the copy Commons makes at 1920 wide, and keeps its real
-    // size for judging whether it will do.
+    // Only the large photograph: the small one would have to be fetched whole, which Commons
+    // refuses a caller that does it often, and the sound is not a picture.
+    assert finds.len() == 1
     assert finds[0].url == "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4f/A_Nimitz_Sailor.jpg/1920px-A_Nimitz_Sailor.jpg?utm_content=thumbnail"
     assert finds[0].width == 8256 && finds[0].height == 5504 && finds[0].bytes == 0
     assert finds[0].license == "Public domain" && finds[0].author == "Petty Officer 3rd Class Timothy Meyer"
     assert finds[0].title == "A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115)"
+    assert finds[0].page == "https://commons.wikimedia.org/wiki/File:A_Nimitz_Sailor_Observes_the_Night_Sky_From_the_Hangar_Bay_(8842115).jpg"
     assert finds[0].via == "Wikimedia Commons" && finds[0].suits(.Picture)
-    // The small one comes as it is, and is too small to use.
-    assert finds[1].url == "https://upload.wikimedia.org/wikipedia/commons/2/28/Hangar_11.jpg?utm_content=original"
-    assert finds[1].author == "אילן ארד" && finds[1].license == "CC BY-SA 3.0" && finds[1].title == "Hangar 11"
-    assert finds[1].page == "https://commons.wikimedia.org/wiki/File:Hangar_11.jpg" && !finds[1].suits(.Picture)
-    assert finds[2].filetype == "wav" && finds[2].millis == 2000 && finds[2].author == "Gravity Sound"
-    assert finds[2].suits(.Effect) && finds[2].bytes == 530988
     // An answer with no files in it is no error.
     assert read_commons_info("{\"batchcomplete\":true}", names)?.is_empty()
 }

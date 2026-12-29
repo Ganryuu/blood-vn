@@ -35,6 +35,29 @@ file's path and press **Add dictionary**. Dictionaries and saved words live in
 `~/.local/share/blood-vn/words`, the same folder `blood-vn-words` and `blood-vn-tools` use, so a
 word an agent saves through its tools appears in the app and the other way round.
 
+**Pictures and sounds** are found when a story has been written. The story names each
+background, track and sound it wants and gives a few plain words to look for it by; the app then
+searches for freely licensed files and puts them in the story's folder, with who made each and
+under what licence in the story itself and in a `CREDITS.md` beside it. A story that is missing
+some says so on its title page, with a **Find them** button.
+
+- Pictures come from [Wikimedia Commons](https://commons.wikimedia.org) and need nothing from
+  you. Each is cut to 16:9 and saved as a JPEG no larger than 1920 by 1080.
+- Sounds and music come from [Freesound](https://freesound.org), with your own key. A key is
+  free: sign in, open <https://freesound.org/apiv2/apply>, name an application (any name), and
+  paste what it shows as "Client secret/Api key" into **Settings** on the home screen. It is kept
+  in `~/.config/blood-vn/settings.json`, readable only by you, and sent to freesound.org and
+  nowhere else. Without a key about ten sounds a day can be found, through
+  [Openverse](https://openverse.org), which lists Freesound's sounds but answers a caller with
+  no key of its own only ten searches a day.
+- All that is sent to these services is the search words, such as "aircraft hangar night".
+  **Settings** has a switch that turns the search off.
+
+**Sound** is played by the player your desktop already has: the first found of `pw-play`
+(PipeWire), `paplay` (PulseAudio), `ffplay`, `mpv`, `gst-play-1.0` and `aplay` (WAV only). To use
+another, set `BLOOD_VN_PLAYER`, for example `BLOOD_VN_PLAYER="mpv --no-video {file}"`. `M` turns
+sound on and off while you read, and **Settings** has the volume.
+
 Stories are kept in `./stories` when the app is started from a folder that has one, as this
 repository does, and otherwise in `~/.local/share/blood-vn/stories`. `bin/blood-vn FOLDER` opens
 one story directly, or uses FOLDER as the library; `bin/blood-vn --help` lists the rest.
@@ -49,6 +72,7 @@ bin/blood-vn-cli check stories/last-sky      # check a story
 bin/blood-vn-cli play stories/last-sky       # read it in the terminal
 bin/blood-vn-cli agents                      # which terminal agents can write stories here
 bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N4 --agent claude
+bin/blood-vn --find-assets stories/my-story  # fetch the pictures and sounds it asks for, no window
 ```
 
 ## Layout
@@ -64,6 +88,7 @@ bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N
 | `sound/` | `sound` | Audio processor: loudness, trimming, resampling, voice and soundtrack presets, FLAC |
 | `words/` | `words` | Dictionaries in Yomitan's format, lookup with inflection undone, and the reader's saved words |
 | `tools/` | `tools` | One MCP server that gives all four to any terminal agent |
+| `stock/` | `stock` | Finds the pictures and sounds a story asks for among freely licensed ones, and writes down where each came from |
 | `measure/` | `measure` | The measuring harness: makes the test inputs, runs the built tools and ffmpeg from outside, and prints the numbers in the package READMEs |
 | `stories/` | | Story folders: a `story.json` and its `assets/` |
 
@@ -95,8 +120,9 @@ desktop machine (Ryzen 7 7700X), each re-run after the packages were finished:
 | Tool server | Starts and answers `tools/list` in 0.6 ms, 5 MB idle (the builder's figures, in `tools/README.md`). | `tools/README.md` |
 | The app's own tool | `blood-vn-cli check` on a full story: about 1 ms, 2.8 MB. | |
 
-The desktop app does not use these yet: clicking a word to look it up, and having the story
-writer fetch pictures and music, are the next steps.
+The desktop app is built on them: a click on a word looks it up through `words`, and a new
+story's pictures and sounds are fetched with `crawl`, cut to size with `pix`, and chosen by
+`stock`.
 
 ## Notes on Blood
 

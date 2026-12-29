@@ -328,7 +328,7 @@ pub fn max_bytes(kind: Kind) -> u64 {
     match kind {
         .Picture => 24 * 1024 * 1024
         .Effect => 2 * 1024 * 1024
-        .Music => 12 * 1024 * 1024
+        .Music => 8 * 1024 * 1024
     }
 }
 
@@ -367,10 +367,12 @@ pub fn shortlist(finds: Vec<Find>, kind: Kind, taken: Set<str>, most: u64) -> Ve
 /// How many files one Commons search asks about.
 priv const COMMONS_PAGE: u64 = 12
 
-/// The Wikimedia Commons search for `query`: the names of files that match.
-pub fn commons_search_url(kind: Kind, query: str) -> str {
-    let only = if kind == Kind.Picture { "filetype:bitmap" } else { "filetype:audio" }
-    "https://commons.wikimedia.org/w/rest.php/v1/search/page?q=${encode("$query $only")}&limit=$COMMONS_PAGE"
+/// The Wikimedia Commons search for pictures of `query`: the names of files that match.
+/// Commons is asked for pictures only. It has sounds too, but its file server turns away a
+/// caller that fetches more than a few whole files, and serves freely only the picture sizes
+/// it makes itself.
+pub fn commons_search_url(query: str) -> str {
+    "https://commons.wikimedia.org/w/rest.php/v1/search/page?q=${encode("$query filetype:bitmap")}&limit=$COMMONS_PAGE"
 }
 
 @derive(std.Json)
@@ -406,14 +408,10 @@ priv struct CommonsValue {
 
 @derive(std.Json)
 priv struct CommonsFile {
-    size: Option<u64> = .None
     width: Option<u64> = .None
     height: Option<u64> = .None
-    /// Seconds, for a sound.
-    duration: Option<f64> = .None
     /// The picture no wider than 1920.
     thumburl: Option<str> = .None
-    url: Option<str> = .None
     descriptionurl: Option<str> = .None
     mime: Option<str> = .None
     extmetadata: Option<Map<str, CommonsValue>> = .None
@@ -493,11 +491,7 @@ pub fn plain_text(html: str) -> str {
 priv fn commons_filetype(mime: str) -> str {
     if mime == "image/jpeg" { return "jpg" }
     if mime == "image/png" { return "png" }
-    if mime == "audio/ogg" || mime == "application/ogg" { return "ogg" }
-    if mime == "audio/wav" || mime == "audio/x-wav" { return "wav" }
-    if mime == "audio/flac" || mime == "audio/x-flac" { return "flac" }
-    if mime == "audio/mpeg" { return "mp3" }
-    // Named, so that `suits` turns it down: SVG, TIFF, MIDI and the rest.
+    // Named, so that it is turned down: SVG, TIFF, and anything that is not a picture.
     mime.clone()
 }
 
@@ -519,8 +513,10 @@ priv fn commons_field(meta: Map<str, CommonsValue>, key: str) -> str {
     }
 }
 
-/// The files in a Commons answer about `order`, in that order. A picture's address is the copy
-/// no wider than 1920, which Commons makes; a sound's is the file itself.
+
+/// The pictures in a Commons answer about `order`, in that order. Each one's address is the
+/// copy 1920 wide that Commons makes and serves to anyone, so a picture narrower than that is
+/// left out: the file itself would have to be fetched, and that is what gets a caller refused.
 pub fn read_commons_info(json: str, order: Vec<str>) -> Vec<Find> fails { std.json.Bad } {
     let answer = std.json.decode<CommonsAnswer>(json)?
     let pages: Vec<CommonsPage> = match answer.query {
@@ -537,26 +533,22 @@ pub fn read_commons_info(json: str, order: Vec<str>) -> Vec<Find> fails { std.js
             let meta: Map<str, CommonsValue> = f.extmetadata.clone() ?? Map.new()
             let license = commons_license(commons_field(meta, "LicenseShortName"))
             let filetype = commons_filetype(f.mime.clone() ?? "")
-            let original: str = f.url.clone() ?? ""
-            let sized: str = f.thumburl.clone() ?? ""
-            let is_picture = filetype == "jpg" || filetype == "png"
             let width = f.width ?? 0
-            let url = if is_picture && width > 1920 && sized.starts_with("https://") { sized.clone() } else { original.clone() }
-            if license.is_empty() || !url.starts_with("https://") { continue }
+            let url: str = f.thumburl.clone() ?? ""
+            if filetype != "jpg" && filetype != "png" { continue }
+            if width < 1920 || license.is_empty() || !url.starts_with("https://") { continue }
             let named = plain_text(commons_field(meta, "ObjectName"))
+            let maker = plain_text(commons_field(meta, "Artist"))
             out.push(Find {
                 url
                 page: f.descriptionurl.clone() ?? ""
                 title: if named.is_empty() { commons_title(name) } else { named }
-                author: plain_text(commons_field(meta, "Artist"))
+                author: maker
                 license
                 via: "Wikimedia Commons"
                 filetype
                 width
                 height: f.height ?? 0
-                millis: ((f.duration ?? 0.0) * 1000.0).to_u64()
-                // A picture comes as the smaller copy, whose size Commons does not say.
-                bytes: if is_picture && width > 1920 { 0 } else { f.size ?? 0 }
             })
         }
     }

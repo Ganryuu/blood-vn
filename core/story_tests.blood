@@ -11,7 +11,9 @@ pub fn tiny_json() -> str {
   ],
   "assets": [
     {"id": "hangar", "kind": "background", "path": "assets/bg/hangar.png", "source": "made for this story", "license": "CC0"},
-    {"id": "rin_neutral", "kind": "sprite", "path": "assets/sprites/rin.png", "source": "made for this story", "license": "CC0"}
+    {"id": "rin_neutral", "kind": "sprite", "path": "assets/sprites/rin.png", "source": "made for this story", "license": "CC0"},
+    {"id": "night", "kind": "music", "path": "assets/music/night.ogg", "wanted": "slow piano for a quiet night", "search": "quiet piano"},
+    {"id": "door", "kind": "sound", "path": "assets/sound/door.ogg", "wanted": "a heavy hangar door closing", "search": "metal door"}
   ],
   "starts": [{"id": "rin_route", "title": "リン", "scene": "hangar"}],
   "scenes": [
@@ -20,8 +22,10 @@ pub fn tiny_json() -> str {
       "act": "act1",
       "beats": [
         {"do": "bg", "asset": "hangar"},
+        {"do": "music", "asset": "night"},
         {"do": "enter", "who": "rin", "mood": "neutral", "at": "left"},
         {"do": "narrate", "text": "{夜|よる}。{工場|こうじょう}は{静|しず}かだ。", "en": "Night. The factory is quiet."},
+        {"do": "sound", "asset": "door"},
         {"do": "say", "who": "rin", "text": "カイ、{明日|あした}は{一緒|いっしょ}に{行|い}く？", "en": "Kai, will you come with me tomorrow?",
          "notes": [{"word": "一緒に", "reading": "いっしょに", "meaning": "together"}]}
       ],
@@ -56,9 +60,12 @@ test "a story reads from json" {
     assert s.format == 1
     assert s.cast.len() == 2
     assert s.scenes.len() == 3
-    assert s.scenes[0].beats.len() == 4
+    assert s.scenes[0].beats.len() == 6
     assert s.scenes[0].beats[0] == Beat.Bg("hangar")
-    assert s.scenes[0].beats[1] == Beat.Enter { who: "rin", mood: "neutral", at: "left" }
+    assert s.scenes[0].beats[1] == Beat.Music("night")
+    assert s.scenes[0].beats[2] == Beat.Enter { who: "rin", mood: "neutral", at: "left" }
+    assert s.scenes[0].beats[4] == Beat.Sound("door")
+    assert s.asset("door") is .Some(d) && d.search == "metal door" && d.wanted == "a heavy hangar door closing" && d.title == ""
     assert s.scenes[1].next == Next.End("home")
     assert s.scene_index("alone") == .Some(2)
     assert s.scene_index("nowhere") == .None

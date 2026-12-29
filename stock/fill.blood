@@ -128,13 +128,14 @@ priv struct Hunt {
     warnings: Vec<str> = []
 }
 
-/// The services to ask for a `kind`, in order. Freesound knows sounds best and is asked first
-/// when the reader has a key. Openverse comes last: without a key of its own it answers only
-/// ten searches a day.
+/// The services to ask for a `kind`, in order. Pictures: Wikimedia Commons, which has a
+/// photograph of nearly anything and answers anyone; then Openverse. Sounds: Freesound when the
+/// reader has a key; then Openverse, which lists Freesound's sounds and Jamendo's music but
+/// answers a caller without a key of its own only ten searches a day.
 priv fn Hunt.services(h: Hunt, kind: Kind) -> Vec<Service> {
     let out: Vec<Service> = []
+    if kind == Kind.Picture && !h.commons_off { out.push(.Commons) }
     if kind != Kind.Picture && !h.sources.freesound_key.is_empty() && !h.freesound_off { out.push(.Freesound) }
-    if !h.commons_off { out.push(.Commons) }
     if !h.openverse_off { out.push(.Openverse) }
     out
 }
@@ -161,7 +162,7 @@ priv fn Hunt.ask(mut h: Hunt, service: Service, kind: Kind, query: str, get: (st
             []
         }
         .Commons => {
-            let address = commons_search_url(kind, query)
+            let address = commons_search_url(query)
             let r = get(address, 1048576)
             // Its search is at times too busy to answer, and says so with a 500: one more try.
             if r.status == 500 || r.status == 503 { r = get(address, 1048576) }
@@ -222,7 +223,9 @@ priv fn Hunt.hunt(mut h: Hunt, a: vn.story.Asset, kind: Kind, get: (str, u64) ->
         for service in h.services(kind) {
             let finds = h.ask(service, kind, query, get)
             seen += finds.len()
-            for f in shortlist(finds, kind, h.taken, 4) {
+            // A track is a large file: fewer of them are tried than of pictures and sounds.
+            let tries: u64 = if kind == Kind.Music { 2 } else { 4 }
+            for f in shortlist(finds, kind, h.taken, tries) {
                 let .Some(body) = download(f, kind, get) else { continue }
                 if kind == Kind.Picture {
                     let made = try backdrop(body)
@@ -261,7 +264,8 @@ pub fn credits(story: vn.story.Story) -> str {
         if !a.author.is_empty() { out.push(" by ${a.author}") }
         if !a.license.is_empty() { out.push(", ${a.license}") }
         if !a.source.is_empty() { out.push(", ${a.source}") }
-        if a.kind == "background" && !a.source.is_empty() { out.push(" (cut to 16:9 and resized)") }
+        // A title is written only for a file that was found, and a found picture is always cut.
+        if a.kind == "background" && !a.title.is_empty() { out.push(" (cut to 16:9 and resized)") }
         out.push("\n  `${a.path}`")
     }
     if n == 0 { out.push("\nNone of its files says where it came from.\n") } else { out.push("\n") }

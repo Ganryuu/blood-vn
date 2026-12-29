@@ -36,7 +36,7 @@ test "what should be heard follows the story, and only while it is read with sou
     assert wanted_sound(app) == Wanted {}
     app.apply(Msg.Begin(0))
     app.prefs.sound = false
-    assert wanted_sound(app) == Wanted {}
+    assert wanted_sound(app) == Wanted { step: 1 }
     app.prefs.sound = true
     app.screen = Screen.Home
     assert wanted_sound(app) == Wanted {}
@@ -134,6 +134,8 @@ test "music that is still playing is stopped when the reader leaves or turns sou
         let folder = tmp.path()
         std.sys.Fs.make_dir_all(std.path.join(folder, "assets/music"))?
         std.sys.write_text(std.path.join(folder, "assets/music/bgm.ogg"), "stand-in")?
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/sound"))?
+        std.sys.write_text(std.path.join(folder, "assets/sound/door.ogg"), "stand-in")?
         let app = sound_app(folder)?
         // A stand-in player that goes on for half a minute, like a long track.
         let desk = SoundDesk.with_player(Player { program: "sleep", args: ["30"] })
@@ -143,12 +145,17 @@ test "music that is still playing is stopped when the reader leaves or turns sou
         // Looking in on a track that is still playing leaves it alone.
         desk.follow(mut app)
         assert desk.has_music()
+        // On to the line that comes with a sound, which is heard once.
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        let heard = starts_of(desk).1
         app.prefs.sound = false
         desk.follow(mut app)
         assert !app.sounding && !desk.has_music()
         app.prefs.sound = true
+        // Sound back on: the music returns, and the line's sound is not played a second time.
         desk.follow(mut app)
-        assert desk.has_music()
+        assert desk.has_music() && heard == 1 && starts_of(desk).1 == 1
         app.apply(Msg.Back)
         desk.follow(mut app)
         assert !desk.has_music()
