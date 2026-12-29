@@ -10,6 +10,8 @@ test "settings are kept in a file, and a missing or broken file gives the defaul
         assert load_prefs(file) == Prefs { freesound_key: "abc123", sound: false, volume: 40 }
         std.sys.write_text(file, "{\"volume\": 900, \"something_new\": 1}")?
         assert load_prefs(file) == Prefs { volume: 100 }
+        std.sys.write_text(file, "{\"freesound_key\": \"not a key: ééé\", \"volume\": 40}")?
+        assert load_prefs(file) == Prefs { volume: 40 }
         std.sys.write_text(file, "not json")?
         assert load_prefs(file) == Prefs {}
     }
@@ -22,6 +24,8 @@ test "a pasted key is tidied, and something that is not a key is refused" {
     assert clean_key("") == ""
     assert masked_key("AbC123xyz") == "AbC1•••••"
     assert masked_key("abc") == "•••"
+    // A settings file edited by hand may hold anything, and the mask is drawn before it is judged.
+    assert masked_key("ééééééé") == "éééé•••"
 }
 
 test "progress is read from the file the search keeps, and its last words are sorted for the reader" {

@@ -187,6 +187,9 @@ priv fn check_next(mut ck: Ck, s: Story, table: vn.jp.Kanji, index: Map<str, u64
             } else if options.len() == 1 {
                 add(mut ck.issues, .Warning, "single_option", at.clone(), "the choice has one option; use a `goto` or add another")
             }
+            if options.len() > 0 && options.all({ o => o.only_if.len() > 0 }) {
+                add(mut ck.issues, .Error, "no_open_option", at.clone(), "every option has an `only_if`, so a reader whose flags meet none of them is left with nothing to pick; leave one option without `only_if`")
+            }
             for i in 0..options.len() {
                 let o = options[i]
                 let here = "$at, option ${i + 1}"

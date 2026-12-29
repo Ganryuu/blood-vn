@@ -71,7 +71,8 @@ A scene plays its beats in order, then follows "next". Each beat is one of:
 
 Flags are whole numbers that start at 0. An effect "op" is "add" or "set". A condition "op" is
 one of >= <= > < == != and every condition in "only_if" must hold. A branch takes its first case
-that holds, else "otherwise". An option may carry "only_if" to be offered only then.
+that holds, else "otherwise". An option may carry "only_if" to be offered only then, but every
+choice must keep at least one option with no "only_if", so that there is always something to pick.
 
 RULES THE CHECKER ENFORCES
 

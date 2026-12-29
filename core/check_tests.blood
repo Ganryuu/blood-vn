@@ -112,3 +112,24 @@ test "a word counts as used when the story has it in another form" {
     assert codes(r) == ["vocab_unused"]
     assert r.issues[0].at == "vocab 走る"
 }
+
+test "a choice must keep one option that asks for nothing" {
+    let s = from_json(tiny_json())?
+    let .Choice { prompt, en, options } = s.scenes[0].next.clone() else {
+        assert false
+        return
+    }
+    let guarded: Vec<Opt> = []
+    for o in options {
+        guarded.push(Opt { text: o.text.clone(), en: o.en.clone(), scene: o.scene.clone(), effects: o.effects.clone(), only_if: [Cond { flag: "trust" }] })
+    }
+    // One guarded option beside an open one is fine.
+    let mixed: Vec<Opt> = [guarded[0].clone(), options[1].clone()]
+    s.scenes[0].next = Next.Choice { prompt: prompt.clone(), en: en.clone(), options: mixed }
+    assert check(s, vn.jp.Kanji.standard()).ok
+
+    s.scenes[0].next = Next.Choice { prompt, en, options: guarded }
+    let r = check(s, vn.jp.Kanji.standard())
+    assert !r.ok && check_has(r, "no_open_option")
+    assert r.issues.any({ i => i.code == "no_open_option" && i.at == "scene hangar, next" && i.message.contains("leave one option without `only_if`") })
+}
