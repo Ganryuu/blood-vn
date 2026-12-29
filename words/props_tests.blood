@@ -1,0 +1,66 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// Words come from a story an agent wrote and from dictionaries off the internet.
+namespace words
+
+/// What a sentence, a gloss or a dictionary's title is made of.
+priv const WORD_BITS: [str; 16] = ["食", "べ", "ら", "れ", "な", "い", "た", "{", "|", "}", "\t", "\n", "\"", "#", "a/..", " "]
+
+priv fn some_words(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(WORD_BITS[t.pick(16)]) }
+    out
+}
+
+@tag("property")
+test "any text has its inflections undone into a bounded list of forms, each a word to look up" {
+    let d = Deinflector.new()
+    verify.property(name: "forms", trials: 500) { mut t =>
+        let text = some_words(mut t, 10)
+        t.show("text", text)
+        let forms = d.forms(text)
+        // The text as written is always one of them, and none is empty unless the text is.
+        forms.len() <= 4096 && (text.is_empty() || forms.any({ f => f.text == text })) && forms.all({ f => !f.text.is_empty() || text.is_empty() })
+    }
+}
+
+@tag("property")
+test "a character's place in any text is a place a slice can be cut at" {
+    verify.property(name: "offsets", trials: 600) { mut t =>
+        let text = some_words(mut t, 16)
+        let index = t.pick(24)
+        t.show("text", text)
+        let at = char_offset(text, index)
+        let n = char_count(text)
+        at <= text.len() && text.is_char_boundary(at) && (index < n || at == text.len()) && char_count(plain(text)) <= n
+    }
+}
+
+@tag("property")
+test "whatever the saved words hold, the Anki file has one line a word and five fields a line" {
+    verify.property(name: "anki", trials: 500) { mut t =>
+        let saved: Vec<SavedWord> = []
+        for _ in 0..t.pick(4) {
+            saved.push(SavedWord { word: some_words(mut t, 3), reading: some_words(mut t, 3), meaning: some_words(mut t, 5), sentence: some_words(mut t, 8), story: some_words(mut t, 3) })
+        }
+        let lines = to_anki(saved).split("\n")
+        // The file ends with a line end, so the last piece is empty.
+        if lines.len() == 0 || !lines[lines.len() - 1].is_empty() { return false }
+        let _ = try lines.pop()
+        // Three lines tell Anki how to read the rest.
+        if lines.len() != saved.len() + 3 { return false }
+        for i in 3..lines.len() {
+            if lines[i].split("\t").len() != 5 { return false }
+        }
+        true
+    }
+}
+
+@tag("property")
+test "whatever a dictionary calls itself, the folder it is kept in has a plain name" {
+    verify.property(name: "dictionary names", trials: 600) { mut t =>
+        let title = some_words(mut t, 8)
+        t.show("title", title)
+        let name = dict_name(title)
+        !name.is_empty() && !name.contains("/") && !name.contains(".") && !name.contains("\\") && !name.contains(" ") && !name.ends_with("-")
+    }
+}

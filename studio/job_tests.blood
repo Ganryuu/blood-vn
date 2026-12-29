@@ -15,6 +15,9 @@ priv fn asking(library: str, move writer: agents.Agent) -> App {
     app
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "a story asked for on the home screen is written, saved, shelved and opened" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
@@ -48,6 +51,9 @@ test "a story asked for on the home screen is written, saved, shelved and opened
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "a draft with problems is sent back, and the job gives up after the last try" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
@@ -67,6 +73,9 @@ test "a draft with problems is sent back, and the job gives up after the last tr
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "an agent that fails is reported, and cancelling stops it and leaves nothing behind" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
@@ -127,6 +136,9 @@ test "elapsed time reads as minutes and seconds" {
     assert w.round() == 1
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "a new story's pictures are looked for before it opens, and it opens whatever the search says" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
@@ -159,6 +171,9 @@ test "a new story's pictures are looked for before it opens, and it opens whatev
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "stopping the search keeps the story" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?

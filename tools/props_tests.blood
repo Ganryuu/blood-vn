@@ -1,0 +1,40 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// A tool's arguments are written by a language model, which gets them wrong in every way.
+namespace tools
+
+/// What a model's arguments are made of, sound and not.
+priv const ARG_BITS: [str; 22] = ["{", "}", "[", "]", ",", ":", "\"path\"", "\"output\"", "\"word\"", "\"text\"", "\"voice\"", "\"music\"", "\"limit\"", "\"../../etc/passwd\"", "\"/etc/passwd\"", "\"a.png\"", "\"食べる\"", "-1", "99999999999999999999", "null", "true", "\"\""]
+
+/// The tools that work on files and words here. The web tools are left out: no test reaches
+/// the internet.
+priv const LOCAL: [str; 11] = ["image_info", "compress_image", "audio_info", "prepare_voice", "prepare_soundtrack", "mix_voice_over_music", "lookup_word", "scan_text", "save_word", "saved_words", "hardest_words"]
+
+@tag("property")
+test "whatever arguments a model sends a tool, it gets an answer or a reason, and nothing leaves the tool folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("tools-props")?
+        defer tmp.close_quiet()
+        let desk = desk_in(tmp)?
+        let top = tmp.path()
+        verify.property(name: "arguments", trials: 300) { mut t =>
+            let name = LOCAL[t.pick(11)].clone()
+            let arguments: str = if t.pick(4) == 0 { "" } else { "{" }
+            for _ in 0..t.pick(10) { arguments.push(ARG_BITS[t.pick(22)]) }
+            if t.bool() { arguments.push("}") }
+            t.show("tool", name)
+            t.show("arguments", arguments)
+            let .Some(tool) = spec(name) else { return false }
+            let result = match tool.family {
+                .Pictures => answer_pictures(desk, name, arguments)
+                .Sound => answer_sound(desk, name, arguments)
+                .Words => answer_words(desk, name, arguments)
+                .Web => return false
+            }
+            // An answer always says something, and whatever was asked, the only things in the
+            // test's folder are the two it began with.
+            let said = said(result)
+            let .Ok(entries) = (try std.sys.Fs.list(top)) else { return false }
+            !said.is_empty() && entries.all({ e => e.name == "root" || e.name == "data" })
+        }
+    }
+}

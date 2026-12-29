@@ -1,0 +1,64 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// A crawler reads addresses, pages and robots files written by anybody at all.
+namespace crawl
+
+/// What addresses are made of, sound and not.
+priv const URL_BITS: [str; 20] = ["http://", "https://", "HTTP://", "a.example", "127.0.0.1", "[::1]", ":80", ":99999", "/", "..", ".", "a", "%41", "%zz", "?", "#", "@", " ", "名", "\\"]
+
+priv fn some_url(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(URL_BITS[t.pick(20)]) }
+    out
+}
+
+@tag("property")
+test "any address is refused or made normal, and a normal address stays as it is" {
+    verify.property(name: "addresses", trials: 800) { mut t =>
+        let text = some_url(mut t, 10)
+        t.show("text", text)
+        let .Ok(normal) = (try normalize(text)) else { return true }
+        // Normal twice is normal once, with no fragment, no blank, and nothing above the root.
+        let .Ok(again) = (try normalize(normal)) else { return false }
+        let sound = (normal.starts_with("http://") || normal.starts_with("https://")) && !normal.contains("#") && !normal.contains(" ")
+        let u = Url.from_normal(normal)
+        again == normal && sound && u.text() == normal && u.path.starts_with("/") && !u.path.contains("/../") && !u.path.ends_with("/..") && !u.host.is_empty()
+    }
+}
+
+@tag("property")
+test "a link on any page is joined to the page's address or refused, and never leaves the web" {
+    verify.property(name: "links", trials: 800) { mut t =>
+        let .Ok(base) = (try Url.parse("https://a.example/one/two?x=1")) else { return false }
+        let link = some_url(mut t, 8)
+        t.show("link", link)
+        match try base.join(link) {
+            .Ok(u) => u.path.starts_with("/") && !u.host.is_empty() && !u.path.contains("/../") && !u.path.ends_with("/..")
+            .Err(_) => true
+        }
+    }
+}
+
+/// What robots files and pages are made of.
+priv const PAGE_BITS: [str; 18] = ["User-agent: ", "Disallow: ", "Allow: ", "*", "blood-vn", "/", "/private", "$", "\n", "\r", ":", "#", "<a href=\"", "\">", "<title>", "</title>", "<img src=", "\x00"]
+
+@tag("property")
+test "any robots file gives rules that answer for any address, and any page gives links that are normal" {
+    verify.property(name: "pages", trials: 600) { mut t =>
+        let text: str = ""
+        for _ in 0..t.pick(24) { text.push(PAGE_BITS[t.pick(18)]) }
+        t.show("text", text)
+        let robots = Robots.parse(text, "blood-vn")
+        // A file that shuts everybody out says so, and then lets nothing through.
+        let asked = robots.allows(some_url(mut t, 4))
+        if robots.denies_all() && robots.allows("/anything") { return false }
+        let _ = asked
+        let .Ok(at) = (try Url.parse("https://a.example/")) else { return false }
+        let x = Extractor.new()
+        let found = x.extract(text, at)
+        for link in found.links {
+            let .Ok(normal) = (try normalize(link)) else { return false }
+            if normal != link { return false }
+        }
+        found.links.len() <= MAX_PER_PAGE
+    }
+}

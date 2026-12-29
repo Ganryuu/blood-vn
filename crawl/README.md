@@ -215,7 +215,7 @@ second between them.
 
 ## Checked
 
-`blood test crawl` runs 89 tests: URL resolution against the examples of RFC 3986 section 5.4,
+`blood test crawl` runs 92 tests: URL resolution against the examples of RFC 3986 section 5.4,
 the scanner (and that it allocates nothing once warm), `robots.txt`, the frontier's rules with
 the clock passed in, the JSON, and whole crawls of a small site served on 127.0.0.1 from inside
 the test (redirects, a redirect loop, `robots.txt` obeyed, ignored and moved, gzip, depth and

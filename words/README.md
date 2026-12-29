@@ -11,7 +11,7 @@ next story. And an agent writing a story can look a word up before using it.
 ```sh
 . ./env.sh
 blood build words.main -o bin/blood-vn-words
-blood test words        # 55 tests, no network
+blood test words        # 59 tests, no network
 blood bench words       # the parts that need no disk
 ```
 

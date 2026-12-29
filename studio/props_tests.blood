@@ -1,0 +1,102 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// The app reads what a learner types, what a settings file holds after somebody edited it by
+/// hand, and what its own helper program wrote while it was being stopped.
+namespace studio
+
+/// What typed and pasted text is made of.
+priv const TYPED_BITS: [str; 16] = ["a", "B", "7", " ", "/", "..", "-", "_", "\n", "é", "夜", "•", "{file}", "{volume}", "\"", "\\"]
+
+priv fn typed(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(TYPED_BITS[t.pick(16)]) }
+    out
+}
+
+@tag("property")
+test "whatever a learner asks for, the story's folder has a plain short name" {
+    verify.property(name: "folder names", trials: 600) { mut t =>
+        let prompt = typed(mut t, 30)
+        t.show("prompt", prompt)
+        let name = slug(prompt)
+        let plain = true
+        for i in 0..name.len() {
+            let c = name.byte(i)
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { plain = false }
+        }
+        plain && !name.is_empty() && name.len() <= 40 && !name.starts_with("-") && !name.ends_with("-") && !name.contains("--")
+    }
+}
+
+@tag("property")
+test "a key is kept only when it is plain, and however it is written at most four of its characters are shown" {
+    verify.property(name: "keys", trials: 600) { mut t =>
+        let text = typed(mut t, 12)
+        t.show("text", text)
+        let key = clean_key(text)
+        // Tidying twice changes nothing, and what is kept has no blank, slash or quote in it.
+        if clean_key(key) != key || key.contains(" ") || key.contains("/") || key.contains("\"") { return false }
+        // The mask is asked for whatever a settings file holds, not only for tidy keys.
+        let shown = masked_key(text)
+        let kept: u64 = 0
+        let dots: u64 = 0
+        for c: u32 in shown.chars() {
+            if c == '•' { dots += 1 } else { kept += 1 }
+        }
+        let n: u64 = 0
+        for _c in text.chars() { n += 1 }
+        kept <= 4 && kept + dots >= n
+    }
+}
+
+/// What a settings file is made of after a careless edit.
+priv const FILE_BITS: [str; 14] = ["", "{", "}", "\"", ",", ":", "null", "-1", "900", "true", "\\u00e9", "freesound_key", "volume", "0.5"]
+
+@tag("property")
+test "a settings file that somebody broke gives settings the app can use" {
+    provide { std.sys.MemFs } {
+        verify.property(name: "settings", trials: 400) { mut t =>
+            let text = "{\"freesound_key\": \"AbC123xyz\", \"sound\": true, \"find_online\": true, \"volume\": 70}"
+            for _ in 0..(1 + t.pick(3)) {
+                let a = t.pick(text.len())
+                let b = std.num.min<u64>(text.len(), a + t.pick(12))
+                text = "${text[0..a]}${FILE_BITS[t.pick(14)]}${text[b..]}"
+            }
+            t.show("file", text)
+            let .Ok(_) = (try std.sys.Fs.write("settings.json", std.bytes.of_str(text))) else { return false }
+            let prefs = load_prefs("settings.json")
+            // The loudness is one the player can be told, and the key is one a service can be sent.
+            prefs.volume <= 100 && clean_key(prefs.freesound_key) == prefs.freesound_key && !masked_key(prefs.freesound_key).is_empty() == !prefs.freesound_key.is_empty()
+        }
+    }
+}
+
+@tag("property")
+test "whatever the search left in its progress file, the screen reads a count or nothing" {
+    provide { std.sys.MemFs } {
+        verify.property(name: "progress", trials: 400) { mut t =>
+            let text: str = ""
+            for _ in 0..t.pick(8) { text.push(["3", "12", " ", "bg_hangar", "-1", "99999999999999999999999", "\n", "夜"][t.pick(8)]) }
+            t.show("file", text)
+            let .Ok(_) = (try std.sys.Fs.make_dir_all("story")) else { return false }
+            let .Ok(_) = (try std.sys.Fs.write(progress_file("story"), std.bytes.of_str(text))) else { return false }
+            match read_progress("story") {
+                .Some((_, _, id)) => !id.is_empty()
+                .None => true
+            }
+        }
+    }
+}
+
+@tag("property")
+test "a player named by hand is always given the file, and no blank is left unfilled" {
+    verify.property(name: "players", trials: 600) { mut t =>
+        let text = typed(mut t, 10)
+        let volume = t.pick(300)
+        t.show("text", text)
+        // Only text with no word in it names no player.
+        let .Some(p) = custom_player(text) else { return text.trim().is_empty() }
+        let args = p.fill("/tmp/door.ogg", volume)
+        !p.program.is_empty() && args.any({ a => a.contains("/tmp/door.ogg") })
+            && !args.any({ a => a.contains("{file}") || a.contains("{volume}") || a.contains("{percent}") || a.contains("{pulse}") })
+    }
+}

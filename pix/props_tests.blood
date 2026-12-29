@@ -1,0 +1,64 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// Pictures come off the internet, so their bytes and their sizes are whatever somebody sent.
+namespace pix
+
+@tag("property")
+test "a picture fitted into a box stays inside it, keeps its shape, and is never enlarged or flattened to nothing" {
+    verify.property(name: "fit", trials: 1000) { mut t =>
+        let w = t.uint_span(1, 20000).to_u32()
+        let h = t.uint_span(1, 20000).to_u32()
+        let max_w = t.uint_span(0, 4000).to_u32()
+        let max_h = t.uint_span(0, 4000).to_u32()
+        t.show("w", w)
+        t.show("h", h)
+        t.show("max_w", max_w)
+        t.show("max_h", max_h)
+        let (fw, fh) = fit(w, h, max_w, max_h)
+        let inside = fw >= 1 && fh >= 1 && fw <= w && fh <= h && (max_w == 0 || fw <= max_w) && (max_h == 0 || fh <= max_h)
+        // The shape is kept to within a pixel on the side that was worked out.
+        let a = fw.to_u64() * h.to_u64()
+        let b = fh.to_u64() * w.to_u64()
+        let off = if a > b { a - b } else { b - a }
+        inside && off <= std.num.max<u64>(w.to_u64(), h.to_u64())
+    }
+}
+
+@tag("property")
+test "bytes that are not a picture are refused in words, whatever they are" {
+    verify.property(name: "not a picture", trials: 300) { mut t =>
+        let bytes = t.bytes(96)
+        // Sometimes the first bytes of a real file, with nothing sound after them.
+        let heads: [[u8]; 4] = [b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00", b"RIFF\x10\x00\x00\x00WEBPVP8 ", b"GIF89a"]
+        let which = t.pick(5)
+        if which < 4 {
+            let head = heads[which]
+            for i in 0..std.num.min<u64>(head.len(), bytes.len()) { bytes[i] = head[i] }
+        }
+        let told = match try describe(bytes, image.Caps.default()) {
+            .Ok(info) => info.width > 0 && info.height > 0
+            .Err(e) => !e.message().is_empty()
+        }
+        let made = match try compress(bytes, Options {}) {
+            .Ok(_) => true
+            .Err(e) => !e.message().is_empty()
+        }
+        told && made
+    }
+}
+
+@tag("property")
+test "a file's ending is replaced where it is, whatever folder it is in" {
+    verify.property(name: "names", trials: 600) { mut t =>
+        let folder: str = ["", "a/", "a.b/", "/", "../", "名/"][t.pick(6)].clone()
+        let stem: str = ["p", "p-1", "名", "p q"][t.pick(4)].clone()
+        let ending: str = ["", ".png", ".JPG", ".webp", ".txt", ".tar.png"][t.pick(6)].clone()
+        let name = "$folder$stem$ending"
+        t.show("name", name)
+        let renamed = with_extension(name, "webp")
+        // The folder and the name are kept, only the last ending goes, and doing it again
+        // changes nothing. A dot in a folder's name is not an ending.
+        let kept: str = if ending == ".tar.png" { ".tar" } else { "" }
+        renamed == "$folder$stem$kept.webp" && is_picture_name(renamed) && with_extension(renamed, "webp") == renamed
+            && is_picture_name(name) == (ending != "" && ending != ".txt")
+    }
+}

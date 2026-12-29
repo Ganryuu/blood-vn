@@ -1,0 +1,57 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// Sound files come off the internet, and the steps are asked for by an agent.
+namespace sound
+
+/// A second of quiet noise at `rate`, the same for the same tape.
+priv fn some_clip(mut t: std.Tape, rate: u32) -> Clip {
+    let frames = 16 + t.pick(2000)
+    let samples: Vec<f32> = Vec.with_capacity(frames)
+    for _ in 0..frames { samples.push((t.pick(2001).to_f32() - 1000.0) / 2000.0) }
+    Clip.from_mono(rate, samples)
+}
+
+@tag("property")
+test "a clip written as WAV or FLAC and read back is the same length at the same rate" {
+    verify.property(name: "round trip", trials: 120) { mut t =>
+        let rate: u32 = [8000u32, 22050u32, 44100u32, 48000u32][t.pick(4)]
+        let clip = some_clip(mut t, rate)
+        let container = if t.bool() { Container.Wav } else { Container.Flac }
+        let depth = Depth.Pcm16.for_container(container)
+        let .Ok(bytes) = (try encode(clip, container, depth)) else { return false }
+        let .Ok(back) = (try decode(bytes)) else { return false }
+        Container.of_bytes(bytes) == .Some(container) && back.rate() == rate && back.frames() == clip.frames()
+    }
+}
+
+@tag("property")
+test "a damaged sound file is refused or read, and what is read has a rate and a length that make sense" {
+    verify.property(name: "damage", trials: 300) { mut t =>
+        let clip = some_clip(mut t, 22050)
+        let .Ok(bytes) = (try encode(clip, Container.Wav, Depth.Pcm16)) else { return false }
+        for _ in 0..(1 + t.pick(4)) {
+            let at = t.pick(std.num.min<u64>(bytes.len(), 64))
+            bytes[at] = t.pick(256).to_u8()
+        }
+        if t.bool() { bytes.truncate(t.pick(bytes.len())) }
+        match try decode(bytes) {
+            .Ok(back) => back.rate() > 0 && back.frames() <= 1 << 32
+            .Err(_) => true
+        }
+    }
+}
+
+@tag("property")
+test "fading, trimming and turning a clip down never make it longer or louder than it was" {
+    verify.property(name: "steps", trials: 200) { mut t =>
+        let clip = some_clip(mut t, 22050)
+        let before = clip.frames()
+        fade(mut clip, t.pick(400).to_f64(), t.pick(400).to_f64())
+        gain(mut clip, 0.0 - t.pick(30).to_f64())
+        let _ = trim(mut clip, Trim {})
+        if clip.frames() > before { return false }
+        // Decibels and plain gain say the same thing both ways round.
+        let db = t.int_span(-60, 12).to_f64()
+        let again = gain_to_db(db_to_gain(db))
+        again > db - 0.001 && again < db + 0.001 && clip.frames_to_ms(clip.ms_to_frames(100.0)) <= 100.5
+    }
+}

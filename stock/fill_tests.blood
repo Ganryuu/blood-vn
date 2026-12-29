@@ -26,6 +26,7 @@ priv fn seed(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text(std.path.join(folder, "assets/bg/have.jpg"), "already here")?
 }
 
+@tag("slow")
 test "a story is filled from what the services offer, and says where each file came from" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.test.TempDir.new()?
@@ -187,6 +188,7 @@ test "a sound file is known by how it begins" {
     assert sound_kind(std.bytes.of_str("Ogg")).is_none()
 }
 
+@tag("slow")
 test "pictures come from Commons first, which is asked again when it is too busy" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.test.TempDir.new()?
@@ -222,4 +224,19 @@ test "pictures come from Commons first, which is asked again when it is too busy
         assert bg.source == "https://commons.wikimedia.org/wiki/File:A_Nimitz_Sailor_Observes_the_Night_Sky_From_the_Hangar_Bay_(8842115).jpg"
         assert bg.license == "Public domain"
     }
+}
+
+/// The whole page as it is written, kept here by `blood test --update`: a change to its wording
+/// shows up in review as a change to this text.
+test "the credits page reads the same until somebody means to change it" {
+    let story = vn.story.from_json(STORY)?
+    story.assets[0].title = "Hangar 11"
+    story.assets[0].author = "A. Maker"
+    story.assets[0].license = "CC BY-SA 4.0"
+    story.assets[0].source = "https://commons.wikimedia.org/wiki/File:Hangar_11.jpg"
+    story.assets[1].title = "Door slam 1.wav"
+    story.assets[1].author = "someone"
+    story.assets[1].license = "CC0 1.0"
+    story.assets[1].source = "https://freesound.org/s/1/"
+    std.test.expect(credits(story), "# Credits\n\nThe pictures and sounds in 夜の工場, with thanks to the people who made them free to use.\n\n- \"Hangar 11\" by A. Maker, CC BY-SA 4.0, https://commons.wikimedia.org/wiki/File:Hangar_11.jpg (cut to 16:9 and resized)\n  `assets/bg/hangar.png`\n- \"Door slam 1.wav\" by someone, CC0 1.0, https://freesound.org/s/1/\n  `assets/sound/door.ogg`\n- bg_have, CC0, made for this story\n  `assets/bg/have.jpg`\n")
 }

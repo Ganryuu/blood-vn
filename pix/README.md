@@ -23,7 +23,7 @@ $ bin/blood-vn-pix batch stories/last-sky/assets/bg -o /tmp/bg-small
 ```
 . ./env.sh
 blood build pix.main -o bin/blood-vn-pix
-blood test pix        # 53 tests
+blood test pix        # 56 tests
 ```
 
 ```

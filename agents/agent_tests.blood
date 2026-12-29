@@ -25,6 +25,9 @@ priv fn wait_for(mut r: Running) {
     while !r.finished() && tries < 20000 { tries += 1 }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "a started agent is polled, then gives what it printed" {
     provide { std.sys.SystemProcess } {
         let r = start(shell("sleep 0.2; printf 'hello from %s' \"$0\""), "unused", ".", 30)?
@@ -35,6 +38,9 @@ test "a started agent is polled, then gives what it printed" {
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "a started agent that prints more than a pipe holds still finishes" {
     provide { std.sys.SystemProcess } {
         let r = start(shell("head -c 300000 /dev/zero | tr '\\0' 'x'"), "unused", ".", 30)?
@@ -44,6 +50,10 @@ test "a started agent that prints more than a pipe holds still finishes" {
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
+@tag("slow")
 test "a failing agent says why, and one that runs out of time is stopped" {
     provide { std.sys.SystemProcess } {
         let bad = start(shell("echo broken >&2; exit 3"), "unused", ".", 30)?
@@ -58,6 +68,9 @@ test "a failing agent says why, and one that runs out of time is stopped" {
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "a stopped agent is gone" {
     provide { std.sys.SystemProcess } {
         let r = start(shell("sleep 30"), "unused", ".", 60)?

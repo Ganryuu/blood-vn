@@ -17,7 +17,7 @@ answered `tools/list` 0.6 ms later and sits in 5 MB of memory until it is called
 ```sh
 . ./env.sh
 blood build tools.main -o bin/blood-vn-tools
-blood test tools                     # 43 tests, none leaves the machine
+blood test tools                     # 44 tests, none leaves the machine
 
 bin/blood-vn-tools --list            # the tools, one line each
 bin/blood-vn-tools --config          # how to register it with Claude Code, Codex and OpenCode
@@ -288,7 +288,7 @@ The speed of each library on larger inputs is in its own README.
 
 ## Checked
 
-- **`blood test tools`: 43 tests.** Path confinement on a real temporary folder with links to
+- **`blood test tools`: 44 tests.** Path confinement on a real temporary folder with links to
   a file outside, a folder outside and a file that does not exist; every tool's defaults and
   limits; that no schema offers a switch for `robots.txt` or private addresses, and that each
   schema names exactly the arguments its tool decodes; result shaping; `--config` output parsed

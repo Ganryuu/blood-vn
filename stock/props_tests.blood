@@ -1,0 +1,204 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// What this package reads comes from an agent (asset ids and descriptions) or from a web
+/// service (answers and files), so none of it is trusted.
+namespace stock
+
+/// What ids, descriptions and addresses are made of when somebody means harm, or is careless.
+priv const TEXT_BITS: [str; 16] = ["a", "B", "7", " ", "/", "..", "\\", "-", "_", ".", "&", "=", "token=", "%", "夜", "\n"]
+
+priv fn some_text(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(TEXT_BITS[t.pick(16)]) }
+    out
+}
+
+priv fn some_kind(mut t: std.Tape) -> Kind {
+    match t.pick(3) {
+        0 => Kind.Picture
+        1 => Kind.Effect
+        _ => Kind.Music
+    }
+}
+
+priv fn plain_ascii(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false }
+    }
+    !text.is_empty()
+}
+
+@tag("property")
+test "whatever an asset is called, its file name is plain and stays inside its folder" {
+    verify.property(name: "file names", trials: 600) { mut t =>
+        let id = some_text(mut t, 12)
+        t.show("id", id)
+        let stem = file_stem(id)
+        let safe = !stem.is_empty() && !stem.contains("/") && !stem.contains(".") && !stem.contains("\\")
+        let lower = true
+        for i in 0..stem.len() {
+            let c = stem.byte(i)
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { lower = false }
+        }
+        safe && lower
+    }
+}
+
+@tag("property")
+test "whatever a story asks for, a search is a few plain words, and its address has nothing loose in it" {
+    verify.property(name: "queries", trials: 600) { mut t =>
+        let search = some_text(mut t, 14)
+        let wanted = some_text(mut t, 20)
+        let kind = some_kind(mut t)
+        t.show("search", search)
+        t.show("wanted", wanted)
+        let asks = queries(search, wanted, kind)
+        if asks.len() > 3 { return false }
+        for ask in asks {
+            let words = ask.split(" ")
+            if words.len() == 0 || words.len() > 4 { return false }
+            for w in words {
+                if !plain_ascii(w) { return false }
+            }
+        }
+        // Any text at all goes into an address as letters, digits, - _ . ~ and %XX.
+        let coded = encode(wanted)
+        for i in 0..coded.len() {
+            let c = coded.byte(i)
+            let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || c == '%'
+            if !plain { return false }
+        }
+        true
+    }
+}
+
+@tag("property")
+test "no key and no search words make a Freesound address that shows its key in a message" {
+    verify.property(name: "key", trials: 600) { mut t =>
+        let key = some_text(mut t, 10)
+        let query = some_text(mut t, 10)
+        t.show("key", key)
+        t.show("query", query)
+        let address = freesound_url(some_kind(mut t), query, key)
+        let shown = without_key(address)
+        // Everything up to the key is kept, and the key's place is taken by three dots.
+        shown.ends_with("&token=...") && shown.len() + encode(key).len() == address.len() + 3
+    }
+}
+
+@tag("property")
+test "the cut of any picture is 16:9, inside it, and as large as it can be" {
+    verify.property(name: "cut", trials: 800) { mut t =>
+        let w = t.uint_span(1, 12000).to_u32()
+        let h = t.uint_span(1, 12000).to_u32()
+        t.show("w", w)
+        t.show("h", h)
+        let (x, y, cw, ch) = stage_cut(w, h)
+        let inside = x + cw <= w && y + ch <= h
+        // One side is kept whole, and the other is within a pixel of 16:9.
+        let whole = cw == w || ch == h
+        let cw9 = cw.to_u64() * 9
+        let ch16 = ch.to_u64() * 16
+        let off = if cw9 > ch16 { cw9 - ch16 } else { ch16 - cw9 }
+        inside && whole && off < 16
+    }
+}
+
+/// What a service's answer is made of, to put where its own text was.
+priv const ANSWER_BITS: [str; 16] = ["", "{", "}", "[", "]", "\"", ",", ":", "null", "-1", "0.5", "true", "1e999", "\\u0000", "<a href=\"x\">", "&#99999999999;"]
+
+/// `text` with one stretch between two of its ASCII characters replaced.
+priv fn damaged(text: str, mut t: std.Tape) -> str {
+    let n = text.len()
+    let a = t.pick(n)
+    while a < n && text.byte(a) >= 128 { a += 1 }
+    let b = std.num.min<u64>(n, a + t.pick(30))
+    while b < n && text.byte(b) >= 128 { b += 1 }
+    let out = text[0..a].clone()
+    out.push(ANSWER_BITS[t.pick(16)])
+    out.push(text[b..n])
+    out
+}
+
+/// Whether everything in `finds` could be fetched and credited: an address on the web, and a
+/// licence this app takes.
+priv fn usable(finds: Vec<Find>) -> bool {
+    for f in finds {
+        if !f.url.starts_with("http") || f.license.is_empty() { return false }
+    }
+    true
+}
+
+@tag("property")
+test "a damaged answer from any service is refused or read, and what is read can be fetched and credited" {
+    verify.property(name: "answers", trials: 800) { mut t =>
+        let which = t.pick(5)
+        let text = [PICTURES, SOUNDS, FREESOUND, COMMONS_HITS, COMMONS_INFO][which].clone()
+        for _ in 0..(1 + t.pick(3)) { text = damaged(text, mut t) }
+        t.show("which", which)
+        t.show("answer", text)
+        match which {
+            0 => (try read_openverse(text)) is .Err(_) || usable(read_openverse(text) ?? [])
+            1 => (try read_openverse(text)) is .Err(_) || usable(read_openverse(text) ?? [])
+            2 => (try read_freesound(text)) is .Err(_) || usable(read_freesound(text) ?? [])
+            3 => {
+                let names = read_commons_search(text) ?? []
+                names.all({ name => !name.is_empty() })
+            }
+            _ => (try read_commons_info(text, ["File:Hangar 11.jpg", "File:Missing.jpg"])) is .Err(_) || usable(read_commons_info(text, ["File:Hangar 11.jpg"]) ?? [])
+        }
+    }
+}
+
+/// What a maker's name on Commons is made of.
+priv const HTML_BITS: [str; 14] = ["<", ">", "&", ";", "amp", "#", "x", "9", "a", " ", "\"", "<a href=\"//x\">", "&#99999999999;", "名"]
+
+@tag("property")
+test "any scrap of HTML reads as text with no tag in it and no doubled space" {
+    verify.property(name: "html", trials: 800) { mut t =>
+        let html: str = ""
+        for _ in 0..t.pick(24) { html.push(HTML_BITS[t.pick(14)]) }
+        t.show("html", html)
+        let text = plain_text(html)
+        !text.contains("  ") && !text.starts_with(" ") && !text.ends_with(" ") && text.len() <= html.len() + 4
+    }
+}
+
+@tag("property")
+test "any bytes are known as a sound file by how they begin, or as none" {
+    verify.property(name: "sound kind", trials: 600) { mut t =>
+        let bytes = t.bytes(24)
+        // Sometimes a real beginning, so that both answers are met.
+        if t.bool() && bytes.len() >= 4 {
+            let head = ["OggS", "fLaC", "RIFF", "ID3\x04"][t.pick(4)]
+            for i in 0..4u64 { bytes[i] = head.byte(i) }
+        }
+        match sound_kind(bytes) {
+            .Some(ext) => bytes.len() >= 12 && (ext == "ogg" || ext == "flac" || ext == "wav" || ext == "mp3")
+            .None => true
+        }
+    }
+}
+
+@tag("property")
+test "bytes that are not a picture are refused with a reason, whatever they are" {
+    verify.property(name: "not a picture", trials: 200) { mut t =>
+        let bytes = t.bytes(64)
+        // Sometimes the first bytes of a real PNG or JPEG, with nothing sound after them.
+        match t.pick(3) {
+            0 => {
+                let head = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+                for i in 0..std.num.min<u64>(head.len(), bytes.len()) { bytes[i] = head[i] }
+            }
+            1 => {
+                let head = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+                for i in 0..std.num.min<u64>(head.len(), bytes.len()) { bytes[i] = head[i] }
+            }
+            _ => {}
+        }
+        match try backdrop(bytes) {
+            .Ok(_) => false
+            .Err(no) => !no.why.is_empty()
+        }
+    }
+}

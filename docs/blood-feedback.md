@@ -13,7 +13,8 @@ for intent; and a search of upstream's issues. Most of the twelve did not surviv
 statements were wrong or partly wrong, thirteen findings were already filed, four were already
 fixed after the tag, and seven are documented design. Eight findings are new. This edition says
 which is which, and [`upstream/`](upstream/) holds the programs and the drafts. A third round on
-2026-12-29 (the UI kit, pictures from the internet, sound) is near the end.
+2026-12-29 (the UI kit, pictures from the internet, sound) and a fourth the same day (Blood's own
+test directives: properties, proofs, fuzzing, screens) are near the end.
 
 Upstream takes issues, not outside pull requests ("We're not taking outside pull requests; please
 open an issue instead"), so "filing" below means an issue or a comment on one. **Nothing has been
@@ -221,6 +222,74 @@ has been searched for in upstream's tracker yet, so none of it is a claim that i
   `ui.kit.field` needs a `ui.TextField` in the app's state**, with no form over a plain `str`.
 - A dependency already locked through another package needs `blood pkg lock` again when it is
   named directly ("exceeds its package.blood edge: the ref pin").
+## Fourth round, 2026-12-29: Blood's own test directives
+
+The owner asked whether the tests used Blood's test directives, and said everything should be
+done in Blood. Every test already was a Blood `test` block run by `blood test`, but only the
+plain kind: no tags, no timeouts, one seeded test, no properties. And the checks of the real
+window had been done from outside, with an X server, a key-sending tool and a screen grabber.
+This round moved all of it into `blood test` and used what the language and its packages offer.
+The suite went from 431 tests to 479. As before, nothing here has been searched for upstream.
+
+### Worked
+
+- **Property tests found three real bugs on the day they were written.** `verify.property`
+  draws inputs from a tape and shrinks a failure. (1) A story the checker passed that left the
+  reader with nothing to pick: 40 draws shrunk in 226 replays to one option with one condition,
+  `trust < 0`. The comment on `vn.play.Stuck` promised that a story the checker passes never
+  does that. (2) The Settings screen trapped (`utf8_boundary`) on a settings file whose key held
+  a non-ASCII character, because the mask cut it at byte 4. (3) A key that was not a key was kept
+  on load. None of the 431 example tests had met any of them.
+- **Model checking is a library, and it fit a visual novel.** Playback is a `verify.Model`
+  (state: scene, beat, flags, what is on offer; actions: advance, pick), and
+  `verify.spec(...).explore(...)` then `liveness(...)` prove each story on the shelf: no reader
+  is stuck, every run of picks ends, and every scene and ending is reached following the flags
+  (102 and 135 states). `verify.breaks(...).assert_caught()` is the test that the proof can
+  fail: a hidden choice, a loop, and a counter that never stops are each caught, the last as
+  `.Bounded` rather than a false "proved".
+- **One tape, three uses.** The same `std.Tape` feeds `verify.property`, a `(seed, mut t:
+  std.Tape)` test, and `blood test --fuzz 20s`, which steered by coverage (335 cases, a corpus
+  of 54, 4,925 edges on the damaged-story target) and prints a `bt1_` token to replay a failure.
+- **`@tag`, `@timeout`, `@target` do what they say**, several `@tag` lines stack, and
+  `--tag`/`--skip-tag` select by them. `blood test --skip-tag process --skip-tag net --skip-tag
+  slow` is a lane with no child programs and no sockets.
+- **`std.test.expect` with `blood test --update`** wrote the expected text into the source at
+  the call, and the next run passed. No snapshot files.
+- **The window is testable without a window.** `ui.Window.headless` keeps the frame it is
+  handed, so a test asserts that the stage draws one image at 0, 0, 1280 by 720. And
+  `ui.Window.open(..., .Headless {})` with `flush_offscreen` and `read_pixels` gives real
+  pixels inside `blood test` on a machine with no display: a PNG written to a story folder is
+  loaded, drawn and read back as its own colour. That replaced the outside rig entirely.
+- **`test_caps` and `test_deps`** let the core package stay `caps: []` while its tests read the
+  story files and use `verify`. A `provide { std.sys.MemFs }` around a property gives the
+  closure an in-memory file system with no change to the code under test.
+
+### Gaps and rough edges, each seen by us
+
+| | Finding | How we know | What we do |
+|---|---|---|---|
+| 13 | **A trap inside a property ends the run with no shrunk input and no token.** A property that returns false is shrunk and printed; one whose body traps is reported as the trap alone. | The `masked_key` failure printed `blood trap: utf8_boundary in studio:studio.masked_key` and a backtrace, with no draws; the two properties that returned false printed draws, a shrunk input and a `bt1_` token. | We read the trap site and wrote the example by hand. `std.test.run_child` exists, so a trial could run in a child. |
+| 14 | **`blood guide testing` does not mention `std.test.expect`**, and `blood guide ui` mentions neither `ui.lint_layout` nor `read_pixels`. | `blood guide testing \| grep -c 'expect('` is 0; the other two likewise in `blood guide ui`. We found all three with `blood map --sig` and by reading the `ui` package's own tests. | Listed in `AGENTS.md` so the next author finds them. |
+| 15 | **Coverage-guided fuzzing and shrinking properties are two mechanisms.** `--fuzz` steers a `(seed, mut t: std.Tape)` test, which runs in the VM; `verify.property` runs natively with a fixed number of trials. To have both we wrote the body once as a helper and called it from two tests. | `core/props_tests.blood`: `survives_damage` and its two callers. `blood guide testing` says tape parameters "run only in the VM". | Fine as it is; one switch that lets `--fuzz` drive a `verify.property` would remove the second test. |
+| 16 | **A `simd<f32, 4>` cannot be indexed, and the message does not say how to read a lane.** | `rect[0]` on `ui.engine.ImageInst.rect`: "cannot index this type with `[]`; `x[i]` indexes an array, a slice, a `Vec` or an `Arena`". The answer, `std.simd.f32x4.to_array(v)[0]`, came from the `ui` package's tests. | A hint naming `to_array` or `lane` would do. |
+| 17 | **Indexing an array literal of strings gives the right error and then a wrong one.** | `["a", "b"][t.pick(2)]` stored in a struct field: `view_escapes` (right: it needs `.clone()`), followed by `mut_place_empty` on the function's last line, which is not where anything is wrong. | Cloned through a helper. Same family as gap 12. |
+
+### By design, as far as we can tell
+
+- `blood pkg add` wants to be run inside a member's folder; at the workspace root it says so.
+- `@derive(Clone)` on a plain struct is refused with the reason (non-linear types clone by
+  their fields). The message is exact.
+- `@target(os: ...)` names one system. We did not try whether two of them mean "either".
+
+### Compared with other languages
+
+In Rust the same suite would draw on five or six projects: `proptest` or `quickcheck` for
+properties, `cargo-fuzz` for coverage, `insta` for snapshots, `stateright` or `loom` for models,
+and a UI toolkit's own harness if it has one, each with its own way of replaying a failure. Go
+ships fuzzing but neither shrinking properties nor a model checker. Zig ships `test` blocks and
+a fuzzer. In Blood these were one `test_deps` line and one token format, and the UI toolkit's
+tests need no display. What Blood lacks beside them is age: the pieces are new, the guides lag
+the packages (gap 14), and we met the seams above in one afternoon.
 ## How a finding gets into this file
 
 1. Write the smallest program that shows it, with documented API only. If it needs a window, run

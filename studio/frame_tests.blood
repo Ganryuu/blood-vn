@@ -1,0 +1,93 @@
+/// What reaches the screen: the frame the window is handed, and the pixels that come out of it.
+/// A reader once opened a story and saw no picture at all, so "the picture is drawn" is a test.
+namespace studio
+
+/// The tiny story's first line, drawn once into a window that keeps its frame and shows nothing.
+priv fn framed(p: Probe, mut sh: ui.Window) {
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 720.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+}
+
+@tag("screen")
+test "a story's background fills the stage when its picture is loaded, and without one the stage draws no picture" {
+    let p = staged()?
+    let bare = ui.Window.headless(.Dark)
+    framed(p, mut bare)
+    assert bare.core.fb.images.len() == 0
+
+    let .Some(book) = p.app.book.take() else {
+        assert false
+        return
+    }
+    assert book.player.bg == "hangar"
+    let slot = ui.ExternalSlot { raw: 3 }
+    book.pictures.insert("hangar", ui.ImageId.external(slot))
+    p.app.book = .Some(book)
+    let sh = ui.Window.headless(.Dark)
+    let _ = sh.core.gpu.bind_external(slot)
+    framed(p, mut sh)
+    assert sh.core.fb.images.len() == 1
+    // Left, top, width and height, in points: the whole window, behind everything else.
+    let rect = std.simd.f32x4.to_array(sh.core.fb.images[0].rect)
+    std.test.assert_msg(rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == 1280.0 && rect[3] == 720.0, "the picture is drawn at ${rect[0]}, ${rect[1]}, ${rect[2]} by ${rect[3]}")
+    assert sh.core.fb.images[0].image == ui.ImageId.external(slot).raw
+}
+
+/// A `w` by `h` picture of one colour, as a PNG file's bytes.
+priv fn flat_png(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for _ in 0..(w.to_u64() * h.to_u64()) {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(255)
+    }
+    image.png_encode(image.Image { w, h, pixels: move pixels })?
+}
+
+@tag("screen")
+@tag("pixels")
+@timeout(ms: 60000)
+test "a picture file in a story's folder is what the window shows behind the line, pixel for pixel" {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv } {
+        if ui.host_capabilities().is_empty() { std.test.skip("this machine cannot draw a window offscreen") }
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/bg"))?
+        // A green no part of the app is drawn in.
+        std.sys.Fs.write(std.path.join(folder, "assets/bg/hangar.png"), flat_png(64, 36, 20, 200, 90)?)?
+
+        let app = App.new(folder)
+        let book = Book.open(vn.story.from_json(vn.story.tiny_json())?, folder)?
+        let sh = ui.Window.open(1280.0, 720.0, "pixels", .Dark, .Headless {})
+        defer sh.close()
+        assert sh.is_open()
+        let skipped: Vec<str> = []
+        book.pictures = load_pictures(mut sh, book.story, folder, mut skipped)
+        // The sprite, the music and the sound are not in the folder; only the background is.
+        assert book.pictures.len() == 1 && book.pictures.contains_str("hangar")
+        app.show(move book)
+        app.apply(Msg.Begin(0))
+        let p = Probe { app, got: [] }
+
+        let w = ui.Scene.open<Msg>(1024, 1280.0, 720.0)
+        w.prefer(.Instant)
+        let kind = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+        let _ = sh.flush_offscreen(b"", kind, false)
+        assert sh.core.gpu.error is .None
+        let size = sh.pixel_size()
+        let bytes = size.byte_len()
+        assert bytes > 0
+        let pixels = Vec.filled<u8>(bytes, 0)
+        assert sh.read_pixels(mut pixels) == bytes
+        // The middle of the stage's upper half, clear of the dialogue and the hints. Blue, green,
+        // red, alpha.
+        let at = ((size.h.to_u64() / 4) * size.w.to_u64() + size.w.to_u64() / 2) * 4
+        let blue = pixels[at]
+        let green = pixels[at + 1]
+        let red = pixels[at + 2]
+        std.test.assert_msg(green > 150 && red < 80 && blue > 40 && blue < 140, "the stage is $red, $green, $blue there, not the picture's 20, 200, 90")
+    }
+}

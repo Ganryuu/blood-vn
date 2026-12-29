@@ -145,6 +145,8 @@ priv fn site_config(port: u16) -> Config {
     Config { seeds: ["http://127.0.0.1:$port/"], allow_private: true, delay_ms: 0, per_host: 4, concurrency: 4 }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "a crawl reports every page once, with what each holds" {
     provide { TestNet } {
         let got = crawl_site({ port => site_config(port) }, 0)?
@@ -167,6 +169,8 @@ priv fn fail_msg_page(why: str) -> Page {
     Page { url: "", final_url: "", error: why.clone() }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "robots.txt is obeyed, and can be ignored on request" {
     provide { TestNet } {
         let polite = crawl_site({ port => site_config(port) }, 0)?
@@ -178,6 +182,8 @@ test "robots.txt is obeyed, and can be ignored on request" {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "a robots.txt that has moved is followed to where it is" {
     provide { TestNet } {
         let got = crawl_site_with({ port => site_config(port) }, 0, true)?
@@ -188,6 +194,8 @@ test "a robots.txt that has moved is followed to where it is" {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "a redirect is followed and reported once, under the address that was asked for" {
     provide { TestNet } {
         let got = crawl_site({ port => site_config(port) }, 0)?
@@ -201,6 +209,8 @@ test "a redirect is followed and reported once, under the address that was asked
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "what is not a page is reported but not read, and other hosts are left alone" {
     provide { TestNet } {
         let got = crawl_site({ port => site_config(port) }, 0)?
@@ -214,6 +224,8 @@ test "what is not a page is reported but not read, and other hosts are left alon
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "a gzipped page is unpacked before it is read" {
     provide { TestNet } {
         let got = crawl_site({ port => site_config(port) }, 0)?
@@ -223,6 +235,8 @@ test "a gzipped page is unpacked before it is read" {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "depth and page limits are kept" {
     provide { TestNet } {
         let shallow = crawl_site({ port => Config { max_depth: 0, ..site_config(port) } }, 0)?
@@ -237,6 +251,8 @@ test "depth and page limits are kept" {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "a page longer than the cap is cut there, and what was read is still used" {
     provide { TestNet } {
         let got = crawl_site({ port => Config { seeds: ["http://127.0.0.1:$port/big"], max_body: 10000, ..site_config(port) } }, 0)?
@@ -246,6 +262,8 @@ test "a page longer than the cap is cut there, and what was read is still used" 
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "returning false from on_page stops the crawl" {
     provide { TestNet } {
         let got = crawl_site({ port => Config { concurrency: 1, per_host: 1, max_depth: 9, ..site_config(port) } }, 2)?
@@ -254,6 +272,8 @@ test "returning false from on_page stops the crawl" {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "a slow crawl keeps its delay between requests to one host" {
     provide { TestNet } {
         let started = std.sys.Clock.now()
@@ -264,6 +284,8 @@ test "a slow crawl keeps its delay between requests to one host" {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "fetch downloads one file whatever it is, and follows its redirects" {
     provide { TestNet } {
         let listeners = http.listen_shards(http.LOOPBACK, 0, 1)?
@@ -292,6 +314,8 @@ test "fetch downloads one file whatever it is, and follows its redirects" {
 
 priv fn drop_test_site(move _site: TestSite) {}
 
+@tag("net")
+@timeout(ms: 20000)
 test "a host that does not answer is reported, not waited on forever" {
     provide { TestNet } {
         // Bind a port and close it again: nothing listens there now.
@@ -307,6 +331,8 @@ test "a host that does not answer is reported, not waited on forever" {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "private addresses are refused unless they are asked for, and a bad seed is reported" {
     provide { TestNet } {
         let (pages, _) = collect(Config { seeds: ["http://127.0.0.1:9/", "ftp://files.example/x"], delay_ms: 0, obey_robots: false })
@@ -327,6 +353,8 @@ test "the thread count follows the concurrency and never passes the cores" {
     assert thread_count(Config { seeds: [], concurrency: 0 }, 0) == 1
 }
 
+@tag("net")
+@timeout(ms: 20000)
 test "a user agent that cannot be a header fails every seed, and nothing is asked of anyone" {
     provide { TestNet } {
         let (pages, summary) = collect(Config { seeds: ["http://a.example/", "http://b.example/"], user_agent: "two\r\nlines" })

@@ -389,6 +389,9 @@ impl http.Handler for Site {
     }
 }
 
+@tag("net")
+@timeout(ms: 20000)
+@tag("slow")
 test "the web tools crawl a site and download from it, obeying its robots.txt" {
     provide { TestNet, std.sys.SystemFs, std.sys.SystemEnv } {
         let tmp = std.test.TempDir.with_prefix("tools-web")?

@@ -201,7 +201,7 @@ all, real speech: the spoken words that ship with ALSA, strung together with pau
 different levels, at 22.05, 44.1 and 48 kHz, 16-bit, 24-bit and float, WAV and FLAC) and 6
 synthesised beds (675 s).
 
-The binary is 1,010,080 bytes. `blood test sound` runs 56 tests in 2.4 seconds.
+The binary is 1,010,080 bytes. `blood test sound` runs 59 tests.
 
 ### Against ffmpeg's meter
 

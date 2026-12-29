@@ -44,6 +44,7 @@ priv fn staged() -> Probe fails { std.json.Bad, vn.play.Stuck } {
     Probe { app, got: [] }
 }
 
+@tag("screen")
 test "a click on a character of the line asks for the word there, and the stage around it is a tap" {
     let p = staged()?
     let w = ui.Scene.open<Msg>(1024, 1280.0, 720.0)
@@ -68,6 +69,7 @@ test "a click on a character of the line asks for the word there, and the stage 
     assert p.got == [Msg.Tap]
 }
 
+@tag("screen")
 test "a looked-up word opens a panel whose buttons save and close, and a click on it is not a tap" {
     let p = staged()?
     let .Some(book) = p.app.book.take() else {
@@ -127,6 +129,7 @@ priv fn layout_findings(p: Probe) -> str {
     out
 }
 
+@tag("screen")
 test "the toolkit's layout checker finds nothing wrong on any screen" {
     let home = at_home()
     std.test.assert_msg(layout_findings(home) == "", "home:\n${layout_findings(home)}")
@@ -171,6 +174,7 @@ test "the toolkit's layout checker finds nothing wrong on any screen" {
     std.test.assert_msg(layout_findings(choice) == "", "after the choice:\n${layout_findings(choice)}")
 }
 
+@tag("screen")
 test "the home screen's controls send what they say: a level, an agent, the words screen, a story, and Write only when there is something to write" {
     let p = at_home()
     let w = shown(p)
@@ -190,6 +194,7 @@ test "the home screen's controls send what they say: a level, an agent, the word
     assert p.got.contains(Msg.Write)
 }
 
+@tag("screen")
 test "the words screen's controls forget a word, remove a dictionary, add one and go back" {
     let p = at_home()
     p.app.apply(Msg.ShowWords)
@@ -204,4 +209,139 @@ test "the words screen's controls forget a word, remove a dictionary, add one an
     w = shown(p)
     sweep(mut w, mut p, 800.0, 80.0, 1260.0, 700.0)
     assert p.got.contains(Msg.Import)
+}
+
+/// The settings screen as a new reader finds it.
+priv fn at_settings() -> Probe {
+    let p = at_home()
+    p.app.prefs_file = "~/.config/blood-vn/settings.json"
+    p.app.apply(Msg.ShowSettings)
+    p
+}
+
+@tag("screen")
+test "the settings screen's controls turn sound and searching on and off, set the loudness, and keep or forget a key only when there is one" {
+    let p = at_settings()
+    let w = shown(p)
+    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
+    assert p.got.contains(Msg.ToggleSound) && p.got.contains(Msg.ToggleFindOnline) && p.got.contains(Msg.Back)
+    for loud in VOLUMES { std.test.assert_msg(p.got.contains(Msg.Volume(loud)), "no control sets the loudness to $loud") }
+    // Nothing is typed and no key is kept, so neither button does anything.
+    assert !p.got.contains(Msg.SaveKey) && !p.got.contains(Msg.ForgetKey)
+
+    p.app.key_draft = "AbC123xyz"
+    p.app.prefs.freesound_key = "ZyX987cba"
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 640.0, 60.0, 1260.0, 700.0)
+    assert p.got.contains(Msg.SaveKey) && p.got.contains(Msg.ForgetKey)
+}
+
+/// The messages one key press sends on the screen `p` shows.
+priv fn pressed(mut p: Probe, key: ui.KeyIn) -> Vec<Msg> {
+    let w = shown(p)
+    p.got.clear()
+    w.input_with(mut p, .Key { key }, probe_draw, probe_on)
+    p.got.clone()
+}
+
+@tag("screen")
+test "the keys do what the hints beside them say, on every screen" {
+    let line = staged()?
+    assert pressed(mut line, .Space) == [Msg.Advance]
+    assert pressed(mut line, .Enter) == [Msg.Advance]
+    assert pressed(mut line, .Char { ch: 'm' }) == [Msg.ToggleSound]
+    assert pressed(mut line, .Char { ch: 'e' }) == [Msg.ToggleEnglish]
+    assert pressed(mut line, .Char { ch: 'f' }) == [Msg.CycleReadings]
+    assert pressed(mut line, .Escape) == [Msg.Back]
+    assert pressed(mut line, .Char { ch: 'q' }) == [Msg.Quit]
+    // At a choice the digits pick, and nothing else does.
+    line.app.apply(Msg.Advance)
+    line.app.apply(Msg.Advance)
+    assert pressed(mut line, .Char { ch: '1' }) == [Msg.Pick(0)]
+    assert pressed(mut line, .Char { ch: '2' }) == [Msg.Pick(1)]
+    assert pressed(mut line, .Char { ch: '3' }) == []
+
+    let title = staged()?
+    title.app.apply(Msg.Back)
+    assert pressed(mut title, .Enter) == [Msg.Begin(0)]
+
+    let home = at_home()
+    assert pressed(mut home, .Enter) == []
+    home.app.form.prompt = "a sad story about giant robots"
+    assert pressed(mut home, .Enter) == [Msg.Write]
+
+    let settings = at_settings()
+    assert pressed(mut settings, .Escape) == [Msg.Back]
+    assert pressed(mut settings, .Enter) == []
+    settings.app.key_draft = "AbC123xyz"
+    assert pressed(mut settings, .Enter) == [Msg.SaveKey]
+}
+
+/// A search for the pictures and sounds of the story in `folder`, three of twelve done.
+priv fn searching(folder: str, after_writing: bool) -> Finding {
+    Finding { folder: folder.clone(), after_writing, began_ns: 0, now_ns: 9000000000, at: 3, of: 12, id: "bg_hangar" }
+}
+
+@tag("screen")
+test "a title page offers to find what a story lacks, and while a search runs it shows how far it is instead" {
+    let p = staged()?
+    p.app.apply(Msg.Back)
+    let w = shown(p)
+    sweep(mut w, mut p, 200.0, 200.0, 1080.0, 700.0)
+    // The tiny story's four files are all in its folder as far as this page knows.
+    assert !p.got.contains(Msg.FindAssets) && p.got.contains(Msg.Begin(0))
+
+    let .Some(book) = p.app.book.take() else {
+        assert false
+        return
+    }
+    book.missing = 3
+    p.app.book = .Some(book)
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 200.0, 200.0, 1080.0, 700.0)
+    assert p.got.contains(Msg.FindAssets)
+
+    p.app.finding = .Some(searching("stories/tiny", false))
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 200.0, 200.0, 1080.0, 700.0)
+    assert !p.got.contains(Msg.FindAssets) && p.got.contains(Msg.Begin(0))
+}
+
+@tag("screen")
+test "the toolkit's layout checker finds nothing wrong on the settings, the search and a title page with something to say" {
+    let settings = at_settings()
+    std.test.assert_msg(layout_findings(settings) == "", "settings:\n${layout_findings(settings)}")
+    settings.app.prefs.freesound_key = "ZyX987cba"
+    settings.app.key_draft = "AbC123xyz"
+    settings.app.settings_note = "That does not look like a key: a key is letters and digits only."
+    settings.app.sound_note = "No sound player was found on this machine. Install pipewire, pulseaudio-utils, ffmpeg or mpv."
+    std.test.assert_msg(layout_findings(settings) == "", "settings, key kept and notes shown:\n${layout_findings(settings)}")
+
+    let writing = at_home()
+    writing.app.form.prompt = "a sad story about giant robots"
+    writing.app.writing = .Some(Writing {
+        folder: "stories/new", writer: writing.app.writers[0].clone(),
+        session: vn.gen.Session.begin(writing.app.form.request()),
+        began_ns: 0, now_ns: 42000000000, note: "",
+    })
+    writing.app.finding = .Some(searching("stories/new", true))
+    writing.app.screen = Screen.Writing
+    std.test.assert_msg(layout_findings(writing) == "", "search after writing:\n${layout_findings(writing)}")
+
+    let title = staged()?
+    title.app.apply(Msg.Back)
+    let .Some(book) = title.app.book.take() else {
+        assert false
+        return
+    }
+    book.missing = 9
+    title.app.book = .Some(book)
+    title.app.story_note = "Found 6 of 15 pictures and sounds."
+    title.app.sound_note = "No sound player was found on this machine. Install pipewire, pulseaudio-utils, ffmpeg or mpv."
+    std.test.assert_msg(layout_findings(title) == "", "title, files missing:\n${layout_findings(title)}")
+    title.app.finding = .Some(searching("stories/tiny", false))
+    std.test.assert_msg(layout_findings(title) == "", "title, search running:\n${layout_findings(title)}")
 }

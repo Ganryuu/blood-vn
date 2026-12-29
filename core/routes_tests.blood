@@ -1,0 +1,247 @@
+/// Whole stories, proved: playback as a state machine that Blood's `verify` package walks to
+/// the end. `vn.story.check` reads the scene graph and its rules about conditions are careful
+/// guesses; this follows the flags, so it sees exactly which picks empty a choice, which runs
+/// never end, and which ending no reader can earn.
+namespace vn.play
+
+/// Where a reader is, as far as what happens next goes: the scene and beat, what is on offer,
+/// and the flags. What is on the stage does not change where the story can go.
+@derive(Eq, Hash)
+priv struct Spot {
+    scene: u64
+    beat: u64
+    /// 0 a line, 1 a choice, 2 ended, 3 stuck.
+    phase: u8
+    /// The options on offer at a choice, by their place in the scene.
+    offered: Vec<u64>
+    /// Every flag set so far, sorted by name, and its value beside it.
+    names: Vec<str>
+    values: Vec<i64>
+    ending: str
+    /// Why playback could not go on, when it could not.
+    stuck: str
+}
+
+@derive(Copy, Eq)
+priv enum Move {
+    Advance
+    Pick(u64)
+}
+
+/// The one thing asked of every run: that it ends.
+@derive(Copy, Eq)
+priv enum Goal { Ended }
+
+/// No fairness law is needed: a reader may pick anything, forever.
+@derive(Copy, Eq)
+priv enum NoLaw { Never }
+
+/// A story, entered at any of its starts.
+priv struct Routes {
+    story: vn.story.Story
+}
+
+priv fn phase_code(p: Phase) -> u8 {
+    match p {
+        .Line => 0
+        .Choice => 1
+        .Ended => 2
+    }
+}
+
+priv fn spot_of(p: Player) -> Spot {
+    let names: Vec<str> = []
+    for name in p.flags.keys() { names.push(name.clone()) }
+    names.sort()
+    let values: Vec<i64> = []
+    for name in names { values.push(p.flags.lookup_str(name) ?? 0) }
+    let offered: Vec<u64> = []
+    for pick in p.picks { offered.push(pick.index) }
+    let ending: str = ""
+    if p.ending is .Some(e) { ending = e.id.clone() }
+    Spot { scene: p.scene, beat: p.beat, phase: phase_code(p.phase), offered, names, values, ending, stuck: "" }
+}
+
+priv fn stuck_at(s: Spot, why: Stuck) -> Spot {
+    Spot { scene: s.scene, beat: s.beat, phase: 3, offered: [], names: s.names.clone(), values: s.values.clone(), ending: "", stuck: "$why" }
+}
+
+/// A player standing at `s`, with an empty stage.
+priv fn player_at(story: vn.story.Story, s: Spot) -> Player {
+    let flags: Map<str, i64> = Map.new()
+    for i in 0..s.names.len() { flags.insert(s.names[i].clone(), s.values[i]) }
+    let picks: Vec<Pick> = []
+    for index in s.offered { picks.push(Pick { index, text: "", en: "" }) }
+    Player {
+        story: story.clone()
+        scene: s.scene
+        beat: s.beat
+        phase: if s.phase == 1 { Phase.Choice } else { Phase.Line }
+        flags
+        bg: "", music: "", sound: "", stage: [], line: .None, prompt: "", prompt_en: "", picks
+        ending: .None
+        log: []
+    }
+}
+
+impl verify.Model<Spot, Move> for Routes {
+    fn init(m: Self, mut out: Vec<Spot>) {
+        for st in m.story.starts {
+            match try Player.begin(m.story.clone(), st.id) {
+                .Ok(p) => out.push(spot_of(p))
+                .Err(why) => out.push(Spot { scene: 0, beat: 0, phase: 3, offered: [], names: [], values: [], ending: "", stuck: "$why" })
+            }
+        }
+    }
+
+    fn actions(_m: Self, s: Spot, mut out: Vec<Move>) {
+        if s.phase == 0 { out.push(Move.Advance) }
+        if s.phase == 1 {
+            for i in 0..s.offered.len() { out.push(Move.Pick(i)) }
+        }
+    }
+
+    fn step(m: Self, s: Spot, a: Move) -> Option<Spot> {
+        let p = player_at(m.story, s)
+        let went = match a {
+            .Advance => try p.advance()
+            .Pick(n) => try p.pick(n)
+        }
+        match went {
+            .Ok(_) => .Some(spot_of(p))
+            .Err(why) => .Some(stuck_at(s, why))
+        }
+    }
+
+    fn check(_m: Self, s: Spot, mut broken: Vec<verify.FailureId>) {
+        if s.phase == 3 { broken.push(verify.FailureId.invariant("play", verify.FailureKind.Custom(s.stuck.clone()))) }
+    }
+}
+
+impl verify.Named<Move> for Routes {
+    fn action_name(_m: Self, a: Move) -> str {
+        match a {
+            .Advance => "advance"
+            .Pick(n) => "pick $n"
+        }
+    }
+}
+
+impl verify.Temporal<Spot, Move, Goal, NoLaw> for Routes {
+    fn holds(_m: Self, _p: Goal, s: Spot) -> bool { s.phase == 2 }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<Goal>>, mut _fair: Vec<verify.Fairness<NoLaw>>) {
+        props.push(verify.Property.Eventually { pred: Goal.Ended })
+    }
+}
+
+/// How far a walk may go before it is called endless: a story that counts up in a loop has no
+/// last state.
+priv const MOST_STATES: u64 = 200000
+
+/// What a proved story's walk saw: how many places a reader can be, and the scenes and endings
+/// some reader gets to.
+priv struct Walked {
+    states: u64
+    scenes: Set<str>
+    endings: Set<str>
+}
+
+/// Walks every route of `story`, and fails the test unless no reader gets stuck and every run of
+/// picks ends.
+priv fn prove(story: vn.story.Story, name: str) -> Walked needs { std.test.Asserts } {
+    let ids: Vec<str> = []
+    for sc in story.scenes { ids.push(sc.id.clone()) }
+    let sp = verify.spec<Routes, Spot, Move>(Routes { story: story.clone() })
+    let space = sp.explore(verify.ExploreOptions { name: name.clone(), max_states: .Some(MOST_STATES) })
+    let seen = Walked { states: space.states_len(), scenes: Set.new(), endings: Set.new() }
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { continue }
+        let _ = seen.scenes.insert(ids[s.scene].clone())
+        if s.phase == 2 { let _ = seen.endings.insert(s.ending.clone()) }
+    }
+    sp.liveness(space, verify.LivenessOptions { name: name.clone() })
+    seen
+}
+
+priv fn tiny_story() -> vn.story.Story fails { std.json.Bad } {
+    vn.story.from_json(vn.story.tiny_json())?
+}
+
+@tag("proof")
+test "the tiny story is proved: no reader gets stuck, every run of picks ends, and every scene and ending is some reader's" {
+    let story = tiny_story()?
+    let seen = prove(story, "tiny")
+    for sc in story.scenes { std.test.assert_msg(seen.scenes.contains(sc.id), "nobody reaches scene ${sc.id}") }
+    for e in story.endings { std.test.assert_msg(seen.endings.contains(e.id), "nobody reaches ending ${e.id}") }
+    assert seen.states > story.scenes.len()
+}
+
+@tag("proof")
+test "every story on the shelf is proved the same way, following its flags" {
+    provide { std.sys.SystemFs } {
+        let proved: u64 = 0
+        for entry in std.sys.Fs.list("stories")? {
+            let file = std.path.join(std.path.join("stories", entry.name), "story.json")
+            if !std.sys.Fs.exists(file)? { continue }
+            let story = vn.story.from_json(std.sys.Fs.read_text(file)?)?
+            let seen = prove(story, entry.name)
+            for sc in story.scenes { std.test.assert_msg(seen.scenes.contains(sc.id), "${entry.name}: nobody reaches scene ${sc.id}") }
+            for e in story.endings { std.test.assert_msg(seen.endings.contains(e.id), "${entry.name}: nobody reaches ending ${e.id}") }
+            proved += 1
+        }
+        assert proved >= 2
+    }
+}
+
+/// The tiny story with one thing changed.
+priv fn changed(change: |mut vn.story.Story| -> ()) -> Routes fails { std.json.Bad } {
+    let story = tiny_story()?
+    change(mut story)
+    Routes { story }
+}
+
+@tag("proof")
+test "a choice whose every option a flag hides is caught, with the picks that lead to it" {
+    // The scene graph is whole, and only the flags close it: the walk says which picks lead there,
+    // and `vn.story.check` refuses the story by a rule a property test asked for.
+    let m = changed({ mut s =>
+        let .Choice { prompt, en, options } = s.scenes[0].next.clone() else { return }
+        let hidden: Vec<vn.story.Opt> = []
+        for o in options {
+            hidden.push(vn.story.Opt { text: o.text.clone(), en: o.en.clone(), scene: o.scene.clone(), effects: o.effects.clone(), only_if: [vn.story.Cond { flag: "never", value: 1 }] })
+        }
+        s.scenes[0].next = vn.story.Next.Choice { prompt, en, options: hidden }
+    })?
+    assert !vn.story.check(m.story, vn.jp.Kanji.standard()).ok
+    let found = verify.spec<Routes, Spot, Move>(move m).try_explore(verify.ExploreOptions { name: "hidden", max_states: .Some(MOST_STATES) })
+    verify.breaks("every option hidden", found.verdict, verify.BreakOptions {}).assert_caught()
+    let .Violated { detail, .. } = found.verdict else {
+        assert false
+        return
+    }
+    std.test.assert_msg(detail.contains("NoOption"), detail)
+}
+
+@tag("proof")
+test "a story that can go round for ever is caught as a run that never ends" {
+    let m = changed({ mut s =>
+        // "I won't go" changes no flag, and now leads back to the question.
+        s.scenes[2].next = vn.story.Next.Goto(s.scenes[0].id.clone())
+    })?
+    let sp = verify.spec<Routes, Spot, Move>(move m)
+    let found = sp.try_explore(verify.ExploreOptions { name: "round", max_states: .Some(MOST_STATES) })
+    assert found.verdict is .Proved { .. }
+    let runs = sp.try_liveness(found.space, verify.LivenessOptions { name: "round" })
+    verify.breaks("a loop", runs, verify.BreakOptions {}).assert_caught()
+}
+
+@tag("proof")
+test "a story that counts up in a loop has no last state, and the walk says so instead of saying proved" {
+    let m = changed({ mut s =>
+        s.scenes[1].beats.push(vn.story.Beat.Add { flag: "laps", by: 1 })
+        s.scenes[1].next = vn.story.Next.Goto(s.scenes[0].id.clone())
+    })?
+    let found = verify.spec<Routes, Spot, Move>(move m).try_explore(verify.ExploreOptions { name: "laps", max_states: .Some(500) })
+    assert found.verdict is .Bounded { .. }
+}

@@ -82,6 +82,9 @@ priv fn until_tracks(mut desk: SoundDesk, mut app: App, n: u64) -> bool needs { 
     false
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "the desk starts the music with the scene, plays a sound once, and stops with the story" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
@@ -127,6 +130,9 @@ test "the desk starts the music with the scene, plays a sound once, and stops wi
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "music that is still playing is stopped when the reader leaves or turns sound off" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
@@ -163,6 +169,9 @@ test "music that is still playing is stopped when the reader leaves or turns sou
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
 test "a machine with no player stays silent and says so once" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?

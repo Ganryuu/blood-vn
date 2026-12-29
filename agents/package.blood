@@ -3,4 +3,5 @@ Package {
     name: "agents"
     version: "0.1.0"
     caps: [.Fs, .Env, .Process, .Clock]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

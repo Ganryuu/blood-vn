@@ -1,0 +1,238 @@
+/// What holds for any input, not for the examples a test happened to think of: Blood's `verify`
+/// package draws the inputs from a tape, and shrinks one that fails to the smallest that still
+/// does. Story text and stories come from an agent, so each is read as something untrusted.
+namespace vn.play
+
+/// What furigana markup is made of, and a little of what goes around it.
+priv const BITS: [str; 12] = ["{", "|", "}", "漢", "字", "か", "な", "a", " ", "。", "\n", "っ"]
+
+priv fn marked(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(BITS[t.pick(12)]) }
+    out
+}
+
+@tag("property")
+test "any text is read as furigana or refused whole, and what is shown has no markup left in it" {
+    verify.property(name: "furigana", trials: 500) { mut t =>
+        let text = marked(mut t, 24)
+        t.show("text", text)
+        match try vn.jp.parse(text) {
+            .Ok(segs) => {
+                let shown = vn.jp.plain(segs)
+                !shown.contains("{") && !shown.contains("}") && segs.all({ s => !s.base.is_empty() })
+                    && vn.jp.strip(text) == shown && vn.jp.parse_lenient(text) == segs
+            }
+            .Err(bad) => bad.at < text.len() && vn.jp.strip(text) == text && vn.jp.parse_lenient(text).len() == 1
+        }
+    }
+}
+
+/// `text` without the blanks a line may drop from its start.
+priv fn without_blanks(text: str) -> str {
+    let out: str = ""
+    for c: u32 in text.chars() {
+        if c != ' ' && c != '　' && c != '\n' { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+@tag("property")
+test "wrapping a line loses no character and keeps each where a click will look for it" {
+    let table = vn.jp.Kanji.standard()
+    verify.property(name: "wrap", trials: 400) { mut t =>
+        let text = marked(mut t, 40)
+        let wide = 1.0 + t.pick(12).to_f32()
+        t.show("text", text)
+        t.show("wide", wide)
+        let segs = vn.jp.parse_lenient(text)
+        let ps = vn.jp.pieces(segs, .All, .N4, table)
+        for p in mut ps { p.w = 1.0 }
+        let apart = vn.jp.wrap_apart(ps, wide)
+        let joined = vn.jp.wrap(ps, wide)
+        // Every character comes out once and in order, whichever way the pieces are kept.
+        let one: str = ""
+        let last: Option<u64> = .None
+        let in_order = true
+        for line in apart {
+            for p in line {
+                one.push(p.base)
+                if last is .Some(before) && p.at <= before { in_order = false }
+                last = .Some(p.at)
+            }
+        }
+        let other: str = ""
+        for line in joined {
+            for p in line { other.push(p.base) }
+        }
+        let want = without_blanks(vn.jp.plain(segs))
+        in_order && without_blanks(one) == want && without_blanks(other) == want && apart.len() == joined.len()
+    }
+}
+
+/// What an agent's reply is made of around its story.
+priv const REPLY_BITS: [str; 10] = ["{", "}", "\"", "\\", "[", "]", "Here is the story:\n", "```json\n", "a", ":"]
+
+@tag("property")
+test "a story is found in any reply that holds one whole, and no reply at all traps the search" {
+    verify.property(name: "reply", trials: 500) { mut t =>
+        let noise: str = ""
+        for _ in 0..t.pick(30) { noise.push(REPLY_BITS[t.pick(10)]) }
+        t.show("noise", noise)
+        // Anything at all: found or not, the search comes back.
+        let found = vn.gen.extract_json(noise)
+        let sound = match found {
+            .Some(json) => json.starts_with("{") && json.ends_with("}") && noise.contains(json)
+            .None => true
+        }
+        // Prose with no brace in it, then a story, then anything: the story is what is found.
+        let lead: str = ""
+        for _ in 0..t.pick(6) { lead.push(REPLY_BITS[6 + t.pick(4)]) }
+        let story = "{\"title\": \"a {b|c} \\\" }\", \"scenes\": [{\"id\": \"x\"}]}"
+        sound && vn.gen.extract_json("$lead$story$noise") == .Some(story)
+    }
+}
+
+@tag("property")
+test "whatever an agent replies, the job counts the round and ends when the rounds are spent" {
+    let table = vn.jp.Kanji.standard()
+    verify.property(name: "rounds", trials: 60) { mut t =>
+        let s = vn.gen.Session.begin(vn.gen.Request { prompt: "a quiet night", vocab: [] })
+        let limit = s.limit()
+        let rounds: u64 = 0
+        while !s.done() {
+            let reply: str = ""
+            for _ in 0..t.pick(20) { reply.push(REPLY_BITS[t.pick(10)]) }
+            s.take(table, reply)
+            rounds += 1
+            if rounds > limit { return false }
+            if !s.done() && s.prompt.is_empty() { return false }
+        }
+        rounds == limit && !s.draft.ok && !s.draft.problems.is_empty()
+    }
+}
+
+/// A scene of `s`, or a name no scene has.
+priv fn some_scene(s: vn.story.Story, mut t: std.Tape) -> str {
+    let n = s.scenes.len()
+    let k = t.pick(n + 2)
+    if k < n { s.scenes[k].id.clone() } else if k == n { "nowhere" } else { "" }
+}
+
+priv fn one_of(names: [str], mut t: std.Tape) -> str {
+    names[t.pick(names.len())].clone()
+}
+
+priv fn some_conds(mut t: std.Tape) -> Vec<vn.story.Cond> {
+    let out: Vec<vn.story.Cond> = []
+    for _ in 0..t.pick(3) {
+        out.push(vn.story.Cond { flag: one_of(["trust", "laps", "never"], mut t), op: one_of([">=", "<", "==", "~"], mut t), value: t.int_span(0, 3) })
+    }
+    out
+}
+
+/// Changes one thing about `s`, the way a careless writer might.
+priv fn bend(mut s: vn.story.Story, mut t: std.Tape) {
+    if s.scenes.len() == 0 { return }
+    let at = t.pick(s.scenes.len())
+    match t.pick(9) {
+        0 => s.scenes[at].next = vn.story.Next.Goto(some_scene(s, mut t))
+        1 => {
+            let n = s.endings.len()
+            let k = t.pick(n + 1)
+            s.scenes[at].next = vn.story.Next.End(if k < n { s.endings[k].id.clone() } else { "nothing" })
+        }
+        2 => {
+            let options: Vec<vn.story.Opt> = []
+            for _ in 0..t.pick(4) {
+                let effects: Vec<vn.story.Effect> = []
+                if t.bool() { effects.push(vn.story.Effect { flag: one_of(["trust", "laps"], mut t), op: one_of(["add", "set"], mut t), value: t.int_span(0, 2) }) }
+                options.push(vn.story.Opt { text: "{行|い}く", en: "go", scene: some_scene(s, mut t), effects, only_if: some_conds(mut t) })
+            }
+            s.scenes[at].next = vn.story.Next.Choice { prompt: "", en: "", options }
+        }
+        3 => {
+            let cases: Vec<vn.story.Case> = []
+            for _ in 0..t.pick(3) { cases.push(vn.story.Case { only_if: some_conds(mut t), scene: some_scene(s, mut t) }) }
+            s.scenes[at].next = vn.story.Next.Branch { cases, otherwise: some_scene(s, mut t) }
+        }
+        4 => s.scenes[at].beats = []
+        5 => s.scenes[at].beats.push(vn.story.Beat.Add { flag: one_of(["trust", "laps"], mut t), by: t.int_span(0, 2) })
+        6 => if s.scenes.len() > 1 { let _ = try s.scenes.remove(at) }
+        7 => if s.starts.len() > 0 { s.starts[0].scene = some_scene(s, mut t) }
+        _ => if s.endings.len() > 0 { let _ = try s.endings.pop() }
+    }
+}
+
+@tag("property")
+@tag("proof")
+test "a story the checker passes never leaves a reader stuck, however it has been bent" {
+    let table = vn.jp.Kanji.standard()
+    verify.property(name: "checked", trials: 600) { mut t =>
+        let .Ok(s) = (try tiny_story()) else { return false }
+        for _ in 0..(1 + t.pick(4)) { bend(mut s, mut t) }
+        t.show("story", vn.story.to_json(s))
+        let report = vn.story.check(s, table)
+        // A report can always be written out, and it is `ok` exactly when it holds no error.
+        if report.render().is_empty() || report.ok != (report.errors == 0) { return false }
+        // A story that is refused promises nothing.
+        if !report.ok { return true }
+        let found = verify.spec<Routes, Spot, Move>(Routes { story: s }).try_explore(verify.ExploreOptions { name: "bent", max_states: .Some(3000) })
+        !(found.verdict is .Violated { .. })
+    }
+}
+
+/// Text that JSON is made of, to put where a story's own text was.
+priv const JSON_BITS: [str; 14] = ["", "{", "}", "[", "]", "\"", ",", ":", "null", "0", "-1", "true", "\\", "1e999"]
+
+/// `text` with one stretch between two of its ASCII characters replaced by a piece of JSON.
+priv fn damaged(text: str, mut t: std.Tape) -> str {
+    let n = text.len()
+    let a = t.pick(n)
+    while a < n && text.byte(a) >= 128 { a += 1 }
+    let b = std.num.min<u64>(n, a + t.pick(40))
+    while b < n && text.byte(b) >= 128 { b += 1 }
+    let out = text[0..a].clone()
+    out.push(JSON_BITS[t.pick(14)])
+    out.push(text[b..n])
+    out
+}
+
+/// Damages the tiny story as `t` says, then reads, checks and plays what is left. False only
+/// when something that must hold did not; a trap fails the test by itself.
+priv fn survives_damage(mut t: std.Tape, table: vn.jp.Kanji) -> bool {
+    let text = vn.story.tiny_json()
+    for _ in 0..(1 + t.pick(3)) { text = damaged(text, mut t) }
+    t.show("json", text)
+    let .Ok(s) = (try vn.story.from_json(text)) else { return true }
+    let report = vn.story.check(s, table)
+    if report.render().is_empty() { return false }
+    // Played whether it passed or not: a story that is wrong may stop, and may not trap.
+    let starts: Vec<str> = []
+    for st in s.starts { starts.push(st.id.clone()) }
+    let back = vn.story.to_json(s)
+    for id in starts {
+        let .Ok(copy) = (try vn.story.from_json(back)) else { return false }
+        let .Ok(p) = (try Player.begin(move copy, id)) else { continue }
+        let steps: u64 = 0
+        while p.phase != Phase.Ended && steps < 60 {
+            steps += 1
+            let went = if p.phase == Phase.Choice { try p.pick(t.pick(p.picks.len())) } else { try p.advance() }
+            if went is .Err(_) { break }
+        }
+    }
+    true
+}
+
+@tag("property")
+test "a damaged story file is refused or read, and reading, checking and playing it never trap" {
+    let table = vn.jp.Kanji.standard()
+    verify.property(name: "damage", trials: 600) { mut t => survives_damage(mut t, table) }
+}
+
+/// The same, as a test the runner can steer: `blood test --fuzz 60s -k "fuzz: a damaged story"`
+/// searches for damage that reaches code no other input has, and prints a token to replay it.
+@tag("fuzz")
+test "fuzz: a damaged story file never traps the reader, the checker or the player" (seed: u64, mut t: std.Tape) {
+    assert survives_damage(mut t, vn.jp.Kanji.standard())
+}

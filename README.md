@@ -92,7 +92,39 @@ bin/blood-vn --find-assets stories/my-story  # fetch the pictures and sounds it 
 | `measure/` | `measure` | The measuring harness: makes the test inputs, runs the built tools and ffmpeg from outside, and prints the numbers in the package READMEs |
 | `stories/` | | Story folders: a `story.json` and its `assets/` |
 
-`blood test` runs every test; `blood check && blood lint` is the gate before a change is done.
+## Tests
+
+Every check is a Blood `test` block run by `blood test` (479 of them); nothing drives the app
+from outside. `blood check && blood lint` is the gate before a change is done.
+
+| What | How Blood does it | Where |
+|---|---|---|
+| Examples | `test "..." { assert ... }`, with `std.test.TempDir` and `MemFs` for files | every `*_tests.blood` |
+| Any input, not just the examples | `verify.property` draws inputs from a tape and shrinks a failure to the smallest one | each package's `props_tests.blood` (34 properties) |
+| Whole stories | playback as a `verify.Model`, walked to the end: no reader stuck, every run ends, every scene and ending reached | `core/routes_tests.blood` |
+| Screens | clicks and keys through the real drawing code in a `ui.Scene`; the toolkit's own layout checker | `studio/view_tests.blood` |
+| What is drawn | the frame a headless window is handed; pixels read back from an offscreen window | `studio/frame_tests.blood` |
+| Whole texts | `std.test.expect`, rewritten by `blood test --update` | `stock/fill_tests.blood` |
+| Fuzzing | a tape test steered by coverage: `blood test --fuzz 60s -k "fuzz:"` | `core/props_tests.blood` |
+
+Tests say what they need with `@tag`, so a lane can leave some out:
+
+```sh
+blood test                                                   # everything, about 25 s
+blood test --skip-tag process --skip-tag net --skip-tag slow # no child programs, no sockets
+blood test --tag screen                                      # the app's screens
+blood test --tag property                                    # every property
+blood test --tag proof                                       # the story proofs
+```
+
+`process` tests start a child program and carry `@target(os: "linux")` and a `@timeout`; `net`
+tests open a socket on 127.0.0.1; `pixels` tests need a machine that can draw offscreen, and
+skip themselves where there is none. No test reaches the internet.
+
+The properties earned their keep the day they were written. They found a story the checker
+passed that left the reader with nothing to pick, a settings file that crashed the Settings
+screen, and a broken key kept as if it were a good one. All three are fixed, and each has a
+plain example test beside the property.
 
 ## Tools for agents
 

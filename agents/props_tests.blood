@@ -1,0 +1,30 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// What a learner types is handed to another program, so it must arrive as what was typed.
+namespace agents
+
+/// What a prompt is made of when it is trouble for a command line.
+priv const PROMPT_BITS: [str; 14] = ["a story", " ", "\"", "'", "$(rm -rf ~)", "`id`", ";", "&&", "|", "--yes", "{prompt}", "{dir}", "\n", "夜"]
+
+@tag("property")
+test "whatever a learner types reaches every agent as one argument, exactly as typed, and adds no other" {
+    verify.property(name: "prompts", trials: 500) { mut t =>
+        let prompt: str = ""
+        for _ in 0..(1 + t.pick(8)) { prompt.push(PROMPT_BITS[t.pick(14)]) }
+        t.show("prompt", prompt)
+        for a in builtin() {
+            let plain = a.fill("x", "/tmp/story")
+            let filled = a.fill(prompt, "/tmp/story")
+            // The same number of arguments whatever was typed, and they differ only where the
+            // prompt goes: nothing typed is read as a flag, a folder or a second command.
+            if filled.len() != plain.len() { return false }
+            let carried: u64 = 0
+            for i in 0..filled.len() {
+                if filled[i] == plain[i] { continue }
+                if plain[i] != "x" || filled[i] != prompt { return false }
+                carried += 1
+            }
+            if prompt != "x" && carried != 1 { return false }
+        }
+        true
+    }
+}

@@ -33,6 +33,7 @@ priv fn test_picture(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
     image.jpeg_encode_420(image.Image { w, h, pixels: move pixels }, 90)?
 }
 
+@tag("slow")
 test "a large 4:3 picture becomes a 1920 by 1080 JPEG of its middle" {
     let (jpeg, w, h) = backdrop(test_picture(2400, 1800)?)?
     assert w == 1920 && h == 1080
