@@ -9,3 +9,7 @@
 
 # built programs
 bin/
+
+# folders a test makes beside the stories, when a failed run leaves one behind
+.agents-folder-*/
+.studio-shelf-*/

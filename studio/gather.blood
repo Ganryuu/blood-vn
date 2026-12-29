@@ -113,6 +113,9 @@ pub fn read_progress(folder: str) -> Option<(u64, u64, str)> needs { std.sys.Fs 
     .Some((at, of, parts[2].clone()))
 }
 
+/// What the helper is told after its own name: the story's folder, then the settings file.
+priv const FIND_ARGS: [str; 4] = ["--find-assets", "{dir}", "--settings", "{prompt}"]
+
 /// Starts finding what the story in `folder` asks for. False, with `why` filled in, when it
 /// could not begin.
 priv fn start_finding(mut s: App, mut running: Option<agents.Running>, folder: str, after_writing: bool, mut why: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -120,17 +123,28 @@ priv fn start_finding(mut s: App, mut running: Option<agents.Running>, folder: s
         why = "Something else is still at work. Try again when it is done."
         return false
     }
-    let helper: agents.Agent = match s.finder.clone() {
+    let words: Vec<str> = match s.finder.clone() {
         .Some(stand_in) => stand_in
         .None => {
             let .Some(program) = own_program() else {
                 why = "This program could not find its own file to start the search with."
                 return false
             }
-            agents.Agent { id: "find", name: "The search", program, args: ["--find-assets", "{dir}", "--settings", "{prompt}"], basis: "checked" }
+            [program]
         }
     }
-    let started = agents.start(helper, s.prefs_file, folder, FIND_TIMEOUT_S) catch {
+    if words.is_empty() {
+        why = "No program was named to do the search."
+        return false
+    }
+    // The helper starts inside the story's folder, so both paths it is given are made whole:
+    // `stories/night` and `settings.json` would mean something else from in there.
+    let args: Vec<str> = []
+    for i in 1..words.len() { args.push(words[i].clone()) }
+    for a in FIND_ARGS { args.push(a.clone()) }
+    let helper = agents.Agent { id: "find", name: "The search", program: words[0].clone(), args, basis: "checked" }
+    let settings: str = std.sys.Fs.resolve(s.prefs_file) ?? s.prefs_file.clone()
+    let started = agents.start(helper, settings, folder, FIND_TIMEOUT_S) catch {
         agents.Failed { why: failed, .. } => {
             why = "The search could not begin: $failed"
             return false

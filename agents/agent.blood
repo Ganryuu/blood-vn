@@ -119,14 +119,25 @@ priv fn tail(text: str, limit: u64) -> str {
     t[from..].clone()
 }
 
-/// Sends `prompt` to `agent`, working in `dir`, and returns what it printed.
-pub fn ask(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> str needs { std.sys.Process } fails { Failed } {
+/// `dir` as a path that names the same folder from anywhere. An agent is started inside `dir`
+/// and is also told `dir`: a path written from where this program runs, such as
+/// `stories/night`, would there name a folder inside itself.
+priv fn whole_folder(agent: Agent, dir: str) -> str needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.resolve(dir) catch {
+        std.sys.IoError { .. } => fail Failed { agent: agent.id.clone(), why: "the folder `$dir` could not be found" }
+    }
+}
+
+/// Sends `prompt` to `agent`, working in `dir`, and returns what it printed. `dir` may be written
+/// from where this program runs; the agent is given it whole.
+pub fn ask(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     if prompt.len() > MAX_PROMPT {
         fail Failed { agent: agent.id.clone(), why: "the prompt is ${prompt.len()} bytes, too long to pass as one argument" }
     }
     let cmd = std.sys.command(agent.program)
-    cmd.args = agent.fill(prompt, dir)
-    cmd.cwd = dir.clone()
+    let folder = whole_folder(agent, dir)?
+    cmd.args = agent.fill(prompt, folder)
+    cmd.cwd = folder
     cmd.timeout_ns = timeout_s * 1000000000
     let out = std.sys.Process.run(cmd) catch {
         std.sys.IoError { .. } => fail Failed { agent: agent.id.clone(), why: "`${agent.program}` could not be started" }
@@ -154,14 +165,16 @@ pub struct Running {
     priv timed_out: bool = false
 }
 
-/// Starts `agent` on `prompt`, working in `dir`, and returns at once.
-pub fn start(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> Running needs { std.sys.Process } fails { Failed } {
+/// Starts `agent` on `prompt`, working in `dir`, and returns at once. `dir` may be written from
+/// where this program runs; the agent is given it whole.
+pub fn start(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> Running needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     if prompt.len() > MAX_PROMPT {
         fail Failed { agent: agent.id.clone(), why: "the prompt is ${prompt.len()} bytes, too long to pass as one argument" }
     }
     let cmd = std.sys.command(agent.program)
-    cmd.args = agent.fill(prompt, dir)
-    cmd.cwd = dir.clone()
+    let folder = whole_folder(agent, dir)?
+    cmd.args = agent.fill(prompt, folder)
+    cmd.cwd = folder
     cmd.timeout_ns = timeout_s * 1000000000
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         std.sys.IoError { .. } => fail Failed { agent: agent.id.clone(), why: "`${agent.program}` could not be started" }

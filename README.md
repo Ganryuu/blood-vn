@@ -94,7 +94,7 @@ bin/blood-vn --find-assets stories/my-story  # fetch the pictures and sounds it 
 
 ## Tests
 
-Every check is a Blood `test` block run by `blood test` (479 of them); nothing drives the app
+Every check is a Blood `test` block run by `blood test` (481 of them); nothing drives the app
 from outside. `blood check && blood lint` is the gate before a change is done.
 
 | What | How Blood does it | Where |

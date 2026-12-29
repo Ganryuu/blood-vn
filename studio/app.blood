@@ -201,8 +201,9 @@ pub struct App {
     /// Something the reader should know on the settings screen, such as that the key was kept.
     pub settings_note: str = ""
     pub finding: Option<Finding> = .None
-    /// The program started to do the finding: this program itself unless a test names another.
-    pub finder: Option<agents.Agent> = .None
+    /// The words that start the search: this program itself unless a test names a stand-in.
+    /// Whatever it is, it is handed the same arguments after them.
+    pub finder: Option<Vec<str>> = .None
     /// Something the reader should know on a story's title page, such as how many of its
     /// pictures and sounds were found.
     pub story_note: str = ""

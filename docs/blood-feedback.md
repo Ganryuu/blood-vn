@@ -280,6 +280,9 @@ The suite went from 431 tests to 479. As before, nothing here has been searched 
 - `@derive(Clone)` on a plain struct is refused with the reason (non-linear types clone by
   their fields). The message is exact.
 - `@target(os: ...)` names one system. We did not try whether two of them mean "either".
+- `std.test.TempDir.new_in(".", prefix)` fails with "Invalid argument": the base has to be a whole
+  path. And a test that fails by `?` leaves its temporary folder behind, since a failed test stops
+  without running `defer`, as `std.test.skip` documents.
 
 ### Compared with other languages
 

@@ -29,7 +29,7 @@ priv fn wait_for(mut r: Running) {
 @target(os: "linux")
 @timeout(ms: 20000)
 test "a started agent is polled, then gives what it printed" {
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let r = start(shell("sleep 0.2; printf 'hello from %s' \"$0\""), "unused", ".", 30)?
         assert !r.finished()
         wait_for(mut r)
@@ -42,7 +42,7 @@ test "a started agent is polled, then gives what it printed" {
 @target(os: "linux")
 @timeout(ms: 20000)
 test "a started agent that prints more than a pipe holds still finishes" {
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let r = start(shell("head -c 300000 /dev/zero | tr '\\0' 'x'"), "unused", ".", 30)?
         wait_for(mut r)
         let said = r.reply()?
@@ -55,7 +55,7 @@ test "a started agent that prints more than a pipe holds still finishes" {
 @timeout(ms: 20000)
 @tag("slow")
 test "a failing agent says why, and one that runs out of time is stopped" {
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let bad = start(shell("echo broken >&2; exit 3"), "unused", ".", 30)?
         wait_for(mut bad)
         let why: str = try { bad.reply()?; "" } catch { e => e.why.clone() }
@@ -72,9 +72,44 @@ test "a failing agent says why, and one that runs out of time is stopped" {
 @target(os: "linux")
 @timeout(ms: 20000)
 test "a stopped agent is gone" {
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let r = start(shell("sleep 30"), "unused", ".", 60)?
         assert !r.finished()
         r.stop()
+    }
+}
+
+/// The app is usually started beside its `stories` folder and names a story as `stories/night`.
+/// An agent runs inside that folder, where the same words would name a folder inside itself:
+/// the search for a story's pictures once failed every time for this reason.
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
+test "a folder named from where the app runs is the same folder to the agent, which starts inside it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let here = std.sys.Fs.resolve(".")?
+        let tmp = std.test.TempDir.new_in(here, "agents-folder-")?
+        defer tmp.close_quiet()
+        let whole = std.sys.Fs.resolve(tmp.path())?
+        // The folder as the app would write it: from here, not from the root.
+        let named: str = if whole.starts_with("$here/") { whole[(here.len() + 1)..].clone() } else { whole.clone() }
+        assert !named.starts_with("/")
+        std.sys.write_text(std.path.join(whole, "story.json"), "{}")?
+
+        // What the agent is told, where it stands, and whether the file is where it was told.
+        let told = Agent { id: "sh", name: "sh", program: "sh", args: ["-c", "printf '%s\\n' \"$1\"; pwd -P; test -f \"$1/story.json\" && echo found", "sh", "{dir}"], basis: "test" }
+        let r = start(told, "unused", named, 30)?
+        wait_for(mut r)
+        assert r.reply()? == "$whole\n$whole\nfound\n"
+        assert ask(told, "unused", named, 30)? == "$whole\n$whole\nfound\n"
+
+        // A folder that is not there is a failure with a reason, not an agent left running.
+        match try start(told, "unused", "$named/missing/deeper", 30) {
+            .Ok(r) => {
+                r.stop()
+                assert false
+            }
+            .Err(Failed { why, .. }) => assert why.contains("could not be")
+        }
     }
 }

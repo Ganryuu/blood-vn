@@ -5,11 +5,21 @@ priv fn shell(script: str) -> agents.Agent {
     agents.Agent { id: "sh", name: "Shell", program: "/bin/sh", args: ["-c", script.clone()], basis: "checked" }
 }
 
+/// A stand-in for the search. It is started with the real one's arguments, `--find-assets
+/// FOLDER --settings FILE`, and like the real one it reads the story where it was told the
+/// story is. Both paths must be whole, since it runs inside the story's folder.
+priv fn found_nothing() -> Vec<str> {
+    let script = "case \"$2\" in /*) ;; *) echo \"the folder $2 is not a whole path\" >&2; exit 3;; esac; case \"$4\" in /*) ;; *) echo \"the settings file $4 is not a whole path\" >&2; exit 3;; esac; test \"$1\" = --find-assets && test \"$3\" = --settings && test -f \"$2/story.json\" || { echo \"$2/story.json cannot be read\" >&2; exit 1; }; echo 'Found 0 of 15 pictures and sounds.'"
+    ["/bin/sh", "-c", script, "sh"]
+}
+
 /// An app whose library is `library` and whose only writer is `writer`, with the form filled in.
 priv fn asking(library: str, move writer: agents.Agent) -> App {
     let app = App.new(library)
     app.writers = [writer]
     app.form.prompt = "A quiet night, in a hangar!"
+    // The app always knows where its settings are; the search is told.
+    app.prefs_file = std.path.join(library, "settings.json")
     // Nothing in these tests may reach the internet.
     app.prefs.find_online = false
     app
@@ -149,8 +159,9 @@ test "a new story's pictures are looked for before it opens, and it opens whatev
         let library = std.path.join(tmp.path(), "stories")
         let app = asking(library, shell("cat '$reply'"))
         app.prefs.find_online = true
-        // A stand-in for the search: it prints its own arguments and is done.
-        app.finder = .Some(agents.Agent { id: "find", name: "The search", program: "echo", args: ["Found 0 of 15 pictures and sounds."], basis: "checked" })
+        // A stand-in for the search, told what the real one is: it looks for the story where it
+        // was told the story is, and says what a search that found nothing would say.
+        app.finder = .Some(found_nothing())
         let running: Option<agents.Running> = .None
         handle(mut app, Msg.Write, mut running)
         wait_writing(mut app, mut running)
@@ -185,7 +196,7 @@ test "stopping the search keeps the story" {
         let app = asking(library, shell("cat '$reply'"))
         app.prefs.find_online = true
         // A search that never finishes by itself.
-        app.finder = .Some(agents.Agent { id: "find", name: "The search", program: "sleep", args: ["30"], basis: "checked" })
+        app.finder = .Some(["/bin/sh", "-c", "sleep 30", "sh"])
         let running: Option<agents.Running> = .None
         handle(mut app, Msg.Write, mut running)
         wait_writing(mut app, mut running)
@@ -198,5 +209,41 @@ test "stopping the search keeps the story" {
         assert stopped && app.finding.is_none() && app.screen == Screen.Story
         assert app.story_note == "Stopped looking. The story has what was found until then."
         assert app.shelf.len() == 1
+    }
+}
+
+/// What a reader does: start the app beside its `stories` folder, open a story, press "Find
+/// them". The app then knows the story as `stories/night`, not by a whole path, and the search
+/// runs inside that folder. It once looked for `stories/night/story.json` from in there, and
+/// every search ended with "story.json cannot be read".
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
+test "a story named from where the app runs has its pictures looked for in its own folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let here = std.sys.Fs.resolve(".")?
+        let tmp = std.test.TempDir.new_in(here, "studio-shelf-")?
+        defer tmp.close_quiet()
+        let whole = std.sys.Fs.resolve(tmp.path())?
+        // The shelf as the app would write it: from here, not from the root.
+        let library: str = if whole.starts_with("$here/") { whole[(here.len() + 1)..].clone() } else { whole.clone() }
+        assert !library.starts_with("/")
+        let folder = std.path.join(library, "night")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "story.json"), std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+
+        let app = App.new(library)
+        // A settings file named the same way.
+        app.prefs_file = std.path.join(library, "settings.json")
+        app.finder = .Some(found_nothing())
+        open_story(mut app, folder)
+        assert app.book is .Some(b) && b.folder == folder && b.missing == 15
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.FindAssets, mut running)
+        assert app.finding is .Some(f) && f.folder == folder && !f.after_writing
+        wait_finding(mut app, mut running)
+        dismiss(move running)
+        std.test.assert_msg(app.story_note == "Found 0 of 15 pictures and sounds.", app.story_note)
+        assert app.screen == Screen.Story && app.finding.is_none()
     }
 }
