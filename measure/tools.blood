@@ -109,7 +109,7 @@ priv fn split_at_dashes(args: [str]) -> ([str], [str]) fails { Failed } {
 // --- setup -------------------------------------------------------------------------------------
 
 /// The picture of this repository that the scratch folder is given.
-priv const PICTURE: str = "stories/last-sky/assets/bg/hangar.jpg"
+priv const PICTURE: str = "fixtures/last-sky/assets/bg/hangar.jpg"
 
 /// The SHA-256 of `bytes` in hexadecimal.
 priv fn sha256_hex(bytes: [u8]) -> str {

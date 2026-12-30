@@ -33,7 +33,7 @@ test "a story asked for on the home screen is written, saved, shelved and opened
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
         defer tmp.close_quiet()
-        let good = std.sys.Fs.read_text("stories/last-sky/story.json")?
+        let good = std.sys.Fs.read_text("fixtures/last-sky/story.json")?
         let reply = std.path.join(tmp.path(), "reply.txt")
         std.sys.write_text(reply, "Here is your story.\n```json\n$good\n```\n")?
         let library = std.path.join(tmp.path(), "stories")
@@ -154,7 +154,7 @@ test "a new story's pictures are looked for before it opens, and it opens whatev
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
         defer tmp.close_quiet()
-        let good = std.sys.Fs.read_text("stories/last-sky/story.json")?
+        let good = std.sys.Fs.read_text("fixtures/last-sky/story.json")?
         let reply = std.path.join(tmp.path(), "reply.txt")
         std.sys.write_text(reply, good)?
         let library = std.path.join(tmp.path(), "stories")
@@ -190,7 +190,7 @@ test "stopping the search keeps the story" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
         let tmp = std.test.TempDir.new()?
         defer tmp.close_quiet()
-        let good = std.sys.Fs.read_text("stories/last-sky/story.json")?
+        let good = std.sys.Fs.read_text("fixtures/last-sky/story.json")?
         let reply = std.path.join(tmp.path(), "reply.txt")
         std.sys.write_text(reply, good)?
         let library = std.path.join(tmp.path(), "stories")
@@ -231,7 +231,7 @@ test "a story named from where the app runs has its pictures looked for in its o
         assert !library.starts_with("/")
         let folder = std.path.join(library, "night")
         std.sys.Fs.make_dir_all(folder)?
-        std.sys.write_text(std.path.join(folder, "story.json"), std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+        std.sys.write_text(std.path.join(folder, "story.json"), std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
 
         let app = App.new(library)
         // A settings file named the same way.

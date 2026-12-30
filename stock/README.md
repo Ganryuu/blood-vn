@@ -59,7 +59,7 @@ change.
 
 | Run | Result | Time |
 |---|---|---|
-| Five backgrounds for `stories/gundam-n4`, from descriptions only | 5 of 5, from Commons | 22 s, at an earlier pace of 0.35 s between searches |
+| Five backgrounds for a ten-scene N4 story, from descriptions only | 5 of 5, from Commons | 22 s, at an earlier pace of 0.35 s between searches |
 | A story with six backgrounds and nine sounds, in the app after it was written | 6 of 6 pictures from Commons; 0 of 9 sounds | about 35 s (141 looks by the window, 0.25 s apart) |
 
 The sounds in that run found nothing because there was no Freesound key and the machine's ten

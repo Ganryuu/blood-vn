@@ -10,6 +10,9 @@
 # built programs
 bin/
 
+# the reader's own stories: the app ships with none
+/stories/
+
 # folders a test makes beside the stories, when a failed run leaves one behind
 .agents-folder-*/
 .studio-shelf-*/

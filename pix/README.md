@@ -11,11 +11,11 @@ encoders come from Blood's `image` package; the palette quantiser, the indexed a
 PNG writer, the quality measures and the choosing are written here. The binary is 2.1 MB and
 links nothing but libc.
 
-On this repository's own six backgrounds (`stories/last-sky/assets/bg`, 12.5 MB of PNG) one
+On this repository's own six backgrounds (`fixtures/last-sky/assets/bg`, 12.5 MB of PNG) one
 command gives 0.95 MB of JPEG, 13 times smaller, in a tenth of a second:
 
 ```
-$ bin/blood-vn-pix batch stories/last-sky/assets/bg -o /tmp/bg-small
+$ bin/blood-vn-pix batch fixtures/last-sky/assets/bg -o /tmp/bg-small
 ```
 
 ## Build and run
@@ -123,7 +123,7 @@ of which to decide by was made on these pictures, not in advance:
 | quality 90 | 167,183 | 33.68 | 0.913 | 0.9905 | not told from the original |
 | quality 95 | 299,967 | 34.38 | 0.959 | 0.9947 | |
 
-(`blood-vn-pix curve stories/last-sky/assets/bg/hill.png`; the last column is one person
+(`blood-vn-pix curve fixtures/last-sky/assets/bg/hill.png`; the last column is one person
 looking at one crop.) Those backgrounds are smooth gradients under film grain. A JPEG
 cannot keep grain, so PSNR sits near 33 dB at every quality and tells quality 60 from
 quality 90 by 0.8 dB; a PSNR floor of 38 dB would have sent them all to PNG. Multi-scale

@@ -264,14 +264,14 @@ priv fn first_dir(dir: str) -> str needs { std.sys.Fs } fails { Failed, std.sys.
 
 /// `words all TOOL DICT.zip WORK`: TOOL is `bin/blood-vn-words` and DICT.zip a Yomitan
 /// dictionary archive. WORK receives the store, the sampled terms and the story's lines; the
-/// story is `stories/last-sky/story.json` under the folder this is run from, or the file the
+/// story is `fixtures/last-sky/story.json` under the folder this is run from, or the file the
 /// variable `STORY` names. For Linux: it reads /proc, and needs GNU /usr/bin/time.
 priv fn words_all(tool_path: str, zip_path: str, work: str)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process }
     fails { Failed, std.sys.IoError }
 {
     let tool = std.sys.Fs.resolve(tool_path)?
-    let story = std.sys.Env.var("STORY") ?? "stories/last-sky/story.json"
+    let story = std.sys.Env.var("STORY") ?? "fixtures/last-sky/story.json"
     std.sys.Fs.make_dir_all(work)?
     let data = std.path.join(work, "data")
     let terms = std.path.join(work, "terms.txt")

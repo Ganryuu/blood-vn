@@ -17,7 +17,7 @@ bin/blood-vn                             # open it
 The app opens on the library. On the left, say what you want to read, pick your JLPT level, a
 length and which agent writes, and press **Write my story**; the agent's draft is checked against
 your level, sent back with its problems if it fails, and opened when it passes. On the right are
-the stories you already have; click one to read it.
+the stories you have written; it is empty until the first one. Click a story to read it.
 
 In a story: a number begins a route or picks an option, Space or a click moves on, `E` toggles
 English, `F` cycles readings (above my level, all, off), Esc steps back, `Q` quits.
@@ -78,9 +78,9 @@ some says so on its title page, with a **Find them** button.
 another, set `BLOOD_VN_PLAYER`, for example `BLOOD_VN_PLAYER="mpv --no-video {file}"`. `M` turns
 sound on and off while you read, and **Settings** has the volume.
 
-Stories are kept in `./stories` when the app is started from a folder that has one, as this
-repository does, and otherwise in `~/.local/share/blood-vn/stories`. `bin/blood-vn FOLDER` opens
-one story directly, or uses FOLDER as the library; `bin/blood-vn --help` lists the rest.
+Stories are kept in `./stories` when the app is started from a folder that has one, and otherwise
+in `~/.local/share/blood-vn/stories`. `bin/blood-vn FOLDER` opens one story directly, or uses
+FOLDER as the library; `bin/blood-vn --help` lists the rest.
 
 **The title bar** (close, minimise, maximise, and dragging the window) is drawn by your desktop,
 not by the app. GNOME on Wayland draws none for a program that asks for one, so there the app
@@ -94,8 +94,8 @@ The same engine without a window, for scripts and for agents working on stories:
 
 ```sh
 blood build vncli.main -o bin/blood-vn-cli
-bin/blood-vn-cli check stories/last-sky      # check a story
-bin/blood-vn-cli play stories/last-sky       # read it in the terminal
+bin/blood-vn-cli check fixtures/last-sky     # check a story
+bin/blood-vn-cli play fixtures/last-sky      # read it in the terminal
 bin/blood-vn-cli agents                      # which terminal agents can write stories here
 bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N4 --agent claude
 bin/blood-vn --find-assets stories/my-story  # fetch the pictures and sounds it asks for, no window
@@ -118,7 +118,7 @@ bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # 
 | `stock/` | `stock` | Finds the pictures and sounds a story asks for among freely licensed ones, and writes down where each came from |
 | `scout/` | `scout` | Reads up on what a request is about before the story is written: Wikipedia, recent posts on X and Mastodon, and the links in it |
 | `measure/` | `measure` | The measuring harness: makes the test inputs, runs the built tools and ffmpeg from outside, and prints the numbers in the package READMEs |
-| `stories/` | | Story folders: a `story.json` and its `assets/` |
+| `fixtures/` | | The story the tests, measurements and examples use: a `story.json` and its `assets/`. The app does not list it |
 
 ## Tests
 
@@ -174,7 +174,7 @@ desktop machine (Ryzen 7 7700X), each re-run after the packages were finished:
 | | Measured | With |
 |---|---|---|
 | Crawler | 50,001 local pages in 0.25 s (236,000 pages/s on 8 threads, 17 MB); 31,000 pages/s on one connection in 7 MB. `wget --mirror` took 8.3 s on the same site. | `crawl/README.md` |
-| Image compressor | The six backgrounds of `stories/last-sky`: 12.5 MB of PNG to 0.95 MB of JPEG in 0.12 s, each checked against a quality floor. | `pix/README.md` |
+| Image compressor | The six backgrounds of `fixtures/last-sky`: 12.5 MB of PNG to 0.95 MB of JPEG in 0.12 s, each checked against a quality floor. | `pix/README.md` |
 | Audio processor | Loudness within 0.01 LU of ffmpeg's meter at 48 kHz; a 3-minute file normalised in 70 ms (the builder's figures, in `sound/README.md`). | `sound/README.md` |
 | Word table | JMdict (900,000 entries) imported in about a second; a lookup from a cold start in under 1 ms and 3.8 MB; 守られた resolves to 守る (passive, past). | `words/README.md` |
 | Tool server | Starts and answers `tools/list` in 0.6 ms, 5 MB idle (the builder's figures, in `tools/README.md`). | `tools/README.md` |
@@ -194,7 +194,7 @@ upstream, with runnable examples in [`docs/upstream/`](docs/upstream/).
 
 A story folder holds `story.json` and the files it names. The format is documented in
 `core/story.blood`, and the text an agent is given is `FORMAT_GUIDE` in `core/gen.blood`.
-`stories/last-sky` is a complete example with two starts and three endings.
+`fixtures/last-sky` is a complete example with two starts and three endings.
 
 Japanese text marks readings inline as `{漢字|かんじ}`. The checker refuses a story in which a
 kanji above the reader's level has no reading, so a learner never meets one they cannot read.
@@ -225,7 +225,7 @@ To see a screen without a display, the app renders offscreen:
 
 ```sh
 bin/blood-vn --headless-render /tmp/home.png --frames 3
-bin/blood-vn stories/last-sky --start rin --script xp0a --headless-render /tmp/line.png --frames 3
+bin/blood-vn fixtures/last-sky --start rin --script xp0a --headless-render /tmp/line.png --frames 3
 ```
 
 `--script` presses keys before the frame is drawn: `o0` open the first story on the shelf, `s0`

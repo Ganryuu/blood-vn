@@ -43,7 +43,7 @@ test "a request is read up on before it is written: the writer says what to look
         let reply = std.path.join(whole, "reply.txt")
         let seen = std.path.join(whole, "seen.txt")
         std.sys.write_text(plan, "Here is the plan.\n{\"subjects\": [{\"en\": \"Giant robot\", \"ja\": \"ロボット\"}]}\n")?
-        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+        std.sys.write_text(reply, std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
 
         let app = asking(library, planner(plan, reply, seen))
         app.prefs.read_up = true
@@ -89,7 +89,7 @@ test "when the lookups fail, the story is written all the same, and the reader i
         let reply = std.path.join(tmp.path(), "reply.txt")
         let seen = std.path.join(tmp.path(), "seen.txt")
         std.sys.write_text(plan, "{\"subjects\": [{\"en\": \"Giant robot\"}]}")?
-        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+        std.sys.write_text(reply, std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
 
         let app = asking(std.path.join(tmp.path(), "stories"), planner(plan, reply, seen))
         app.prefs.read_up = true
@@ -116,7 +116,7 @@ test "a writer that cannot say what to look up leaves the request's own words to
         let reply = std.path.join(tmp.path(), "reply.txt")
         let seen = std.path.join(tmp.path(), "seen.txt")
         std.sys.write_text(plan, "I am not sure what you mean.")?
-        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+        std.sys.write_text(reply, std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
 
         let app = asking(std.path.join(tmp.path(), "stories"), planner(plan, reply, seen))
         app.prefs.read_up = true
@@ -143,7 +143,7 @@ test "with nothing to look up, or reading up turned off, the story is written st
         let reply = std.path.join(tmp.path(), "reply.txt")
         let seen = std.path.join(tmp.path(), "seen.txt")
         std.sys.write_text(plan, "{\"subjects\": []}")?
-        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+        std.sys.write_text(reply, std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
 
         // A stand-in that fails loudly if it is ever started.
         let never: Vec<str> = ["/bin/sh", "-c", "echo 'the lookups were started' >&2; exit 9", "sh"]

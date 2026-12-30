@@ -4,7 +4,7 @@ Package {
     name: "vn"
     version: "0.1.0"
     caps: []
-    // Tests read the stories on the shelf, and prove them with Blood's `verify` package.
+    // Tests read the stories in `fixtures/`, and prove them with Blood's `verify` package.
     test_caps: [.Fs]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

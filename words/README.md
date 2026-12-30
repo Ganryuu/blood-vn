@@ -279,7 +279,7 @@ bin/blood-vn-measure words all bin/blood-vn-words /path/to/JMdict_english.zip /p
 ```
 
 which imports, samples terms from the archive itself, reads lines out of
-`stories/last-sky/story.json`, and calls `bench-lookup` and `bench-scan`. Those two time each
+`fixtures/last-sky/story.json`, and calls `bench-lookup` and `bench-scan`. Those two time each
 call with `std.perf.now_ns()` inside one process and report the first pass and the best later
 pass. Ranges are the spread of the repeated runs. `blood-vn-measure` is a Blood program too
 (this workspace's `measure` package, `measure/words.blood`): it runs `blood-vn-words` from

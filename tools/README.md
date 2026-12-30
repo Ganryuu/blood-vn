@@ -126,7 +126,7 @@ For one run of Claude Code without registering anything:
 
 ```sh
 claude -p "Look up 約束, then shrink bg/hangar.jpg to 320 pixels wide." \
-    --mcp-config '{"mcpServers":{"blood-vn":{"command":"/abs/bin/blood-vn-tools","args":["--root","/abs/stories/last-sky/assets"]}}}' \
+    --mcp-config '{"mcpServers":{"blood-vn":{"command":"/abs/bin/blood-vn-tools","args":["--root","/abs/fixtures/last-sky/assets"]}}}' \
     --strict-mcp-config --allowedTools "mcp__blood-vn__lookup_word,mcp__blood-vn__compress_image"
 ```
 
