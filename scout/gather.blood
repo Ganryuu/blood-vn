@@ -1,0 +1,273 @@
+/// Reading up: turns a plan into lookups, has the caller fetch them all at once, and keeps what
+/// came back worth reading.
+///
+/// The network is the caller's: `gather` is handed a function that fetches a batch of
+/// addresses, so it runs the same against the internet and against canned answers in a test.
+namespace scout
+
+/// What the reader has that opens a service to them.
+pub struct Keys {
+    /// Their X API token. With one, recent posts on X are searched. "" when they have none.
+    pub x_token: str = ""
+}
+
+/// How many searches of X one request may make. Each reads up to `X_PAGE` posts, and X charges
+/// for every post read, so this is what bounds the cost of a story.
+pub const X_SEARCHES: u64 = 2
+
+/// One lookup, and what came of it.
+@derive(Eq, Show)
+pub struct Looked {
+    pub kind: Kind
+    /// What it looked for: "Gundam", or the address of a linked page.
+    pub about: str
+    /// How many things worth reading it gave.
+    pub found: u64 = 0
+    /// How many things it gave that another lookup had given already.
+    pub same: u64 = 0
+    /// Why it gave none. "" when it gave some, or simply had none.
+    pub trouble: str = ""
+}
+
+/// Everything read for one request.
+pub struct Notes {
+    pub items: Vec<Note> = []
+    pub looked: Vec<Looked> = []
+    /// Things the reader can act on, such as a token X did not accept. No repeats.
+    pub warnings: Vec<str> = []
+}
+
+/// A token as it is typed or pasted: without the spaces and line ends around it. X's tokens are
+/// letters, digits and a few marks; anything else in one is a slip, and it is refused as "".
+pub fn clean_token(typed: str) -> str {
+    let t: str = typed.trim().clone()
+    if t.len() > 512 { return "" }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '%' || c == '.' || c == '~' || c == '+' || c == '/' || c == '='
+        if !plain { return "" }
+    }
+    t
+}
+
+priv fn has_beyond_ascii(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) >= 128 { return true }
+    }
+    false
+}
+
+priv fn add_ask(mut asks: Vec<Ask>, move ask: Ask) {
+    if asks.any({ have => have.url == ask.url }) { return }
+    asks.push(ask)
+}
+
+/// The lookups a plan begins with, and, in `skipped`, the linked addresses that cannot be read
+/// at all. With no token in `keys`, X is searched for nothing.
+pub fn first_asks(plan: Plan, keys: Keys, mut skipped: Vec<Looked>) -> Vec<Ask> {
+    let asks: Vec<Ask> = []
+    let token = clean_token(keys.x_token)
+    let searches: u64 = 0
+    // What the learner pointed at comes first: it is the surest sign of what they mean.
+    for i in 0..plan.links.len() {
+        if i >= MAX_LINKS { break }
+        let link: str = plan.links[i].clone()
+        if !is_address(link) { continue }
+        if x_post_link(link) is .Some(post) {
+            add_ask(mut asks, Ask { kind: Kind.XPost, url: oembed_url(post), about: post.clone(), limit: 65536 })
+        } else if is_on_x(link) {
+            skipped.push(Looked { kind: Kind.Page, about: link.clone(), trouble: "X shows its pages only to people who are signed in. A link to one post can be read; this is not one." })
+        } else {
+            add_ask(mut asks, Ask { kind: Kind.Page, url: link.clone(), about: link.clone(), limit: 2097152 })
+        }
+    }
+    for i in 0..plan.subjects.len() {
+        if i >= MAX_SUBJECTS { break }
+        let s = plan.subjects[i]
+        if !s.en.is_empty() {
+            add_ask(mut asks, Ask { kind: Kind.Wiki, url: wiki_search_url("en", s.en, s.ja.is_empty()), about: s.en.clone(), lang: "en", follow: s.ja.is_empty() })
+        }
+        if !s.ja.is_empty() {
+            add_ask(mut asks, Ask { kind: Kind.Wiki, url: wiki_search_url("ja", s.ja, false), about: s.ja.clone(), lang: "ja" })
+        }
+        let words: str = if !s.posts.is_empty() { s.posts.clone() } else if !s.ja.is_empty() { s.ja.clone() } else { s.en.clone() }
+        if words.is_empty() { continue }
+        let lang: str = if has_beyond_ascii(words) { "ja" } else { "" }
+        if !token.is_empty() && searches < X_SEARCHES {
+            searches += 1
+            add_ask(mut asks, Ask { kind: Kind.XSearch, url: x_search_url(x_query(words, lang)), about: words.clone(), lang: lang.clone(), bearer: token.clone(), limit: 262144 })
+        }
+        let tag = as_tag(words)
+        if !tag.is_empty() {
+            add_ask(mut asks, Ask { kind: Kind.Tag, url: tag_url(tag_server(lang), tag), about: "#$tag", lang: lang.clone(), limit: 524288 })
+        }
+    }
+    asks
+}
+
+priv fn text_of(r: Reply) -> str {
+    std.text.from_utf8_slice(r.body) ?? ""
+}
+
+/// Why an address gave nothing, from the status of its answer.
+priv fn no_answer(r: Reply) -> str {
+    if r.status == 0 {
+        if r.error.is_empty() { return "no answer came" }
+        return one_line(r.error, 200)
+    }
+    if r.status == 404 || r.status == 410 { return "it is not there (HTTP ${r.status})" }
+    if r.status == 403 || r.status == 401 { return "it is not open to a program (HTTP ${r.status})" }
+    if r.status == 429 { return "it has been asked too often for now (HTTP 429)" }
+    "it answered with an error (HTTP ${r.status})"
+}
+
+priv fn Notes.warn(mut n: Notes, warning: str) {
+    if !n.warnings.contains(warning) { n.warnings.push(warning.clone()) }
+}
+
+/// Keeps `note` unless what it says, or where it is, is already kept. True when it was kept.
+priv fn Notes.keep(mut n: Notes, move note: Note) -> bool {
+    if note.text.is_empty() { return false }
+    for have in n.items {
+        if have.text == note.text || (!note.url.is_empty() && have.url == note.url) { return false }
+    }
+    n.items.push(note)
+    true
+}
+
+/// Reads the answer to one lookup into the notes, and returns the lookups it leads to: the
+/// Japanese article an English search named, or X's search asked again more plainly.
+pub fn Notes.take(mut n: Notes, ask: Ask, reply: Reply) -> Vec<Ask> {
+    let more: Vec<Ask> = []
+    let looked = Looked { kind: ask.kind, about: ask.about.clone() }
+    let body = text_of(reply)
+    match ask.kind {
+        .Wiki => {
+            if reply.status != 200 {
+                looked.trouble = no_answer(reply)
+            } else if (try read_wiki(body, ask.lang)) is .Ok(read) {
+                for note in read.notes {
+                    let kept = Note { kind: ask.kind, ..note.clone() }
+                    if n.keep(kept) { looked.found += 1 } else { looked.same += 1 }
+                }
+                if ask.follow && !read.ja_title.is_empty() {
+                    more.push(Ask { kind: Kind.WikiPage, url: wiki_page_url("ja", read.ja_title), about: read.ja_title.clone(), lang: "ja" })
+                }
+            } else {
+                looked.trouble = "its answer could not be read"
+            }
+        }
+        .WikiPage => {
+            if reply.status != 200 {
+                looked.trouble = no_answer(reply)
+            } else if (try read_wiki(body, ask.lang)) is .Ok(read) {
+                for note in read.notes {
+                    let kept = Note { kind: ask.kind, ..note.clone() }
+                    if n.keep(kept) { looked.found += 1 } else { looked.same += 1 }
+                }
+            } else {
+                looked.trouble = "its answer could not be read"
+            }
+        }
+        .XSearch => {
+            if reply.status == 400 {
+                // X did not take the search as written. Its plainest form is tried once.
+                more.push(Ask { kind: Kind.XPlain, url: x_plain_url(ask.about), ..ask.clone() })
+                return more
+            }
+            n.take_posts(ask, reply, body, mut looked)
+        }
+        .XPlain => n.take_posts(ask, reply, body, mut looked)
+        .XPost => {
+            if reply.status != 200 {
+                looked.trouble = if reply.status == 404 || reply.status == 403 { "that post is gone, or only its followers may read it" } else { no_answer(reply) }
+            } else {
+                match try read_oembed(body) {
+                    .Ok(.Some(note)) => if n.keep(note) { looked.found += 1 } else { looked.same += 1 }
+                    .Ok(.None) => looked.trouble = "the post has no text"
+                    .Err(_) => looked.trouble = "its answer could not be read"
+                }
+            }
+        }
+        .Tag => {
+            if reply.status != 200 {
+                looked.trouble = no_answer(reply)
+            } else if (try read_toots(body)) is .Ok(notes) {
+                for note in notes {
+                    if n.keep(note.clone()) { looked.found += 1 } else { looked.same += 1 }
+                }
+            } else {
+                looked.trouble = "its answer could not be read"
+            }
+        }
+        .Page => {
+            if reply.status != 200 {
+                looked.trouble = no_answer(reply)
+            } else if reply.body.len() > 0 && body.is_empty() {
+                looked.trouble = "the page is not written in UTF-8, which is all this reads"
+            } else {
+                let (title, text) = read_page(body)
+                if text.is_empty() {
+                    looked.trouble = "the page has no text to read without running its scripts"
+                } else if n.keep(Note { kind: Kind.Page, title: if title.is_empty() { host_of(ask.url) } else { title }, url: ask.url.clone(), text }) {
+                    looked.found += 1
+                } else {
+                    looked.same += 1
+                }
+            }
+        }
+    }
+    n.looked.push(looked)
+    more
+}
+
+/// Reads the answer to a search of X.
+priv fn Notes.take_posts(mut n: Notes, ask: Ask, reply: Reply, body: str, mut looked: Looked) {
+    if reply.status == 0 {
+        looked.trouble = no_answer(reply)
+        return
+    }
+    if reply.status != 200 {
+        looked.trouble = x_refusal(reply.status, body)
+        n.warn(looked.trouble)
+        return
+    }
+    let posts = read_x(body) catch {
+        std.json.Bad { .. } => {
+            looked.trouble = "its answer could not be read"
+            return
+        }
+    }
+    for note in posts {
+        let wrong_language = !ask.lang.is_empty() && !note.lang.is_empty() && note.lang != ask.lang
+        if wrong_language { continue }
+        if n.keep(note.clone()) { looked.found += 1 } else { looked.same += 1 }
+    }
+}
+
+/// How many times lookups may lead to more lookups.
+priv const WAVES: u64 = 2
+
+/// Looks up everything `plan` asks for. `fetch` is handed a batch of lookups and returns what
+/// each gave, in the same order; it may fetch them side by side.
+pub fn gather(plan: Plan, keys: Keys, fetch: (Vec<Ask>) -> Vec<Reply>) -> Notes {
+    let notes = Notes {}
+    let skipped: Vec<Looked> = []
+    let asks = first_asks(plan, keys, mut skipped)
+    for s in skipped { notes.looked.push(s.clone()) }
+    for _ in 0..WAVES {
+        if asks.is_empty() { break }
+        let replies = fetch(asks.clone())
+        let next: Vec<Ask> = []
+        for i in 0..asks.len() {
+            let more: Vec<Ask> = if i < replies.len() {
+                notes.take(asks[i], replies[i])
+            } else {
+                notes.take(asks[i], Reply { error: "it was not fetched" })
+            }
+            for m in more { add_ask(mut next, m.clone()) }
+        }
+        asks = next
+    }
+    notes
+}

@@ -1,0 +1,10 @@
+/// `scout`: reads up on what a learner asked for before the story is written: an encyclopedia,
+/// recent posts on X and Mastodon, and whatever they linked. It has no access to anything: the
+/// caller fetches the addresses it builds and hands back what came.
+Package {
+    name: "scout"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "html", source: .Blood }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

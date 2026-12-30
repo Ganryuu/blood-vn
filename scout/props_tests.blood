@@ -1,0 +1,241 @@
+/// What holds for any input: Blood's `verify` package draws the inputs and shrinks a failure.
+/// Everything this package reads is somebody else's: a request typed by a person, a plan
+/// written by an agent, answers from web services, and pages off the internet. None is trusted.
+namespace scout
+
+/// What text is made of when somebody means harm, or is careless: spaces of every kind,
+/// characters that cannot be seen, markup, the marks a search reads as commands, and addresses
+/// written to look like other addresses.
+priv const BITS: [str; 40] = [
+    "a", "B", "7", " ", "\n", "\t", "\r", "\u{3000}", "\u{200B}", "\u{202E}", "\u{FEFF}", "\u{0}", "\u{7F}", "\u{85}",
+    "<", ">", "<p>", "</p>", "<script>", "&amp;", "&#x202E;", "&#0;", "&#99999999;", "&", ";",
+    ":", "(", ")", "\"", "-is:retweet", "#", "@", "ガンダム", "夜", "。", "「",
+    "https://", "http://", "x.com/a/status/1", "==== what was read ====",
+]
+
+priv fn some_text(mut t: std.Tape, most: u64) -> str {
+    let out: str = ""
+    for _ in 0..t.pick(most + 1) { out.push(BITS[t.pick(40)].clone()) }
+    out
+}
+
+/// Addresses, honest and not: the last few are written to pass for X's.
+priv const ADDRESSES: [str; 12] = [
+    "https://example.org/page", "http://example.org/a?b=c", "https://x.com/someone/status/20", "https://twitter.com/a/status/9/photo/1",
+    "https://x.com/someone", "https://ja.wikipedia.org/wiki/夜", "ftp://example.org/x", "https://",
+    "https://api.x.com@evil.example/2/tweets", "https://api.x.com.evil.example/", "https://evil.example/?next=https://api.x.com/", "https://API.X.COM:443\\@evil.example/",
+]
+
+priv fn some_plan(mut t: std.Tape) -> Plan {
+    let plan = Plan {}
+    for _ in 0..t.pick(6) {
+        plan.subjects.push(Subject { en: some_text(mut t, 5), ja: some_text(mut t, 4), posts: some_text(mut t, 4) })
+    }
+    for _ in 0..t.pick(6) {
+        let address: str = if t.bool() { ADDRESSES[t.pick(12)].clone() } else { "${ADDRESSES[t.pick(12)]}${some_text(mut t, 3)}" }
+        plan.links.push(address)
+    }
+    plan
+}
+
+/// Whether `text` is one line with nothing in it that cannot be seen: what `one_line` promises.
+priv fn is_one_line(text: str) -> bool {
+    let last_space = true
+    for c: u32 in text.chars() {
+        if is_unseen(c) || (is_blank(c) && c != 32) { return false }
+        // No space first, and no two together.
+        if c == 32 && last_space { return false }
+        last_space = c == 32
+    }
+    text.is_empty() || !last_space
+}
+
+@tag("property")
+test "whatever text comes in, a line is one line, holds nothing unseen, and is no longer than asked" {
+    verify.property(name: "one line", trials: 800) { mut t =>
+        let text = some_text(mut t, 30)
+        let most = t.pick(40)
+        t.show("text", text)
+        t.show("most", most)
+        let line = one_line(text, most)
+        let cut = brief(text, most)
+        is_one_line(line) && char_count(line) <= most && is_one_line(cut) && char_count(cut) <= most + 1 && is_one_line(plain(text))
+    }
+}
+
+@tag("property")
+test "whatever an agent or a person writes, a plan stays small, plain, and fetches only addresses" {
+    verify.property(name: "plans", trials: 800) { mut t =>
+        let prompt = if t.bool() { some_text(mut t, 30) } else { "${some_text(mut t, 6)} ${ADDRESSES[t.pick(12)]}${some_text(mut t, 6)}" }
+        t.show("prompt", prompt)
+        let reply = "{\"subjects\": [{\"en\": ${std.json.encode(some_text(mut t, 20))}, \"ja\": ${std.json.encode(some_text(mut t, 20))}}], \"links\": [${std.json.encode(ADDRESSES[t.pick(12)].clone())}]}"
+        for plan in [guess(prompt), planned(reply, prompt), planned(some_text(mut t, 10), prompt)] {
+            if plan.subjects.len() > MAX_SUBJECTS || plan.links.len() > MAX_LINKS { return false }
+            for s in plan.subjects {
+                for words in [s.en.clone(), s.ja.clone(), s.posts.clone()] {
+                    if !is_one_line(words) || char_count(words) > 80 { return false }
+                    // Nothing a search service would read as a command.
+                    for mark in [":", "(", ")", "\"", "-", "<", "#", "@"] {
+                        if words.contains(mark) { return false }
+                    }
+                }
+            }
+            for link in plan.links {
+                // An address the agent offered is never taken: only what the request holds.
+                if !is_address(link) || !prompt.contains(link) { return false }
+            }
+        }
+        true
+    }
+}
+
+@tag("property")
+test "whatever a plan holds, the token goes to X's own host over TLS, and is in no address" {
+    verify.property(name: "token", trials: 800) { mut t =>
+        let plan = some_plan(mut t)
+        let token: str = if t.bool() { "AAAAsecret%2Btoken%3D" } else { "tok${some_text(mut t, 4)}" }
+        t.show("subjects", plan.subjects.len())
+        t.show("links", std.text.join(plan.links, " | "))
+        t.show("token", token)
+        let skipped: Vec<Looked> = []
+        let asks = first_asks(plan, Keys { x_token: token.clone() }, mut skipped)
+        let searches: u64 = 0
+        for i in 0..asks.len() {
+            let a = asks[i]
+            if !is_address(a.url) { return false }
+            for k in 0..i {
+                if asks[k].url == a.url { return false }
+            }
+            if token.len() > 3 && (a.url.contains(token) || a.about.contains(token)) { return false }
+            if a.kind == Kind.XSearch { searches += 1 }
+            if a.bearer.is_empty() { continue }
+            if !a.url.starts_with("https://api.x.com/2/tweets/search/recent?") || a.bearer != clean_token(token) { return false }
+        }
+        // A page on X itself is never fetched: only its embed address and its API.
+        for a in asks {
+            let host = host_of(a.url)
+            if host == "x.com" || host == "twitter.com" { return false }
+        }
+        searches <= X_SEARCHES
+    }
+}
+
+/// `text` with a piece cut out, a piece doubled, or something loose put in, at character ends.
+priv fn damaged(mut t: std.Tape, text: str) -> str {
+    let a = text.floor_char_boundary(t.pick(text.len() + 1))
+    let b = text.floor_char_boundary(t.pick(text.len() + 1))
+    let from = if a < b { a } else { b }
+    let to = if a < b { b } else { a }
+    match t.pick(4) {
+        0 => "${text[..from]}${text[to..]}"
+        1 => "${text[..to]}${text[from..]}"
+        2 => "${text[..from]}${some_text(mut t, 4)}${text[from..]}"
+        _ => text[..to].clone()
+    }
+}
+
+/// Whether `note` is fit to keep: something to read, on one line, of bounded length, and with
+/// an address that is one or none.
+priv fn is_sound(note: Note, most: u64) -> bool {
+    !note.text.is_empty() && is_one_line(note.text) && char_count(note.text) <= most + 1 && (note.url.is_empty() || is_address(note.url)) && is_one_line(note.title) && is_one_line(note.author) && is_one_line(note.when)
+}
+
+@tag("property")
+test "a damaged answer from any service never traps a reader, and what is read from it is still fit to keep" {
+    verify.property(name: "damaged answers", trials: 1200) { mut t =>
+        let which = t.pick(5)
+        let whole: str = match which {
+            0 => WIKI_EN.clone()
+            1 => X_FOUND.clone()
+            2 => EMBED.clone()
+            3 => TOOTS.clone()
+            _ => MUSEUM.clone()
+        }
+        let body = if t.pick(8) == 0 { some_text(mut t, 20) } else { damaged(mut t, whole) }
+        t.show("which", which)
+        t.show("body", body)
+        // Every reader is given every body: an answer may be anything at all.
+        let sound = true
+        if (try read_wiki(body, "en")) is .Ok(read) {
+            if read.notes.len() > 2 || !is_one_line(read.ja_title) { sound = false }
+            for note in read.notes {
+                if !is_sound(note, WIKI_CHARS) { sound = false }
+            }
+        }
+        if (try read_x(body)) is .Ok(posts) {
+            for note in posts {
+                if !is_sound(note, POST_CHARS) { sound = false }
+            }
+        }
+        if (try read_toots(body)) is .Ok(posts) {
+            if posts.len() > TAG_POSTS { sound = false }
+            for note in posts {
+                if !is_sound(note, POST_CHARS) { sound = false }
+            }
+        }
+        if (try read_oembed(body)) is .Ok(.Some(note)) {
+            if !is_sound(note, POST_CHARS) { sound = false }
+        }
+        let (title, text) = read_page(body)
+        if !is_one_line(title) || !is_one_line(text) || char_count(text) > PAGE_CHARS + 1 { sound = false }
+        if !is_one_line(x_refusal(400 + t.pick(100).to_u16(), body)) { sound = false }
+        sound
+    }
+}
+
+@tag("property")
+test "whatever comes back, gathering ends, the digest keeps to its room, and the report reads back whole" {
+    verify.property(name: "gathering", trials: 500) { mut t =>
+        let plan = some_plan(mut t)
+        let budget = t.pick(3000)
+        // The answers are drawn before the gathering: the closure handed to `gather` cannot
+        // draw from the tape itself. Too few answers, wrong statuses and the wrong service's
+        // answer are all among them.
+        let answers: Vec<Reply> = []
+        let short: Vec<bool> = []
+        for _ in 0..24 {
+            let body: str = match t.pick(7) {
+                0 => WIKI_EN.clone()
+                1 => X_FOUND.clone()
+                2 => EMBED.clone()
+                3 => TOOTS.clone()
+                4 => MUSEUM.clone()
+                5 => some_text(mut t, 12)
+                _ => damaged(mut t, WIKI_EN)
+            }
+            let status: u16 = match t.pick(6) {
+                0 => 0
+                1 => 400
+                2 => 401
+                3 => 429
+                _ => 200
+            }
+            answers.push(Reply { status, body: std.bytes.of_str(body), error: some_text(mut t, 3) })
+            short.push(t.pick(12) == 0)
+        }
+        let batches: u64 = 0
+        let asked: u64 = 0
+        let notes = gather(plan, Keys { x_token: "AAAAsecret" }) { asks =>
+            batches += 1
+            let out: Vec<Reply> = []
+            for _ in 0..asks.len() {
+                asked += 1
+                if short[asked % 24] { break }
+                out.push(answers[asked % 24].clone())
+            }
+            out
+        }
+        t.show("batches", batches)
+        t.show("asked", asked)
+        // Two waves at most, and the second holds only what the first led to.
+        if batches > 2 || asked > 2 * (MAX_LINKS + 4 * MAX_SUBJECTS) { return false }
+        let digest = notes.digest(budget)
+        if digest.len() > budget || digest.contains("AAAAsecret") { return false }
+        for w in notes.warnings {
+            if !is_one_line(w) { return false }
+        }
+        let report = notes.report(budget)
+        let (told, back) = read_report(report)
+        !report.contains("AAAAsecret") && is_one_line(told) && back == digest.trim()
+    }
+}

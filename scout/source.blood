@@ -1,0 +1,591 @@
+/// The places asked, one lookup at a time: what address to fetch for each, and how to read what
+/// comes back. Nothing here touches the network.
+///
+/// Wikipedia (the MediaWiki API) and Mastodon's hashtag timelines need nothing from the reader.
+/// X is asked two ways. Its search of recent posts is the X API, which takes the reader's own
+/// token and is paid for by the post read. A post the learner linked is read through X's
+/// oEmbed address, which is open to all. X's pages themselves cannot be read without signing
+/// in, and are not tried.
+namespace scout
+
+/// One kind of lookup.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// An encyclopedia search: Wikipedia's articles for some words, with how each opens.
+    Wiki,
+    /// One Wikipedia article by its title.
+    WikiPage,
+    /// A search of recent posts on X, with the reader's token.
+    XSearch,
+    /// The same search in its plainest form, tried when X turns the first one down as malformed.
+    XPlain,
+    /// One post on X that the learner linked.
+    XPost,
+    /// Recent posts under a hashtag on a Mastodon server.
+    Tag,
+    /// A page the learner linked.
+    Page,
+}
+
+/// Where a lookup of this kind reads, as a reader would name it.
+pub fn Kind.source(k: Kind) -> str {
+    match k {
+        .Wiki => "Wikipedia"
+        .WikiPage => "Wikipedia"
+        .XSearch => "X"
+        .XPlain => "X"
+        .XPost => "X"
+        .Tag => "Mastodon"
+        .Page => "Linked page"
+    }
+}
+
+/// Whether what a lookup of this kind gives is posts by people, not a page.
+pub fn Kind.is_posts(k: Kind) -> bool {
+    k == Kind.XSearch || k == Kind.XPlain || k == Kind.XPost || k == Kind.Tag
+}
+
+/// One address to fetch, and what it is for.
+@derive(Eq, Show)
+pub struct Ask {
+    pub kind: Kind
+    pub url: str
+    /// What it looks for, in words for a person: "Gundam".
+    pub about: str
+    /// The language it asks in: "en" or "ja". "" when it asks in none.
+    pub lang: str = ""
+    /// Sent with this request only, as `Authorization: Bearer ...`: the reader's X token. ""
+    /// for none. It is in no address, and must be in no message.
+    pub bearer: str = ""
+    /// Whether the Japanese article should be fetched once this English search has named it.
+    pub follow: bool = false
+    /// The most of the answer that is read, in bytes.
+    pub limit: u64 = 1048576
+}
+
+/// What fetching one address gave.
+pub struct Reply {
+    /// The HTTP status. 0 when no answer came.
+    pub status: u16 = 0
+    pub body: Vec<u8> = []
+    /// Why there is no answer. "" when there is one.
+    pub error: str = ""
+}
+
+/// One thing that was read.
+@derive(Eq, Show)
+pub struct Note {
+    pub kind: Kind
+    /// A page's title. "" for a post.
+    pub title: str = ""
+    /// Where it can be read.
+    pub url: str = ""
+    /// Who posted it, as the service names them. "" for a page, and when the service does not say.
+    pub author: str = ""
+    /// When it was written, as the service gives it. "" when it does not say.
+    pub when: str = ""
+    /// "en", "ja" or whatever the service says. "" when it does not say.
+    pub lang: str = ""
+    pub text: str
+    /// Its place among what its lookup gave: 0 for the best match.
+    pub rank: u64 = 0
+}
+
+/// How much of an encyclopedia article's opening is kept, in characters.
+pub const WIKI_CHARS: u64 = 600
+/// How much of a post is kept.
+pub const POST_CHARS: u64 = 300
+/// How much of a linked page is kept.
+pub const PAGE_CHARS: u64 = 1800
+/// The shortest post worth reading, in characters, once its addresses are taken out.
+priv const POST_LEAST: u64 = 8
+
+// ---- Wikipedia ----
+
+/// The address that searches the Wikipedia written in `lang` for `query` and gives how its
+/// two best articles open. With `follow`, each also names its Japanese counterpart.
+pub fn wiki_search_url(lang: str, query: str, follow: bool) -> str {
+    let links: str = if follow { "%7Clanglinks&lllang=ja&lllimit=3" } else { "" }
+    "https://$lang.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encode(query)}&gsrlimit=3&gsrnamespace=0&prop=extracts%7Cinfo%7Cpageprops$links&ppprop=disambiguation&exintro=1&explaintext=1&exlimit=3&inprop=url&redirects=1&format=json&formatversion=2"
+}
+
+/// The address that gives how the article titled `title` opens.
+pub fn wiki_page_url(lang: str, title: str) -> str {
+    "https://$lang.wikipedia.org/w/api.php?action=query&titles=${encode(title)}&prop=extracts%7Cinfo%7Cpageprops&ppprop=disambiguation&exintro=1&explaintext=1&inprop=url&redirects=1&format=json&formatversion=2"
+}
+
+@derive(std.Json)
+priv struct WikiLink {
+    lang: Option<str> = .None
+    title: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct WikiArticle {
+    title: Option<str> = .None
+    /// Its place among the search's answers, 1 for the best.
+    index: Option<u64> = .None
+    extract: Option<str> = .None
+    fullurl: Option<str> = .None
+    missing: Option<bool> = .None
+    /// Holds "disambiguation" for a page that only lists the things a name may mean.
+    pageprops: Option<Map<str, str>> = .None
+    langlinks: Option<Vec<WikiLink>> = .None
+}
+
+@derive(std.Json)
+priv struct WikiQuery {
+    pages: Vec<WikiArticle> = []
+}
+
+@derive(std.Json)
+priv struct WikiAnswer {
+    query: Option<WikiQuery> = .None
+}
+
+/// What a Wikipedia answer held.
+pub struct WikiRead {
+    /// Its articles, the best match first, at most two.
+    pub notes: Vec<Note> = []
+    /// The title of the best match's Japanese counterpart. "" when the answer named none.
+    pub ja_title: str = ""
+}
+
+/// Reads a Wikipedia answer written in `lang`. Pages that only list meanings, and pages with
+/// no text, are left out.
+pub fn read_wiki(json: str, lang: str) -> WikiRead fails { std.json.Bad } {
+    let answer = std.json.decode<WikiAnswer>(json)?
+    let out = WikiRead {}
+    let .Some(query) = answer.query else { return out }
+    // The answer lists pages in no order; each says its place. The best is taken first.
+    let n = query.pages.len()
+    let taken: Vec<bool> = Vec.filled<bool>(n, false)
+    for _ in 0..n {
+        let best = n
+        for i in 0..n {
+            if taken[i] { continue }
+            if best == n || (query.pages[i].index ?? 1) < (query.pages[best].index ?? 1) { best = i }
+        }
+        if best == n { break }
+        taken[best] = true
+        let p = query.pages[best]
+        if p.missing ?? false { continue }
+        let links: Vec<WikiLink> = p.langlinks.clone() ?? []
+        for l in links {
+            if out.ja_title.is_empty() && (l.lang.clone() ?? "") == "ja" { out.ja_title = one_line(l.title.clone() ?? "", 200) }
+        }
+        let props: Map<str, str> = p.pageprops.clone() ?? Map.new()
+        if props.contains("disambiguation") { continue }
+        let text = brief(p.extract.clone() ?? "", WIKI_CHARS)
+        let title = one_line(p.title.clone() ?? "", 200)
+        let url: str = p.fullurl.clone() ?? ""
+        if text.is_empty() || title.is_empty() || out.notes.len() >= 2 { continue }
+        // A list of things is not about the thing.
+        if title.starts_with("List of ") || title.starts_with("Lists of ") { continue }
+        if out.notes.any({ have => have.title == title }) { continue }
+        out.notes.push(Note { kind: Kind.Wiki, title, url: if is_address(url) { url.clone() } else { "" }, lang: lang.clone(), text, rank: out.notes.len() })
+    }
+    out
+}
+
+// ---- X ----
+
+/// The host of the X API. The token is sent to this host and to no other.
+pub const X_API_HOST: str = "api.x.com"
+
+/// How many posts one search of X asks for: the fewest X gives. Each post read is paid for.
+pub const X_PAGE: u64 = 10
+
+/// What X is asked for `words`: posts that hold them all, written in `lang` when that is
+/// given, and not reposts.
+pub fn x_query(words: str, lang: str) -> str {
+    if lang.is_empty() { return "$words -is:retweet" }
+    "$words lang:$lang -is:retweet"
+}
+
+/// The address of a search of the last week's posts on X for `query`.
+pub fn x_search_url(query: str) -> str {
+    "https://$X_API_HOST/2/tweets/search/recent?query=${encode(query)}&max_results=$X_PAGE&sort_order=relevancy&tweet.fields=created_at,lang,possibly_sensitive"
+}
+
+/// The same search asking for nothing but `words`: no operators and no named fields, so that
+/// nothing in it can be what X turned down.
+pub fn x_plain_url(words: str) -> str {
+    "https://$X_API_HOST/2/tweets/search/recent?query=${encode(words)}&max_results=$X_PAGE"
+}
+
+@derive(std.Json)
+priv struct XItem {
+    id: Option<str> = .None
+    text: Option<str> = .None
+    created_at: Option<str> = .None
+    lang: Option<str> = .None
+    possibly_sensitive: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct XAnswer {
+    data: Vec<XItem> = []
+}
+
+/// `text` without the addresses in it. Posts end in shortened links that say nothing.
+pub fn without_addresses(text: str) -> str {
+    let out: str = ""
+    for word in text.replace("\n", " ").split(" ") {
+        if word.starts_with("https://") || word.starts_with("http://") || word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// How many hashtags a post may carry before they are taken for what they are: a way to be
+/// found, not something said.
+priv const TAGS_SAID: u64 = 3
+
+/// `text` without its hashtags, when it has more of them than anyone says in a sentence.
+pub fn without_tag_runs(text: str) -> str {
+    let words = text.replace("\n", " ").split(" ")
+    let tags: u64 = 0
+    for w in words {
+        if w.starts_with("#") { tags += 1 }
+    }
+    if tags <= TAGS_SAID { return text.clone() }
+    let out: str = ""
+    for w in words {
+        if w.starts_with("#") || w.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(w)
+    }
+    out
+}
+
+/// The text of a post as it is kept: no addresses, no run of hashtags, one line, no longer
+/// than a post may be. "" for one too short to say anything.
+pub fn post_text(text: str) -> str {
+    let kept = brief(without_tag_runs(without_addresses(text)), POST_CHARS)
+    if char_count(kept) < POST_LEAST { return "" }
+    kept
+}
+
+/// The posts in an answer from X's search. Reposts, posts X marks as sensitive, and posts
+/// with nothing to read are left out.
+pub fn read_x(json: str) -> Vec<Note> fails { std.json.Bad } {
+    let answer = std.json.decode<XAnswer>(json)?
+    let out: Vec<Note> = []
+    for item in answer.data {
+        let raw: str = item.text.clone() ?? ""
+        if raw.starts_with("RT @") || (item.possibly_sensitive ?? false) { continue }
+        let text = post_text(raw)
+        if text.is_empty() { continue }
+        let id = item.id.clone() ?? ""
+        let numeric = !id.is_empty() && id.len() <= 20 && all_digits(id)
+        out.push(Note {
+            kind: Kind.XSearch
+            url: if numeric { "https://x.com/i/status/$id" } else { "" }
+            when: one_line(item.created_at.clone() ?? "", 40)
+            lang: one_line(item.lang.clone() ?? "", 12)
+            text
+        })
+    }
+    out
+}
+
+priv fn all_digits(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) < '0' || text.byte(i) > '9' { return false }
+    }
+    !text.is_empty()
+}
+
+@derive(std.Json)
+priv struct XProblem {
+    title: Option<str> = .None
+    detail: Option<str> = .None
+}
+
+/// Why X gave no posts, in words for the reader, from the status and body of its answer.
+pub fn x_refusal(status: u16, body: str) -> str {
+    if status == 401 { return "X did not accept the token. Check it in Settings." }
+    if status == 402 { return "X says the credit that goes with your token is used up. It is topped up at console.x.com." }
+    if status == 429 { return "X says it has been asked too often for now. Try again in a quarter of an hour." }
+    let said: str = match try std.json.decode<XProblem>(body) {
+        .Ok(p) => one_line(p.detail.clone() ?? (p.title.clone() ?? ""), 200)
+        .Err(_) => ""
+    }
+    if status == 403 {
+        if said.is_empty() { return "X says this token may not search posts." }
+        return "X says this token may not search posts: $said"
+    }
+    if said.is_empty() { return "X answered with an error (HTTP $status)." }
+    "X answered with an error (HTTP $status): $said"
+}
+
+/// The post an address on X names, as `https://x.com/NAME/status/NUMBER`. `.None` when the
+/// address is not a single post on X.
+pub fn x_post_link(address: str) -> Option<str> {
+    let host = host_of(address)
+    let ours = host == "x.com" || host == "twitter.com" || host == "www.x.com" || host == "www.twitter.com" || host == "mobile.x.com" || host == "mobile.twitter.com"
+    if !ours { return .None }
+    let after: u64 = address.find_from("/", 8) catch {
+        std.NotFound { .. } => return .None
+    }
+    let path: str = address[(after + 1)..].clone()
+    let parts = path.split("/")
+    if parts.len() < 3 || parts[1] != "status" { return .None }
+    let name: str = parts[0].clone()
+    let number: str = ""
+    for i in 0..parts[2].len() {
+        let c = parts[2].byte(i)
+        if c < '0' || c > '9' { break }
+        number.push_byte(c & 127)
+    }
+    if name.is_empty() || name.len() > 20 || number.is_empty() || number.len() > 20 { return .None }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+        if !plain { return .None }
+    }
+    .Some("https://x.com/$name/status/$number")
+}
+
+/// Whether `address` is on X at all.
+pub fn is_on_x(address: str) -> bool {
+    let host = host_of(address)
+    host == "x.com" || host == "twitter.com" || host.ends_with(".x.com") || host.ends_with(".twitter.com")
+}
+
+/// The address that gives one post as X's embed: open to all, and with the post's text in it.
+pub fn oembed_url(post: str) -> str {
+    "https://publish.x.com/oembed?url=${encode(post)}&omit_script=1&dnt=1&hide_thread=1&hide_media=1"
+}
+
+@derive(std.Json)
+priv struct Embed {
+    url: Option<str> = .None
+    author_name: Option<str> = .None
+    html: Option<str> = .None
+}
+
+/// What is between the first `open` tag in `html` at or after `from` and the `close` that
+/// follows it, both given in lower case and found in any. "" when there is none.
+priv fn inside(html: str, open: str, close: str, from: u64) -> str {
+    let at = find_tag(html, open, from)
+    if at >= html.len() { return "" }
+    let start: u64 = html.find_from(">", at) catch {
+        std.NotFound { .. } => return ""
+    }
+    let end = find_tag(html, close, start)
+    if end >= html.len() { return "" }
+    html[(start + 1)..end].clone()
+}
+
+/// The post in an oEmbed answer from X. `.None` when it holds no text.
+pub fn read_oembed(json: str) -> Option<Note> fails { std.json.Bad } {
+    let embed = std.json.decode<Embed>(json)?
+    let html: str = embed.html.clone() ?? ""
+    let text = brief(without_addresses(plain(inside(html, "<p", "</p>", 0))), POST_CHARS)
+    if text.is_empty() { return .None }
+    // The embed ends "— Name (@name) <a href=...>March 21, 2006</a>".
+    let after: u64 = html.find("</p>") catch {
+        std.NotFound { .. } => 0
+    }
+    let url: str = embed.url.clone() ?? ""
+    .Some(Note {
+        kind: Kind.XPost
+        url: if x_post_link(url).is_some() { url.clone() } else { "" }
+        author: one_line(embed.author_name.clone() ?? "", 60)
+        when: one_line(plain(inside(html, "<a", "</a>", after)), 40)
+        text
+    })
+}
+
+// ---- Mastodon ----
+
+/// The Mastodon server asked for posts in `lang`: a Japanese one for Japanese.
+pub fn tag_server(lang: str) -> str {
+    if lang == "ja" { return "mstdn.jp" }
+    "mastodon.social"
+}
+
+/// `text` as a hashtag: its first word, when that is letters and digits only and not a number.
+/// "" when it cannot be one.
+pub fn as_tag(text: str) -> str {
+    let out: str = ""
+    let letters = false
+    let count: u64 = 0
+    for c: u32 in text.trim().chars() {
+        if c == 32 || c == 0x3000 { break }
+        let digit = c >= 48 && c <= 57
+        let plain = digit || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 0x3040
+        if !plain { return "" }
+        if !digit { letters = true }
+        out.push(std.text.from_scalar(c))
+        count += 1
+    }
+    if !letters || count > 40 { return "" }
+    out
+}
+
+/// The address of the newest public posts under `tag` on `server`.
+pub fn tag_url(server: str, tag: str) -> str {
+    "https://$server/api/v1/timelines/tag/${encode(tag)}?limit=20"
+}
+
+@derive(std.Json)
+priv struct TootAccount {
+    acct: Option<str> = .None
+    bot: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct Toot {
+    url: Option<str> = .None
+    created_at: Option<str> = .None
+    language: Option<str> = .None
+    /// The post as HTML.
+    content: Option<str> = .None
+    sensitive: Option<bool> = .None
+    spoiler_text: Option<str> = .None
+    account: Option<TootAccount> = .None
+}
+
+/// How many posts are kept from one hashtag.
+pub const TAG_POSTS: u64 = 8
+
+/// The posts in a Mastodon timeline. Posts marked sensitive or hidden behind a warning, posts
+/// by programs, and posts with nothing to read are left out.
+pub fn read_toots(json: str) -> Vec<Note> fails { std.json.Bad } {
+    let toots = std.json.decode<Vec<Toot>>(json)?
+    let out: Vec<Note> = []
+    for t in toots {
+        if out.len() >= TAG_POSTS { break }
+        if (t.sensitive ?? false) || !(t.spoiler_text.clone() ?? "").trim().is_empty() { continue }
+        let account = t.account.clone() ?? TootAccount {}
+        if account.bot ?? false { continue }
+        let text = post_text(plain(t.content.clone() ?? ""))
+        if text.is_empty() { continue }
+        let url: str = t.url.clone() ?? ""
+        out.push(Note {
+            kind: Kind.Tag
+            url: if is_address(url) { url.clone() } else { "" }
+            author: one_line(account.acct.clone() ?? "", 80)
+            when: one_line(t.created_at.clone() ?? "", 40)
+            lang: one_line(t.language.clone() ?? "", 12)
+            text
+        })
+    }
+    out
+}
+
+// ---- a linked page ----
+
+/// Where the lower-case ASCII `word` first is in `html` at or after `from`, whatever the case
+/// it is written in there. `html.len()` when it is not there.
+priv fn find_tag(html: str, word: str, from: u64) -> u64 {
+    let n = html.len()
+    let m = word.len()
+    let i = from
+    while i + m <= n {
+        let same = for k in 0..m {
+            let c = html.byte(i + k)
+            let lower: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+            if lower != word.byte(k) { break false }
+        } else {
+            true
+        }
+        if same { return i }
+        i += 1
+    }
+    n
+}
+
+/// The value of `name="..."` inside the tag that starts at `at`. "" when it has none.
+priv fn attribute(html: str, at: u64, name: str) -> str {
+    let end: u64 = html.find_from(">", at) catch {
+        std.NotFound { .. } => html.len()
+    }
+    let tag = html[at..end]
+    let from = find_tag(tag, "$name=", 0)
+    if from >= tag.len() { return "" }
+    let start = from + name.len() + 1
+    if start >= tag.len() { return "" }
+    let quote = tag.byte(start)
+    if quote != '"' && quote != '\'' { return "" }
+    let close: str = if quote == '"' { "\"" } else { "'" }
+    let stop: u64 = tag.find_from(close, start + 1) catch {
+        std.NotFound { .. } => return ""
+    }
+    tag[(start + 1)..stop].clone()
+}
+
+/// What a page says about itself in its head: `<meta name="description">` or the like.
+priv fn described(html: str) -> str {
+    let at: u64 = 0
+    loop {
+        at = find_tag(html, "<meta", at)
+        if at >= html.len() { return "" }
+        let name = attribute(html, at, "name").lower()
+        let property = attribute(html, at, "property").lower()
+        if name == "description" || property == "og:description" {
+            let content = plain(attribute(html, at, "content"))
+            if !content.is_empty() { return content }
+        }
+        at += 5
+    }
+}
+
+/// `html` without each element named in `names`, from its opening tag to its closing one. One
+/// that is never closed takes the rest of the page with it.
+priv fn without_elements(html: str, names: [str]) -> str {
+    let out: str = html.clone()
+    for name in names {
+        let kept: str = ""
+        let at: u64 = 0
+        loop {
+            let open = find_tag(out, "<$name", at)
+            kept.push(out[at..open])
+            if open >= out.len() { break }
+            let close = find_tag(out, "</$name", open)
+            if close >= out.len() { break }
+            let end: u64 = out.find_from(">", close) catch {
+                std.NotFound { .. } => out.len()
+            }
+            at = if end < out.len() { end + 1 } else { out.len() }
+        }
+        out = kept
+    }
+    out
+}
+
+/// A linked page's title and what it says: the text of its paragraphs, or failing those what
+/// it says about itself in its head. Scripts, styles, menus and footers are taken out first.
+/// The text is "" for a page with nothing to read.
+pub fn read_page(page: str) -> (str, str) {
+    let title = one_line(plain(inside(page, "<title", "</title>", 0)), 200)
+    let html = without_elements(page, ["script", "style", "noscript", "template", "svg", "nav", "footer", "aside", "sup"])
+    let text: str = ""
+    let at: u64 = 0
+    while at < html.len() && char_count(text) < PAGE_CHARS {
+        let open = find_tag(html, "<p", at)
+        if open >= html.len() { break }
+        let next: u8 = if open + 2 < html.len() { html.byte(open + 2) } else { 0 }
+        at = open + 2
+        // "<p>" or "<p class=...": not "<pre", "<path" or "<param".
+        if next != '>' && next != ' ' && next != '\n' && next != '\t' { continue }
+        let start: u64 = html.find_from(">", open) catch {
+            std.NotFound { .. } => break
+        }
+        let close = find_tag(html, "</p", start)
+        let again = find_tag(html, "<p", start)
+        let end = if close < again { close } else { again }
+        let said = plain(html[(start + 1)..end])
+        at = end
+        // A line or two of a menu or a footer is not what the page says.
+        if char_count(said) < 20 { continue }
+        if !text.is_empty() { text.push(" ") }
+        text.push(said)
+    }
+    if text.is_empty() { text = described(page) }
+    (title, brief(text, PAGE_CHARS))
+}

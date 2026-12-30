@@ -1,0 +1,175 @@
+/// Text as it comes off the internet, made fit to hand on: one line, no markup, no characters
+/// that cannot be seen, and no longer than asked.
+namespace scout
+
+priv const HEX: str = "0123456789ABCDEF"
+
+/// `text` as it is written inside the query of an address.
+pub fn encode(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+        if plain {
+            out.push_byte(c & 127)
+        } else {
+            out.push("%")
+            out.push_byte(HEX.byte((c >> 4).to_u64()) & 127)
+            out.push_byte(HEX.byte((c & 15).to_u64()) & 127)
+        }
+    }
+    out
+}
+
+/// Whether `c` is blank space or a control character: something to read as one space.
+priv fn is_blank(c: u32) -> bool {
+    c <= 32 || (c >= 127 && c < 160) || c == 0x3000 || c == 0x2028 || c == 0x2029 || c == 0x00A0
+}
+
+/// Whether `c` takes no room and changes how the text around it reads: zero-width characters
+/// and the marks that turn text right to left. A page can hide words behind them.
+priv fn is_unseen(c: u32) -> bool {
+    (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF || c == 0x00AD || (c >= 0xE0000 && c <= 0xE007F)
+}
+
+/// `text` on one line: line ends, tabs and control characters read as spaces, runs of spaces
+/// made one, unseen characters left out, and at most `most` characters kept.
+pub fn one_line(text: str, most: u64) -> str {
+    let out: str = ""
+    let kept: u64 = 0
+    let gap = false
+    for c: u32 in text.chars() {
+        if is_unseen(c) { continue }
+        if is_blank(c) {
+            gap = !out.is_empty()
+            continue
+        }
+        let room: u64 = if gap { 2 } else { 1 }
+        if kept + room > most { break }
+        if gap {
+            out.push(" ")
+            gap = false
+        }
+        out.push(std.text.from_scalar(c))
+        kept += room
+    }
+    out
+}
+
+/// How many characters `text` has.
+pub fn char_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _c: u32 in text.chars() { n += 1 }
+    n
+}
+
+priv fn ends_sentence(c: u32) -> bool {
+    // A full stop, an exclamation mark and a question mark, as ASCII and as Japanese writes them.
+    c == 46 || c == 33 || c == 63 || c == 0x3002 || c == 0xFF01 || c == 0xFF1F
+}
+
+/// `text` on one line and no longer than `most` characters. A text that is cut ends at its last
+/// whole sentence when that keeps more than half of it, and with "…" otherwise.
+pub fn brief(text: str, most: u64) -> str {
+    let line = one_line(text, most + 1)
+    if char_count(line) <= most { return line }
+    let out: str = ""
+    let kept: u64 = 0
+    let stop: u64 = 0
+    for c: u32 in line.chars() {
+        if kept + 1 >= most { break }
+        out.push(std.text.from_scalar(c))
+        kept += 1
+        if ends_sentence(c) { stop = out.len() }
+    }
+    if stop * 2 > out.len() { return out[..stop].clone() }
+    "${out.trim()}…"
+}
+
+/// Whether the tag that opens at `at` ends a line of text: a break, a paragraph, a list item.
+priv fn breaks_line(html: str, at: u64) -> bool {
+    let i = at + 1
+    if i < html.len() && html.byte(i) == '/' { i += 1 }
+    let name: str = ""
+    while i < html.len() && name.len() < 8 {
+        let c = html.byte(i)
+        let upper = c >= 'A' && c <= 'Z'
+        if !upper && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') { break }
+        name.push_byte((if upper { c + 32 } else { c }) & 127)
+        i += 1
+    }
+    for block in ["br", "p", "div", "li", "tr", "td", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol"] {
+        if name == block { return true }
+    }
+    false
+}
+
+/// The text of a scrap of HTML: tags taken out, character references read (by Blood's own
+/// `html` package), and blank space made single spaces. A tag that ends a line leaves a space
+/// behind; one inside a word does not.
+pub fn plain(markup: str) -> str {
+    let out: str = ""
+    let gap = false
+    let i: u64 = 0
+    let n = markup.len()
+    while i < n {
+        let c = markup.byte(i)
+        if c == '<' {
+            if breaks_line(markup, i) { gap = !out.is_empty() }
+            let end: u64 = markup.find_from(">", i) catch {
+                std.NotFound { .. } => n
+            }
+            i = if end < n { end + 1 } else { n }
+            continue
+        }
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            gap = !out.is_empty()
+            i += 1
+            continue
+        }
+        if gap {
+            out.push(" ")
+            gap = false
+        }
+        // A whole character at a time, so that text beyond ASCII comes through as it is.
+        let d = std.text.decode_char(markup, i)
+        out.push(markup[i..(i + d.len)])
+        i += d.len
+    }
+    // References are read once the tags are gone, so that `&lt;b&gt;` stays the text "<b>".
+    if out.contains("&") {
+        let decoded = std.bytes.Bytes.new()
+        html.decode_entities_into(std.bytes.of_str(out), .Data, mut decoded)
+        out = std.text.from_utf8_lossy(decoded.view_of())
+    }
+    // Wide spaces and characters that cannot be seen come through markup like any others.
+    one_line(out, out.len() + 1)
+}
+
+/// The host an address names, in lower case: "en.wikipedia.org". "" when it names none, and
+/// when the address is written to look as if it named another: with a name and an `@` before
+/// the host, or with anything in the host but letters, digits, dots and hyphens.
+pub fn host_of(url: str) -> str {
+    let from: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { 0 }
+    let out: str = ""
+    if from == 0 { return out }
+    let port = false
+    for i in from..url.len() {
+        let c = url.byte(i)
+        if c == '/' || c == '?' || c == '#' { break }
+        if c == ':' && !port {
+            port = true
+            continue
+        }
+        if port {
+            if c < '0' || c > '9' { return "" }
+            continue
+        }
+        let upper = c >= 'A' && c <= 'Z'
+        let plain = upper || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'
+        if !plain { return "" }
+        out.push_byte((if upper { c + 32 } else { c }) & 127)
+    }
+    if out.starts_with(".") || out.ends_with(".") || out.contains("..") { return "" }
+    out
+}

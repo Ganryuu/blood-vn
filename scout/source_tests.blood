@@ -1,0 +1,236 @@
+namespace scout
+
+// Answers in the shapes the services give, with made-up contents. The shapes were taken from
+// the live services on 2026-12-30; X's search from its documentation, since it needs a token.
+
+priv const WIKI_EN: str = r#"{"batchcomplete":true,"continue":{"gsroffset":3,"continue":"gsroffset||"},"query":{"pages":[
+  {"pageid":3,"ns":0,"title":"Robot (disambiguation)","index":1,"extract":"Robot may refer to:","pageprops":{"disambiguation":""},"langlinks":[{"lang":"ja","title":"ロボット"}],"fullurl":"https://en.wikipedia.org/wiki/Robot_(disambiguation)"},
+  {"pageid":2,"ns":0,"title":"Robot kit","index":3,"extract":"A robot kit is a kit for building robots.","fullurl":"https://en.wikipedia.org/wiki/Robot_kit"},
+  {"pageid":1,"ns":0,"title":"Giant robot","index":2,"extract":"A giant robot is a very large robot.\nIt is common in fiction. Stories about them began long ago.","langlinks":[{"lang":"ja","title":"巨大ロボット"}],"contentmodel":"wikitext","fullurl":"https://en.wikipedia.org/wiki/Giant_robot"}
+]}}"#
+
+priv const X_FOUND: str = r#"{"data":[
+  {"id":"1001","text":"新しいロボットアニメが楽しみです！ https://t.co/abc","created_at":"2026-12-29T10:00:00.000Z","lang":"ja","possibly_sensitive":false,"edit_history_tweet_ids":["1001"]},
+  {"id":"1002","text":"RT @someone: 新しいロボットアニメが楽しみです！","lang":"ja"},
+  {"id":"1003","text":"見てはいけないもの","lang":"ja","possibly_sensitive":true},
+  {"id":"1004","text":"https://t.co/only","lang":"ja"},
+  {"id":"not a number","text":"プラモデルを作るのは難しいけど楽しい","lang":"ja"}
+],"meta":{"newest_id":"1004","oldest_id":"1001","result_count":5}}"#
+
+priv const EMBED: str = r#"{"url":"https:\/\/x.com\/someone\/status\/20","author_name":"Some One","author_url":"https:\/\/x.com\/someone","html":"\u003Cblockquote class=\"twitter-tweet\" data-dnt=\"true\"\u003E\u003Cp lang=\"ja\" dir=\"ltr\"\u003E今日は\u003Cbr\u003Eロボットを見た &amp; 楽しかった \u003Ca href=\"https:\/\/t.co\/x\"\u003Ehttps:\/\/t.co\/x\u003C\/a\u003E\u003C\/p\u003E&mdash; Some One (@someone) \u003Ca href=\"https:\/\/x.com\/someone\/status\/20?ref_src=twsrc%5Etfw\"\u003EMarch 21, 2006\u003C\/a\u003E\u003C\/blockquote\u003E\n\n","width":550,"height":null,"type":"rich","cache_age":"3153600000","provider_name":"X","provider_url":"https:\/\/x.com","version":"1.0"}"#
+
+priv const TOOTS: str = r##"[
+  {"id":"1","created_at":"2026-12-29T14:34:28.869Z","sensitive":false,"spoiler_text":"","language":null,"url":"https://mstdn.jp/@a/1","content":"<p>年末にロボットの話をします<br>聞いてください <a href=\"https://mstdn.jp/tags/robot\" rel=\"tag\">#<span>ロボット</span></a></p>","reblog":null,"account":{"id":"9","username":"a","acct":"a@example.social","bot":false}},
+  {"id":"2","created_at":"2026-12-29T14:00:00.000Z","sensitive":true,"spoiler_text":"","language":"ja","url":"https://mstdn.jp/@b/2","content":"<p>見せられないもの</p>","account":{"acct":"b","bot":false}},
+  {"id":"3","created_at":"2026-12-29T13:00:00.000Z","sensitive":false,"spoiler_text":"ネタバレ","language":"ja","url":"https://mstdn.jp/@c/3","content":"<p>最終回の話をします</p>","account":{"acct":"c","bot":false}},
+  {"id":"4","created_at":"2026-12-29T12:00:00.000Z","sensitive":false,"spoiler_text":"","language":"ja","url":"https://mstdn.jp/@d/4","content":"<p>ニュース: ロボットの新商品が発売されました</p>","account":{"acct":"newsbot","bot":true}},
+  {"id":"5","created_at":"2026-12-29T11:00:00.000Z","sensitive":false,"spoiler_text":"","language":"ja","url":"javascript:alert(1)","content":"<p>ロボットのプラモデルを買いました</p>","account":{"acct":"e","bot":false}}
+]"##
+
+test "every address is built with its words written as an address writes them" {
+    assert wiki_search_url("ja", "ガンダム 新作", false) == "https://ja.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=%E3%82%AC%E3%83%B3%E3%83%80%E3%83%A0%20%E6%96%B0%E4%BD%9C&gsrlimit=3&gsrnamespace=0&prop=extracts%7Cinfo%7Cpageprops&ppprop=disambiguation&exintro=1&explaintext=1&exlimit=3&inprop=url&redirects=1&format=json&formatversion=2"
+    assert wiki_search_url("en", "a&b=c", true).contains("gsrsearch=a%26b%3Dc&")
+    assert wiki_search_url("en", "x", true).contains("%7Clanglinks&lllang=ja")
+    assert wiki_page_url("ja", "巨大ロボット").contains("titles=%E5%B7%A8%E5%A4%A7%E3%83%AD%E3%83%9C%E3%83%83%E3%83%88&")
+    assert x_search_url(x_query("ガンダム", "ja")) == "https://api.x.com/2/tweets/search/recent?query=%E3%82%AC%E3%83%B3%E3%83%80%E3%83%A0%20lang%3Aja%20-is%3Aretweet&max_results=10&sort_order=relevancy&tweet.fields=created_at,lang,possibly_sensitive"
+    assert x_query("gundam", "") == "gundam -is:retweet"
+    assert x_plain_url("ガンダム") == "https://api.x.com/2/tweets/search/recent?query=%E3%82%AC%E3%83%B3%E3%83%80%E3%83%A0&max_results=10"
+    assert oembed_url("https://x.com/a/status/1") == "https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2Fa%2Fstatus%2F1&omit_script=1&dnt=1&hide_thread=1&hide_media=1"
+    assert tag_url("mstdn.jp", "ガンダム") == "https://mstdn.jp/api/v1/timelines/tag/%E3%82%AC%E3%83%B3%E3%83%80%E3%83%A0?limit=20"
+}
+
+test "a Wikipedia answer gives its articles best first, without pages that only list meanings" {
+    let read = read_wiki(WIKI_EN, "en") catch {
+        std.json.Bad { .. } => WikiRead {}
+    }
+    assert read.notes.len() == 2
+    assert read.notes[0].title == "Giant robot"
+    assert read.notes[0].text == "A giant robot is a very large robot. It is common in fiction. Stories about them began long ago."
+    assert read.notes[0].url == "https://en.wikipedia.org/wiki/Giant_robot"
+    assert read.notes[0].lang == "en"
+    assert read.notes[1].title == "Robot kit"
+    // The best match names its Japanese counterpart even when it is itself left out.
+    assert read.ja_title == "ロボット"
+
+    // A search with no answers is an answer with no query in it.
+    let none = read_wiki("{\"batchcomplete\":true}", "en") catch {
+        std.json.Bad { .. } => WikiRead { ja_title: "unread" }
+    }
+    assert none.notes.is_empty() && none.ja_title.is_empty()
+
+    let missing = read_wiki(r#"{"query":{"pages":[{"title":"Nothing","missing":true}]}}"#, "ja") catch {
+        std.json.Bad { .. } => WikiRead { ja_title: "unread" }
+    }
+    assert missing.notes.is_empty() && missing.ja_title.is_empty()
+}
+
+test "a long article is cut at the end of a sentence" {
+    let long = "${"One sentence here. ".repeat(100)}"
+    let cut = brief(long, 100)
+    assert cut == "One sentence here. One sentence here. One sentence here. One sentence here. One sentence here."
+    // With no sentence end in reach, it ends where the room does, and says so.
+    let run = brief("あ".repeat(500), 50)
+    assert char_count(run) == 50 && run.ends_with("…")
+    assert brief("short", 50) == "short"
+}
+
+test "posts from X's search are read; reposts, sensitive posts and bare links are left out" {
+    let posts = read_x(X_FOUND) catch {
+        std.json.Bad { .. } => []
+    }
+    assert posts.len() == 2
+    assert posts[0].text == "新しいロボットアニメが楽しみです！"
+    assert posts[0].url == "https://x.com/i/status/1001"
+    assert posts[0].when == "2026-12-29T10:00:00.000Z"
+    assert posts[0].lang == "ja"
+    assert posts[0].author.is_empty()
+    // An id that is not a number makes no address.
+    assert posts[1].text == "プラモデルを作るのは難しいけど楽しい" && posts[1].url.is_empty()
+
+    // No posts is an answer with no data in it.
+    let none: Vec<Note> = read_x("{\"meta\":{\"result_count\":0}}") catch {
+        std.json.Bad { .. } => [Note { kind: Kind.XSearch, text: "unread" }]
+    }
+    assert none.is_empty()
+}
+
+test "what X says when it gives no posts is told in words a reader can act on" {
+    assert x_refusal(401, r#"{"title":"Unauthorized","type":"about:blank","status":401,"detail":"Unauthorized"}"#) == "X did not accept the token. Check it in Settings."
+    assert x_refusal(402, r#"{"title":"CreditsDepleted","detail":"Your Pay-Per-Use credit balance has reached zero."}"#).contains("console.x.com")
+    assert x_refusal(429, "").contains("too often")
+    assert x_refusal(403, r#"{"title":"Forbidden","detail":"App not enrolled\nor lacks access."}"#) == "X says this token may not search posts: App not enrolled or lacks access."
+    assert x_refusal(403, "<html>") == "X says this token may not search posts."
+    assert x_refusal(503, "") == "X answered with an error (HTTP 503)."
+}
+
+test "a link to one post on X is told from every other address there" {
+    assert x_post_link("https://x.com/someone/status/1234567890") == .Some("https://x.com/someone/status/1234567890")
+    assert x_post_link("https://twitter.com/Some_One/status/20?s=20&t=abc") == .Some("https://x.com/Some_One/status/20")
+    assert x_post_link("https://mobile.twitter.com/a/status/20/photo/1") == .Some("https://x.com/a/status/20")
+    assert x_post_link("https://x.com/someone") == .None
+    assert x_post_link("https://x.com/search?q=gundam") == .None
+    assert x_post_link("https://x.com/a/status/") == .None
+    assert x_post_link("https://x.com/a/status/abc") == .None
+    assert x_post_link("https://x.com/a%2F..%2Fb/status/1") == .None
+    assert x_post_link("https://x.com.example.org/a/status/1") == .None
+    assert x_post_link("https://example.org/a/status/1") == .None
+    assert is_on_x("https://x.com/search?q=gundam") && is_on_x("https://mobile.twitter.com/a")
+    assert !is_on_x("https://x.com.example.org/a") && !is_on_x("https://notx.com/a")
+}
+
+test "a linked post is read from X's embed: its text, who wrote it and when" {
+    let note = read_oembed(EMBED) catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(post) = note else {
+        assert false
+        return
+    }
+    assert post.kind == Kind.XPost
+    assert post.text == "今日は ロボットを見た & 楽しかった"
+    assert post.author == "Some One"
+    assert post.when == "March 21, 2006"
+    assert post.url == "https://x.com/someone/status/20"
+
+    let empty = read_oembed(r#"{"url":"https://x.com/a/status/1","html":"<blockquote></blockquote>"}"#) catch {
+        std.json.Bad { .. } => .Some(Note { kind: Kind.XPost, text: "unread" })
+    }
+    assert empty == .None
+}
+
+test "posts under a hashtag are read; sensitive, hidden and automatic ones are left out" {
+    let posts = read_toots(TOOTS) catch {
+        std.json.Bad { .. } => []
+    }
+    assert posts.len() == 2
+    assert posts[0].text == "年末にロボットの話をします 聞いてください #ロボット"
+    assert posts[0].author == "a@example.social"
+    assert posts[0].url == "https://mstdn.jp/@a/1"
+    assert posts[0].lang.is_empty()
+    // An address that is not one is not kept as one.
+    assert posts[1].text == "ロボットのプラモデルを買いました" && posts[1].url.is_empty()
+}
+
+test "a hashtag is one word of letters" {
+    assert as_tag("ガンダム") == "ガンダム"
+    assert as_tag("ガンダム 新作") == "ガンダム"
+    assert as_tag("gundam_seed") == "gundam_seed"
+    assert as_tag("2026") == ""
+    assert as_tag("rock&roll") == ""
+    assert as_tag("") == ""
+    assert tag_server("ja") == "mstdn.jp" && tag_server("") == "mastodon.social"
+}
+
+test "markup is read as text" {
+    assert plain("a<b>b</b>c") == "abc"
+    assert plain("one<br>two<p>three</p>four") == "one two three four"
+    assert plain("  spaced \n out\t") == "spaced out"
+    assert plain("&lt;p&gt; &amp;amp; &quot;q&quot; &#39;a&#039; &#x3042;&#12354; &mdash; &hellip;") == "<p> &amp; \"q\" 'a' ああ — …"
+    // A reference that names no character reads as the mark for one, as the HTML standard says.
+    assert plain("&unknown; &#; &#xZZ; &#55357; &") == "&unknown; &#; &#xZZ; \u{FFFD} &"
+    // Every named reference is read, not a handful: Blood's own `html` package does it.
+    assert plain("It&rsquo;s &ldquo;new&rdquo; &yen;500 &copy; caf&eacute;") == "It’s “new” ¥500 © café"
+    assert plain("<unclosed") == ""
+    assert plain("日本語<span>の</span>文") == "日本語の文"
+}
+
+test "what cannot be seen is taken out of text, and a line is one line" {
+    assert one_line("a\u{200B}b\u{202E}c\u{FEFF}d", 100) == "abcd"
+    assert one_line("line one\r\nline\ttwo\u{3000}three", 100) == "line one line two three"
+    assert one_line("  lead and trail  ", 100) == "lead and trail"
+    assert one_line("abcdef", 3) == "abc"
+    assert one_line("a b c", 4) == "a b"
+    assert host_of("https://EN.Wikipedia.org/wiki/X") == "en.wikipedia.org"
+    assert host_of("http://example.org:8080/a") == "example.org"
+    assert host_of("ftp://example.org") == "" && host_of("https://") == ""
+}
+
+test "a linked page gives its title and its paragraphs, not its menus or scripts" {
+    let html = r#"<!DOCTYPE html><html><head><TITLE>The Robot
+    Museum &amp; Shop</TITLE><meta name="description" content="About the museum."><script>var p = "<p>not this, it is inside a script but short</p>";</script><style>p { color: red }</style></head>
+    <body><nav><a href="/">Home</a><p>Menu</p></nav><pre>preformatted text is not a paragraph at all</pre>
+    <P class="lead">The museum opened in 1999 and shows robots built for films.</P>
+    <p>It is open every day<br>except Monday, and entry is free for children.
+    <p>A paragraph that was never closed still ends where the next one starts.</p>
+    <footer><p>© Museum</p></footer></body></html>"#
+    let (title, text) = read_page(html)
+    assert title == "The Robot Museum & Shop"
+    assert text == "The museum opened in 1999 and shows robots built for films. It is open every day except Monday, and entry is free for children. A paragraph that was never closed still ends where the next one starts."
+
+    // A page with no paragraphs says what its head says of it.
+    let (t2, said) = read_page("<html><head><title>App</title><meta property=\"og:description\" content='Built with scripts &amp; nothing else.'></head><body><div id=root></div></body></html>")
+    assert t2 == "App" && said == "Built with scripts & nothing else."
+
+    let (t3, nothing) = read_page("<html><body><div id=root></div></body></html>")
+    assert t3.is_empty() && nothing.is_empty()
+}
+
+test "a run of hashtags is not something a post says" {
+    assert post_text("ガンダムベース大阪がオープン決定！ #Osaka #ガンダム #ガンプラ #プラモデル #大阪") == "ガンダムベース大阪がオープン決定！"
+    // Three or fewer are part of what is said, and stay.
+    assert post_text("シャアがドムを嫌った理由 #ガンダム #ザク") == "シャアがドムを嫌った理由 #ガンダム #ザク"
+    // A post of nothing but tags says nothing.
+    assert post_text("#a #b #c #d #e https://example.org/x") == ""
+    // Two posts of one headline under different tags are the same post once the tags are gone.
+    assert post_text("New kit announced #gunpla #model #kit #news") == post_text("New kit announced ##GAMING #games #kit #plamo #x")
+}
+
+test "a list of things is passed over for an article about the thing" {
+    let read = read_wiki(r#"{"query":{"pages":[
+      {"title":"List of giant robots","index":1,"extract":"This is a list of giant robots in fiction.","fullurl":"https://en.wikipedia.org/wiki/List_of_giant_robots"},
+      {"title":"Giant robot","index":2,"extract":"A giant robot is a very large robot.","fullurl":"https://en.wikipedia.org/wiki/Giant_robot"}
+    ]}}"#, "en") catch {
+        std.json.Bad { .. } => WikiRead {}
+    }
+    assert read.notes.len() == 1 && read.notes[0].title == "Giant robot"
+}
+
+test "footnote marks are not part of what a page says" {
+    let (_title, text) = read_page("<p>Gunpla are model kits<sup id=\"cite_ref-1\"><a href=\"#cite_note-1\">[1]</a></sup> of robots from the series.</p>")
+    assert text == "Gunpla are model kits of robots from the series."
+}
+
+test "an address with brackets in it is still one link on the page of sources" {
+    let notes = Notes { items: [Note { kind: Kind.Wiki, title: "Gundam (film)", url: "https://en.wikipedia.org/wiki/Gundam_(film)", lang: "en", text: "An upcoming film." }] }
+    assert notes.page("gundam").contains("- [Gundam (film)](https://en.wikipedia.org/wiki/Gundam_%28film%29): An upcoming film.\n")
+}

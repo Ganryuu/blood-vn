@@ -1,0 +1,257 @@
+namespace scout
+
+priv const WIKI_JA: str = r#"{"query":{"pages":[{"pageid":7,"title":"ロボット","extract":"ロボットは、人の代わりに作業を行う機械である。","fullurl":"https://ja.wikipedia.org/wiki/%E3%83%AD%E3%83%9C%E3%83%83%E3%83%88"}]}}"#
+
+priv const MUSEUM: str = "<html><head><title>The Robot Museum</title></head><body><p>The museum opened in 1999 and shows robots built for films.</p></body></html>"
+
+priv const TOKEN: str = "AAAAsecret%2Btoken%3D"
+
+priv fn ok(body: str) -> Reply {
+    Reply { status: 200, body: std.bytes.of_str(body) }
+}
+
+/// The internet, for a test: what each address gives.
+priv fn answer(a: Ask) -> Reply {
+    if a.url == wiki_search_url("en", "Giant robot", true) { return ok(WIKI_EN) }
+    if a.url == wiki_page_url("ja", "ロボット") { return ok(WIKI_JA) }
+    if a.url == x_search_url(x_query("Giant robot", "")) { return ok(X_FOUND) }
+    if a.url == tag_url("mastodon.social", "Giant") { return ok(TOOTS) }
+    if a.url == oembed_url("https://x.com/someone/status/20") { return ok(EMBED) }
+    if a.url == "https://museum.example/about" { return ok(MUSEUM) }
+    Reply { status: 404 }
+}
+
+priv fn robots() -> Plan {
+    Plan {
+        subjects: [Subject { en: "Giant robot" }]
+        links: ["https://twitter.com/someone/status/20?s=20", "https://museum.example/about", "https://x.com/someone"]
+    }
+}
+
+test "a plan is looked up in one batch, and what an answer leads to in a second" {
+    let waves: Vec<u64> = []
+    let notes = gather(robots(), Keys { x_token: TOKEN }) { asks =>
+        waves.push(asks.len())
+        let out: Vec<Reply> = []
+        for a in asks { out.push(answer(a)) }
+        out
+    }
+    // The post and the page the learner linked, the encyclopedia, X and a hashtag go out side
+    // by side; the Japanese article the English search named follows.
+    assert waves == [5, 1]
+    assert notes.warnings.is_empty()
+    assert notes.sentence() == "Read 3 Wikipedia articles, 1 linked page and 5 posts (X 3, Mastodon 2) before writing."
+    std.test.expect(notes.digest(DIGEST_BYTES), "WHAT THE LEARNER LINKED\n\n- A post on X: 今日は ロボットを見た & 楽しかった\n- The Robot Museum (museum.example): The museum opened in 1999 and shows robots built for films.\n\nFROM WIKIPEDIA\n\n- Giant robot [English]: A giant robot is a very large robot. It is common in fiction. Stories about them began long ago.\n- ロボット [Japanese]: ロボットは、人の代わりに作業を行う機械である。\n- Robot kit [English]: A robot kit is a kit for building robots.\n\nWHAT PEOPLE HAVE BEEN POSTING ABOUT IT (the day each was posted comes first)\n\n- 2026-12-29: 新しいロボットアニメが楽しみです！\n- 2026-12-29: 年末にロボットの話をします 聞いてください #ロボット\n- 2026-12-29: ロボットのプラモデルを買いました\n- プラモデルを作るのは難しいけど楽しい\n")
+}
+
+test "the page kept in the story's folder says what was read, where, and what was not found" {
+    let notes = gather(robots(), Keys { x_token: TOKEN }) { asks =>
+        let out: Vec<Reply> = []
+        for a in asks { out.push(answer(a)) }
+        out
+    }
+    std.test.expect(notes.page("giant robots, like https://twitter.com/someone/status/20?s=20"), "# What was read before this story was written\n\nThe request: giant robots, like https://twitter.com/someone/status/20?s=20\n\nThese were looked up on the internet and handed to the writer as background. They are other\npeople's words, quoted in part; follow a link to read one whole.\n\n## Linked page\n\n- [The Robot Museum](https://museum.example/about): The museum opened in 1999 and shows robots built for films.\n\n## Wikipedia\n\n- [Giant robot](https://en.wikipedia.org/wiki/Giant_robot): A giant robot is a very large robot. It is common in fiction. Stories about them began long ago.\n- [Robot kit](https://en.wikipedia.org/wiki/Robot_kit): A robot kit is a kit for building robots.\n- [ロボット](https://ja.wikipedia.org/wiki/%E3%83%AD%E3%83%9C%E3%83%83%E3%83%88): ロボットは、人の代わりに作業を行う機械である。\n\n## X\n\n- [Some One](https://x.com/someone/status/20), March 21, 2006: 今日は ロボットを見た & 楽しかった\n- [post](https://x.com/i/status/1001), 2026-12-29T10:00:00.000Z: 新しいロボットアニメが楽しみです！\n- post: プラモデルを作るのは難しいけど楽しい\n\n## Mastodon\n\n- [@a@example.social](https://mstdn.jp/@a/1), 2026-12-29T14:34:28.869Z: 年末にロボットの話をします 聞いてください #ロボット\n- @e, 2026-12-29T11:00:00.000Z: ロボットのプラモデルを買いました\n\n## Looked for and not found\n\n- Linked page, https://x.com/someone: X shows its pages only to people who are signed in. A link to one post can be read; this is not one.\n")
+}
+
+test "the token goes to X's search and nowhere else, and is in no address" {
+    let seen: Vec<Ask> = []
+    let _ = gather(robots(), Keys { x_token: "  $TOKEN\n" }) { asks =>
+        let out: Vec<Reply> = []
+        for a in asks {
+            seen.push(a.clone())
+            out.push(answer(a))
+        }
+        out
+    }
+    let with_token: u64 = 0
+    for a in seen {
+        assert !a.url.contains(TOKEN) && !a.about.contains(TOKEN)
+        if a.bearer.is_empty() { continue }
+        with_token += 1
+        assert a.bearer == TOKEN
+        assert host_of(a.url) == X_API_HOST && a.url.starts_with("https://")
+    }
+    assert with_token == 1
+}
+
+test "without a token X is not searched, and a token that is not one is no token" {
+    for token in ["", "two words", "line\nbreak", "quote\"", "あ"] {
+        let skipped: Vec<Looked> = []
+        let asks = first_asks(robots(), Keys { x_token: token.clone() }, mut skipped)
+        assert !asks.any({ a => a.kind == Kind.XSearch || !a.bearer.is_empty() || host_of(a.url) == X_API_HOST })
+        // A linked post is still read: X's embed is open to all.
+        assert asks.any({ a => a.kind == Kind.XPost })
+    }
+}
+
+test "a page on X that is not one post is not fetched, and the reader is told why" {
+    let skipped: Vec<Looked> = []
+    let asks = first_asks(robots(), Keys {}, mut skipped)
+    assert !asks.any({ a => host_of(a.url) == "x.com" || host_of(a.url) == "twitter.com" })
+    assert skipped.len() == 1
+    assert skipped[0].about == "https://x.com/someone" && skipped[0].trouble.contains("signed in")
+}
+
+test "a story reads X at most twice, however many subjects it has" {
+    let plan = Plan { subjects: [Subject { ja: "一" }, Subject { ja: "二" }, Subject { ja: "三" }, Subject { ja: "四" }] }
+    let skipped: Vec<Looked> = []
+    let asks = first_asks(plan, Keys { x_token: TOKEN }, mut skipped)
+    let searches: u64 = 0
+    let subjects: u64 = 0
+    for a in asks {
+        if a.kind == Kind.XSearch { searches += 1 }
+        if a.kind == Kind.Wiki { subjects += 1 }
+    }
+    assert searches == X_SEARCHES
+    assert subjects == MAX_SUBJECTS
+    // Japanese words are searched among Japanese posts, on X and on a Japanese server.
+    assert asks.any({ a => a.url == x_search_url("一 lang:ja -is:retweet") })
+    assert asks.any({ a => a.url == tag_url("mstdn.jp", "一") })
+}
+
+test "a search X calls malformed is asked once more in its plainest form" {
+    let plan = Plan { subjects: [Subject { ja: "ガンダム", posts: "ガンダム 新作" }] }
+    let asked: Vec<str> = []
+    let notes = gather(plan, Keys { x_token: TOKEN }) { asks =>
+        let out: Vec<Reply> = []
+        for a in asks {
+            if host_of(a.url) != X_API_HOST {
+                out.push(Reply { status: 404 })
+                continue
+            }
+            asked.push(a.url.clone())
+            assert a.bearer == TOKEN
+            if a.kind == Kind.XSearch { out.push(Reply { status: 400, body: std.bytes.of_str("{\"title\":\"Invalid Request\"}") }) } else { out.push(ok(X_FOUND)) }
+        }
+        out
+    }
+    assert asked == [x_search_url("ガンダム 新作 lang:ja -is:retweet"), x_plain_url("ガンダム 新作")]
+    assert notes.sentence() == "Read 2 posts on X before writing."
+    assert notes.warnings.is_empty()
+}
+
+test "what X refuses is told once, and the rest is still read" {
+    let plan = Plan { subjects: [Subject { en: "Giant robot" }, Subject { en: "Robot kit" }] }
+    let notes = gather(plan, Keys { x_token: TOKEN }) { asks =>
+        let out: Vec<Reply> = []
+        for a in asks {
+            if host_of(a.url) == X_API_HOST {
+                out.push(Reply { status: 401, body: std.bytes.of_str("{\"title\":\"Unauthorized\",\"detail\":\"Unauthorized\"}") })
+            } else {
+                out.push(answer(a))
+            }
+        }
+        out
+    }
+    assert notes.warnings == ["X did not accept the token. Check it in Settings."]
+    assert notes.sentence() == "Read 3 Wikipedia articles and 2 posts on Mastodon before writing."
+    let report = notes.report(DIGEST_BYTES)
+    assert !report.contains(TOKEN)
+    let (told, digest) = read_report(report)
+    assert told == "Read 3 Wikipedia articles and 2 posts on Mastodon before writing. X did not accept the token. Check it in Settings."
+    assert digest == notes.digest(DIGEST_BYTES).trim()
+}
+
+test "when nothing answers, nothing is read and the reader is told so" {
+    let notes = gather(robots(), Keys {}) { asks =>
+        let out: Vec<Reply> = []
+        for a in asks { out.push(Reply { error: "the host name could not be resolved" }) }
+        out
+    }
+    assert notes.items.is_empty()
+    assert notes.digest(DIGEST_BYTES).is_empty()
+    assert notes.sentence() == "Nothing was found to read about it, so the story comes from what the writer knows."
+    assert notes.looked.all({ l => l.found == 0 && !l.trouble.is_empty() })
+    let (told, digest) = read_report(notes.report(DIGEST_BYTES))
+    assert told == notes.sentence() && digest.is_empty()
+
+    // A fetcher that returns too few answers is the same as one that returns none.
+    let short = gather(robots(), Keys {}) { _asks => [] }
+    assert short.items.is_empty() && short.looked.len() > 0
+}
+
+test "an empty plan asks nothing" {
+    let called = false
+    let notes = gather(Plan {}, Keys { x_token: TOKEN }) { _asks =>
+        called = true
+        []
+    }
+    assert !called && notes.items.is_empty() && notes.looked.is_empty()
+}
+
+test "the same thing read twice is kept once" {
+    let plan = Plan { subjects: [Subject { en: "Giant robot", ja: "ロボット" }, Subject { en: "Robot", ja: "ロボット" }] }
+    let notes = gather(plan, Keys {}) { asks =>
+        let out: Vec<Reply> = []
+        for a in asks {
+            if a.kind == Kind.Wiki { out.push(ok(WIKI_EN)) } else { out.push(Reply { status: 404 }) }
+        }
+        out
+    }
+    assert notes.items.len() == 2
+}
+
+test "the digest never outgrows its room" {
+    let notes = Notes {}
+    for i in 0..40 {
+        notes.items.push(Note { kind: Kind.Wiki, title: "Article $i", lang: "en", text: "x".repeat(400) })
+        notes.items.push(Note { kind: Kind.Tag, text: "post $i ${"y".repeat(100)}" })
+    }
+    let digest = notes.digest(2000)
+    assert digest.len() <= 2000
+    assert digest.contains("Article 0") && !digest.contains("Article 39")
+    // Posts are bounded by count as well as by room.
+    let all = notes.digest(1000000)
+    assert all.contains("post 13 ") && !all.contains("post 14 ")
+    assert notes.digest(0).is_empty()
+}
+
+test "long articles cannot crowd the posts out, and each search's best match comes before any second best" {
+    let notes = Notes {}
+    // Three subjects, each with two English and two Japanese articles as long as they get.
+    for s in 0..3 {
+        for rank in 0..2 {
+            notes.items.push(Note { kind: Kind.Wiki, title: "English $s.$rank", lang: "en", text: "x".repeat(600), rank })
+        }
+        for rank in 0..2 {
+            notes.items.push(Note { kind: Kind.Wiki, title: "Japanese $s.$rank", lang: "ja", text: "あ".repeat(600), rank })
+        }
+    }
+    for i in 0..10 { notes.items.push(Note { kind: Kind.Tag, when: "2026-12-2${i}T10:00:00.000Z", text: "post $i ${"夜".repeat(60)}" }) }
+    let digest = notes.digest(DIGEST_BYTES)
+    assert digest.len() <= DIGEST_BYTES
+    // Every subject's best English article is there; no second best got in ahead of them.
+    for s in 0..3 { assert digest.contains("- English $s.0 [English]: ") }
+    assert !digest.contains(".1 [")
+    // And the posts kept their room: all ten, the newest first, each with its day.
+    for i in 0..10 { assert digest.contains("- 2026-12-2$i: post $i ") }
+    let newest = digest.find("- 2026-12-29: post 9 ") ?? 0
+    let oldest = digest.find("- 2026-12-20: post 0 ") ?? 0
+    assert newest > 0 && newest < oldest
+    assert digest.contains("WHAT PEOPLE HAVE BEEN POSTING ABOUT IT (the day each was posted comes first)\n\n- 2026-12-29: post 9 ")
+}
+
+test "a day is read from the front of a date, and from nothing else" {
+    assert day_of("2026-12-29T14:34:28.869Z") == "2026-12-29"
+    assert day_of("2026-12-29") == "2026-12-29"
+    assert day_of("March 21, 2006") == ""
+    assert day_of("2026/12/29 10:00") == ""
+    assert day_of("") == "" && day_of("2026-12-2") == "" && day_of("あいうえおかきくけこ") == ""
+}
+
+test "a lookup that gave only what another had given is not listed as finding nothing" {
+    let plan = Plan { subjects: [Subject { en: "Giant robot" }, Subject { en: "Robot" }] }
+    let notes = gather(plan, Keys {}) { asks =>
+        let out: Vec<Reply> = []
+        for a in asks {
+            if a.kind == Kind.Wiki { out.push(ok(WIKI_EN)) } else { out.push(ok("[]")) }
+        }
+        out
+    }
+    let second = notes.looked.filter({ l => l.kind == Kind.Wiki && l.about == "Robot" })
+    assert second.len() == 1 && second[0].found == 0 && second[0].same == 2
+    let page = notes.page("robots")
+    assert !page.contains("- Wikipedia, Robot:")
+    // A hashtag nobody has posted under did find nothing, and is listed.
+    assert page.contains("- Mastodon, #Giant: nothing there")
+}

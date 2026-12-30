@@ -1,0 +1,244 @@
+/// What was read, written out three ways: for the agent that writes the story, for the person
+/// who asked (a page kept in the story's folder), and as a sentence for the window.
+namespace scout
+
+/// The most of what was read that is handed to the agent, in bytes. The request, the story
+/// format and this have to fit in one program argument, with room for the agent's own words.
+pub const DIGEST_BYTES: u64 = 12000
+
+/// How many posts, and how many encyclopedia articles, are handed to the agent.
+priv const DIGEST_POSTS: u64 = 14
+priv const DIGEST_ARTICLES: u64 = 6
+
+/// How many notes of the kinds `wanted` picks there are.
+priv fn Notes.count(n: Notes, wanted: (Kind) -> bool) -> u64 {
+    let count: u64 = 0
+    for note in n.items {
+        if wanted(note.kind) { count += 1 }
+    }
+    count
+}
+
+priv fn is_article(k: Kind) -> bool {
+    k == Kind.Wiki || k == Kind.WikiPage
+}
+
+priv fn is_linked(k: Kind) -> bool {
+    k == Kind.Page || k == Kind.XPost
+}
+
+/// A post that a search or a hashtag turned up, not one the learner pointed at.
+priv fn is_found_post(k: Kind) -> bool {
+    k == Kind.XSearch || k == Kind.XPlain || k == Kind.Tag
+}
+
+priv fn language_name(lang: str) -> str {
+    if lang == "ja" { return "Japanese" }
+    if lang == "en" { return "English" }
+    ""
+}
+
+/// The day in `when` as `2026-12-29`, when it begins with one written that way. "" otherwise.
+pub fn day_of(when: str) -> str {
+    if when.len() < 10 { return "" }
+    for i in 0..10 {
+        let c = when.byte(i)
+        let dash = i == 4 || i == 7
+        if dash && c != '-' { return "" }
+        if !dash && (c < '0' || c > '9') { return "" }
+    }
+    when[..10].clone()
+}
+
+/// One part of the digest: its heading and the lines that fit under it.
+priv struct Part {
+    heading: str
+    text: str = ""
+    lines: u64 = 0
+}
+
+/// Adds `line` when the part, with its heading, still fits in `room` bytes. False when not.
+priv fn Part.add(mut p: Part, line: str, room: u64) -> bool {
+    let head: u64 = if p.lines == 0 { p.heading.len() + 2 } else { 0 }
+    // One more byte for the blank line that parts it from what comes before.
+    if p.text.len() + head + line.len() + 1 > room { return false }
+    if p.lines == 0 { p.text.push("${p.heading}\n\n") }
+    p.text.push(line)
+    p.lines += 1
+    true
+}
+
+/// Where the found posts are among the notes, the newest first. Posts whose day is not known
+/// come last, in the order they were read.
+priv fn Notes.posts_newest_first(n: Notes) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let taken: Vec<bool> = Vec.filled<bool>(n.items.len(), false)
+    for _ in 0..n.items.len() {
+        let best = n.items.len()
+        for i in 0..n.items.len() {
+            if taken[i] || !is_found_post(n.items[i].kind) { continue }
+            if best == n.items.len() || day_of(n.items[i].when) > day_of(n.items[best].when) { best = i }
+        }
+        if best == n.items.len() { break }
+        taken[best] = true
+        out.push(best)
+    }
+    out
+}
+
+/// What was read, for the agent: what the learner linked first, then the encyclopedia, then
+/// what people have been posting, the newest first. Each part has room kept for it, so that
+/// long articles cannot crowd the posts out. Posts are given without their writers' names,
+/// which a story has no use for. "" when nothing was read. Never longer than `budget` bytes.
+pub fn Notes.digest(n: Notes, budget: u64) -> str {
+    let articles = n.count(is_article)
+    let found = n.count(is_found_post)
+    // A quarter for what was linked, unless there is nothing else; two fifths kept for posts.
+    let linked_room: u64 = if articles + found == 0 { budget } else { budget / 4 }
+    let posts_kept: u64 = if found > 0 { budget * 2 / 5 } else { 0 }
+
+    let linked = Part { heading: "WHAT THE LEARNER LINKED" }
+    for note in n.items {
+        if !is_linked(note.kind) { continue }
+        let name: str = if note.kind == Kind.XPost { "A post on X" } else { "${note.title} (${host_of(note.url)})" }
+        if !linked.add("- $name: ${note.text}\n", linked_room) { break }
+    }
+
+    // The best match of every search before the second best of any, so that each subject is
+    // heard from.
+    let wiki = Part { heading: "FROM WIKIPEDIA" }
+    let wiki_room = budget - linked.text.len() - posts_kept
+    let full = false
+    for rank in 0..2 {
+        for note in n.items {
+            if !is_article(note.kind) || note.rank != rank || full { continue }
+            let lang = language_name(note.lang)
+            let name: str = if lang.is_empty() { note.title.clone() } else { "${note.title} [$lang]" }
+            if wiki.lines >= DIGEST_ARTICLES || !wiki.add("- $name: ${note.text}\n", wiki_room) { full = true }
+        }
+    }
+
+    let posts = Part { heading: "WHAT PEOPLE HAVE BEEN POSTING ABOUT IT (the day each was posted comes first)" }
+    let posts_room = budget - linked.text.len() - wiki.text.len()
+    for i in n.posts_newest_first() {
+        if posts.lines >= DIGEST_POSTS { break }
+        let note = n.items[i]
+        let day = day_of(note.when)
+        let line: str = if day.is_empty() { "- ${note.text}\n" } else { "- $day: ${note.text}\n" }
+        if !posts.add(line, posts_room) { break }
+    }
+
+    let out: str = ""
+    for part in [linked, wiki, posts] {
+        if part.lines == 0 { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(part.text)
+    }
+    out
+}
+
+priv fn plural(n: u64, one: str, many: str) -> str {
+    if n == 1 { return "1 $one" }
+    "$n $many"
+}
+
+/// A line for the window: "Read 3 Wikipedia articles, 1 linked page and 14 posts (X 8,
+/// Mastodon 6) before writing."
+pub fn Notes.sentence(n: Notes) -> str {
+    let articles = n.count({ k => is_article(k) })
+    let pages = n.count({ k => k == Kind.Page })
+    let on_x = n.count({ k => k == Kind.XSearch || k == Kind.XPlain || k == Kind.XPost })
+    let tagged = n.count({ k => k == Kind.Tag })
+    let parts: Vec<str> = []
+    if articles > 0 { parts.push(plural(articles, "Wikipedia article", "Wikipedia articles")) }
+    if pages > 0 { parts.push(plural(pages, "linked page", "linked pages")) }
+    if on_x + tagged > 0 {
+        let from: str = if on_x > 0 && tagged > 0 { " (X $on_x, Mastodon $tagged)" } else if on_x > 0 { " on X" } else { " on Mastodon" }
+        parts.push("${plural(on_x + tagged, "post", "posts")}$from")
+    }
+    if parts.is_empty() { return "Nothing was found to read about it, so the story comes from what the writer knows." }
+    let out: str = "Read "
+    for i in 0..parts.len() {
+        if i > 0 { out.push(if i + 1 == parts.len() { " and " } else { ", " }) }
+        out.push(parts[i])
+    }
+    out.push(" before writing.")
+    out
+}
+
+/// Text made safe inside a Markdown list item: nothing in it starts a link, a tag or a heading.
+priv fn quoted(text: str) -> str {
+    text.replace("[", "(").replace("]", ")").replace("<", "‹").replace(">", "›").replace("`", "'")
+}
+
+priv fn link(label: str, url: str) -> str {
+    if url.is_empty() { return quoted(label) }
+    "[${quoted(label)}](${url.replace("(", "%28").replace(")", "%29").replace(" ", "%20")})"
+}
+
+/// A page for the story's folder, in Markdown: what was asked, everything that was read with
+/// where it can be found, and what was looked for in vain.
+pub fn Notes.page(n: Notes, prompt: str) -> str {
+    let out: str = "# What was read before this story was written\n\n"
+    out.push("The request: ${quoted(one_line(prompt, 600))}\n\n")
+    out.push("These were looked up on the internet and handed to the writer as background. They are other\npeople's words, quoted in part; follow a link to read one whole.\n")
+    for source in ["Linked page", "Wikipedia", "X", "Mastodon"] {
+        let head = false
+        for note in n.items {
+            if note.kind.source() != source { continue }
+            if !head {
+                out.push("\n## $source\n\n")
+                head = true
+            }
+            // Mastodon names a writer by their handle; X's embed gives the name they show.
+            let label: str = if !note.title.is_empty() {
+                note.title.clone()
+            } else if note.author.is_empty() {
+                "post"
+            } else if note.kind == Kind.Tag {
+                "@${note.author}"
+            } else {
+                note.author.clone()
+            }
+            out.push("- ${link(label, note.url)}")
+            if !note.when.is_empty() { out.push(", ${quoted(note.when)}") }
+            out.push(": ${quoted(note.text)}\n")
+        }
+    }
+    let head = false
+    for l in n.looked {
+        // A lookup that gave only what another had given found something.
+        if l.found + l.same > 0 { continue }
+        if !head {
+            out.push("\n## Looked for and not found\n\n")
+            head = true
+        }
+        let why: str = if l.trouble.is_empty() { "nothing there" } else { l.trouble.clone() }
+        out.push("- ${l.kind.source()}, ${quoted(one_line(l.about, 200))}: ${quoted(why)}\n")
+    }
+    out
+}
+
+/// The line that parts what a reading says of itself from what it read.
+priv const REPORT_RULE: str = "==== what was read ===="
+
+/// What the program that reads up prints: a sentence, a line for each thing the reader can act
+/// on, then the rule and the digest for the agent.
+pub fn Notes.report(n: Notes, budget: u64) -> str {
+    let out: str = "${n.sentence()}\n"
+    // A warning quotes a service's own words, which must not be able to pass for the rule.
+    for w in n.warnings { out.push("${one_line(w.replace(REPORT_RULE, ""), 300)}\n") }
+    out.push("$REPORT_RULE\n")
+    out.push(n.digest(budget))
+    out
+}
+
+/// A report taken apart again: what to tell the reader, and the digest for the agent.
+pub fn read_report(said: str) -> (str, str) {
+    let at: u64 = said.find(REPORT_RULE) catch {
+        std.NotFound { .. } => return (one_line(said, 600), "")
+    }
+    let told = one_line(said[..at], 600)
+    let rest = said[(at + REPORT_RULE.len())..].trim().clone()
+    (told, rest)
+}
