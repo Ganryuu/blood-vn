@@ -24,6 +24,11 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
+    // One C call of the standard library's, and no C of the app's own: `execve`, behind
+    // `std.sys.exec_replace`, which starts the app again as an X11 program on a desktop that
+    // gives a Wayland window no title bar (see `titlebar.blood`). The standard library has no
+    // other way to replace the running program, and reaching its C services takes this line.
+    ffi: .Some { value: Ffi {} }
     test_deps: [
         Dep { name: "zip", source: .Blood }
         Dep { name: "verify", source: .Blood }

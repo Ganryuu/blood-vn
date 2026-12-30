@@ -9,6 +9,9 @@ namespace studio
 priv const WIDTH: f32 = 1280.0
 priv const HEIGHT: f32 = 720.0
 
+/// What the program ends with when no window could be opened.
+priv const NO_WINDOW: u8 = 2
+
 priv const USAGE: str = "usage: blood-vn [FOLDER] [options]
 
 With no FOLDER, opens the library: ./stories when it exists, else ~/.local/share/blood-vn/stories.
@@ -28,6 +31,10 @@ FOLDER is a story to open, or a folder of stories to use as the library.
   --live-input     with --headless-render, act on the test input the window host sends
 
   --settings FILE  the file the settings are kept in (default: ~/.config/blood-vn/settings.json)
+
+On GNOME's Wayland the window is opened through X11, because GNOME draws a title bar (close,
+minimise, maximise) for X11 windows only. BLOOD_VN_WINDOW=wayland keeps it on Wayland, with
+no title bar; BLOOD_VN_WINDOW=x11 opens it through X11 on any Wayland desktop.
 
   --import-dictionary FILE   add a dictionary in Yomitan's format and exit, with no window
   --find-assets FOLDER       find the pictures and sounds the story in FOLDER asks for among
@@ -168,7 +175,7 @@ priv fn refresh_pictures(mut sh: ui.Window, mut s: App, mut held: Vec<ui.ImageId
 }
 
 pub fn main() -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
 {
     let args = std.os.args()
     if args.any({ a => a == "--help" || a == "-h" }) {
@@ -207,6 +214,10 @@ pub fn main() -> u8
         let plan: str = flag_value(args, "--plan") ?? scout.guess(prompt).json()
         return provide { std.tasks.PoolTasks, http.DnsLookup } { read_up(folder, plan, prompt, prefs) }
     }
+    // Every mode above runs without a window. From here on one opens, and on a desktop that
+    // would leave it without a title bar the app starts itself again as an X11 program.
+    let headless = flag_value(args, "--headless-render").is_some()
+    if !headless { settle_window() }
     let library: str = flag_value(args, "--library") ?? default_library()
     let opened: Option<str> = .None
     if operand(args) is .Some(arg) {
@@ -238,7 +249,7 @@ pub fn main() -> u8
     let running: Option<agents.Running> = .None
     if first is .Some(i) { handle(mut app, Msg.Begin(i), mut running) }
     if flag_value(args, "--script") is .Some(script) { run_script(mut app, script, mut running) }
-    app.frozen = flag_value(args, "--headless-render").is_some() && !args.any({ a => a == "--live-input" })
+    app.frozen = headless && !args.any({ a => a == "--live-input" })
     // What is heard follows the app's state: a story opened straight into a scene has its
     // music from the first frame.
     let desk = SoundDesk.open()
@@ -278,10 +289,7 @@ pub fn main() -> u8
                 },
             )
             if !opened_window {
-                if !r.is_open(ui.app.MAIN) {
-                    std.sys.Stdio.eprintln("blood-vn: no window could be opened (is there a display, and a Vulkan driver?)")
-                    break 2
-                }
+                if !r.is_open(ui.app.MAIN) { break NO_WINDOW }
                 opened_window = true
             }
             if app.new_pictures {
@@ -293,5 +301,11 @@ pub fn main() -> u8
     }
     dismiss(move running)
     desk.close()
+    if code == NO_WINDOW {
+        // A copy started for X11 that found no X11 display goes back to Wayland and does not
+        // return from this call.
+        if !headless { unsettle_window() }
+        std.sys.Stdio.eprintln("blood-vn: no window could be opened (is there a display, and a Vulkan driver?)")
+    }
     code
 }

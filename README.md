@@ -82,6 +82,12 @@ Stories are kept in `./stories` when the app is started from a folder that has o
 repository does, and otherwise in `~/.local/share/blood-vn/stories`. `bin/blood-vn FOLDER` opens
 one story directly, or uses FOLDER as the library; `bin/blood-vn --help` lists the rest.
 
+**The title bar** (close, minimise, maximise, and dragging the window) is drawn by your desktop,
+not by the app. GNOME on Wayland draws none for a program that asks for one, so there the app
+opens its window through X11 (Xwayland), where GNOME does. `BLOOD_VN_WINDOW=wayland bin/blood-vn`
+keeps the window on Wayland, without a bar; `BLOOD_VN_WINDOW=x11` uses X11 on any Wayland
+desktop. Not yet tried on a high-density screen, where an X11 window can come out soft.
+
 ### From the terminal
 
 The same engine without a window, for scripts and for agents working on stories:
@@ -116,13 +122,13 @@ bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # 
 
 ## Tests
 
-Every check is a Blood `test` block run by `blood test` (539 of them); nothing drives the app
+Every check is a Blood `test` block run by `blood test` (548 of them); nothing drives the app
 from outside. `blood check && blood lint` is the gate before a change is done.
 
 | What | How Blood does it | Where |
 |---|---|---|
 | Examples | `test "..." { assert ... }`, with `std.test.TempDir` and `MemFs` for files | every `*_tests.blood` |
-| Any input, not just the examples | `verify.property` draws inputs from a tape and shrinks a failure to the smallest one | each package's `props_tests.blood` (39 properties) |
+| Any input, not just the examples | `verify.property` draws inputs from a tape and shrinks a failure to the smallest one | each package's `props_tests.blood` (40 properties) |
 | Whole stories | playback as a `verify.Model`, walked to the end: no reader stuck, every run ends, every scene and ending reached | `core/routes_tests.blood` |
 | Screens | clicks and keys through the real drawing code in a `ui.Scene`; the toolkit's own layout checker | `studio/view_tests.blood`, `studio/read_view_tests.blood` |
 | What is drawn | the frame a headless window is handed; pixels read back from an offscreen window | `studio/frame_tests.blood` |

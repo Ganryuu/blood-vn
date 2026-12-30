@@ -1,0 +1,162 @@
+/// Who draws the title bar: the choice between Wayland and X11, and the environments the app
+/// starts itself again with. Starting again replaces the running program, which no test can
+/// outlive, so that step is tried by hand on GNOME's own compositor (see AGENTS.md); what
+/// decides it, and what it is given, is tested here.
+namespace studio
+
+priv fn gnome_on_wayland() -> Desktop {
+    Desktop { wayland: "wayland-0", x11: ":0", names: "ubuntu:GNOME" }
+}
+
+test "on GNOME's Wayland the window opens through X11, where GNOME draws its title bar" {
+    assert gnome_on_wayland().wants_x11()
+    // The variable is a list of names and its letters are written every way.
+    for names in ["GNOME", "gnome", "ubuntu:GNOME", "GNOME-Classic:GNOME", "pop:GNOME", " zorin : GNOME ", "Pantheon"] {
+        let d = Desktop { names: names.clone(), ..gnome_on_wayland() }
+        assert d.bare()
+        assert d.wants_x11()
+    }
+}
+
+test "a desktop that draws the title bar itself keeps its Wayland window" {
+    for names in ["KDE", "sway", "Hyprland", "COSMIC", "niri", "LXQt", "", ":", "GNOMEish", "not-gnome"] {
+        let d = Desktop { names: names.clone(), ..gnome_on_wayland() }
+        assert !d.bare()
+        assert !d.wants_x11()
+        assert !d.stays_bare()
+    }
+}
+
+test "an X11 session is left as it is, and so is a Wayland session with no X11 display to use" {
+    let on_x11 = Desktop { wayland: "", ..gnome_on_wayland() }
+    assert !on_x11.wants_x11()
+    assert !on_x11.stays_bare()
+    let no_xwayland = Desktop { x11: "", ..gnome_on_wayland() }
+    assert !no_xwayland.wants_x11()
+    // That one is worth a line on the terminal: its window will have no title bar.
+    assert no_xwayland.stays_bare()
+    let nothing = Desktop {}
+    assert !nothing.wants_x11()
+    assert !nothing.stays_bare()
+}
+
+test "the learner's own choice wins either way" {
+    let stay = Desktop { asked: "wayland", ..gnome_on_wayland() }
+    assert !stay.wants_x11()
+    let go = Desktop { asked: "x11", names: "KDE", ..gnome_on_wayland() }
+    assert go.wants_x11()
+    // Asking for X11 where there is none changes nothing, and a word that is neither is no choice.
+    let nowhere = Desktop { asked: "x11", x11: "", names: "KDE", ..gnome_on_wayland() }
+    assert !nowhere.wants_x11()
+    let unclear = Desktop { asked: "yes", ..gnome_on_wayland() }
+    assert unclear.wants_x11()
+    // Somebody who chose Wayland with no X11 display has been told nothing they did not choose.
+    let chosen = Desktop { asked: "wayland", x11: "", ..gnome_on_wayland() }
+    assert !chosen.stays_bare()
+}
+
+test "the environment is read as it is written: the session's desktop name stands in, and the choice in any letters" {
+    let env = std.sys.EnvMap.from([("WAYLAND_DISPLAY", "wayland-1"), ("DISPLAY", ":1"), ("XDG_SESSION_DESKTOP", "gnome"), ("BLOOD_VN_WINDOW", " Wayland ")])?
+    let d = Desktop.of(env)
+    assert d.wayland == "wayland-1"
+    assert d.x11 == ":1"
+    assert d.names == "gnome"
+    assert d.asked == "wayland"
+    assert d.bare()
+    assert !d.wants_x11()
+    // The current desktop's names come first when both are there.
+    let both = std.sys.EnvMap.from([("XDG_CURRENT_DESKTOP", "KDE"), ("XDG_SESSION_DESKTOP", "gnome")])?
+    assert Desktop.of(both).names == "KDE"
+    assert Desktop.of(std.sys.EnvMap.empty()) == Desktop {}
+}
+
+test "the copy started for X11 has no Wayland display, remembers the one it left, and keeps everything else" {
+    let env = std.sys.EnvMap.from([("HOME", "/home/reader"), ("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0"), ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME"), ("XAUTHORITY", "/run/user/1000/.mutter-Xwaylandauth.ABC123")])?
+    assert Desktop.of(env).wants_x11()
+    let next = x11_environment(move env)?
+    assert next.get("WAYLAND_DISPLAY").is_none()
+    assert next.get(CAME_FROM_VAR) == .Some("wayland-0")
+    assert next.get("DISPLAY") == .Some(":0")
+    assert next.get("HOME") == .Some("/home/reader")
+    assert next.get("XAUTHORITY") == .Some("/run/user/1000/.mutter-Xwaylandauth.ABC123")
+    assert next.len() == 5
+    // It does not start itself again.
+    assert !Desktop.of(next).wants_x11()
+}
+
+test "a copy that found no X11 display goes back to the Wayland display it left, and stays there" {
+    let env = std.sys.EnvMap.from([("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":7"), ("XDG_CURRENT_DESKTOP", "GNOME")])?
+    let on_x11 = x11_environment(move env)?
+    let .Some(back) = wayland_environment(move on_x11)? else {
+        assert false
+        return
+    }
+    assert back.get("WAYLAND_DISPLAY") == .Some("wayland-0")
+    assert back.get(CAME_FROM_VAR).is_none()
+    assert back.get(WINDOW_VAR) == .Some("wayland")
+    assert back.get("DISPLAY") == .Some(":7")
+    assert !Desktop.of(back).wants_x11()
+    // From there, a window that cannot be opened is simply reported.
+    assert wayland_environment(move back)?.is_none()
+}
+
+test "a copy that was never started for X11 has nowhere to go back to" {
+    let plain = std.sys.EnvMap.from([("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0"), ("XDG_CURRENT_DESKTOP", "KDE")])?
+    assert wayland_environment(move plain)?.is_none()
+    assert wayland_environment(std.sys.EnvMap.empty())?.is_none()
+}
+
+priv const DISPLAYS: [str; 4] = ["", "wayland-0", ":0", "wayland-bvn"]
+priv const DESKTOPS: [str; 7] = ["", "GNOME", "ubuntu:GNOME", "KDE", "sway", "Pantheon", "gnome:x"]
+priv const CHOICES: [str; 5] = ["", "wayland", "x11", "X11", "maybe"]
+
+@tag("property")
+test "whatever the environment says, the app starts itself again at most twice and loses none of its variables" {
+    verify.property(name: "starting again", trials: 600) { mut t =>
+        let pairs: Vec<(str, str)> = [("HOME", "/home/reader")]
+        let wayland = DISPLAYS[t.pick(4)].clone()
+        let x11 = DISPLAYS[t.pick(4)].clone()
+        let names = DESKTOPS[t.pick(7)].clone()
+        let asked = CHOICES[t.pick(5)].clone()
+        let left = DISPLAYS[t.pick(4)].clone()
+        t.show("wayland", wayland)
+        t.show("x11", x11)
+        t.show("names", names)
+        t.show("asked", asked)
+        t.show("left", left)
+        if !wayland.is_empty() { pairs.push(("WAYLAND_DISPLAY", wayland.clone())) }
+        if !x11.is_empty() { pairs.push(("DISPLAY", x11.clone())) }
+        if !names.is_empty() { pairs.push(("XDG_CURRENT_DESKTOP", names.clone())) }
+        if !asked.is_empty() { pairs.push((WINDOW_VAR, asked.clone())) }
+        // A variable somebody left behind from an earlier run is in the draw as well.
+        if !left.is_empty() { pairs.push((CAME_FROM_VAR, left.clone())) }
+        let env = std.sys.EnvMap.from(pairs) catch {
+            std.Malformed { .. } => return false
+        }
+        let starts: u64 = 0
+        // Before the window: at most one start, and the copy it makes wants no other.
+        if Desktop.of(env).wants_x11() {
+            env = x11_environment(move env) catch {
+                std.Malformed { .. } => return false
+            }
+            starts += 1
+            if Desktop.of(env).wants_x11() { return false }
+            if env.get("WAYLAND_DISPLAY").is_some() { return false }
+        }
+        // Say no window could be opened: at most one start back, onto a Wayland display, for good.
+        let back = wayland_environment(move env) catch {
+            std.Malformed { .. } => return false
+        }
+        if back is .Some(again) {
+            starts += 1
+            if Desktop.of(again).wants_x11() { return false }
+            if again.get("WAYLAND_DISPLAY").is_none() { return false }
+            if again.get("HOME") != .Some("/home/reader") { return false }
+            let third = wayland_environment(move again) catch {
+                std.Malformed { .. } => return false
+            }
+            if third.is_some() { return false }
+        }
+        starts <= 2
+    }
+}

@@ -111,6 +111,7 @@ No existing issue was found for it.
 | JPEG encoder writes standard Huffman tables only | #1731, open, with a patch | Savings on nine pictures: 2.8 to 25.3%, median 10.6% (our first figure, "11 to 23%", was too narrow) | [`C1`](upstream/drafts/C1-comment-for-1731-jpeg-optimised-huffman.md) |
 | No lossy format that keeps transparency | #5863, open | A soft-alpha sprite: 790 KB lossless against 46 to 64 KB lossy | [`C3`](upstream/drafts/C3-comment-for-5863-lossy-webp-alpha.md) |
 | `zip` has no streaming reader | #2093, open | Memory on a real 15.7 MB archive | [`C9`](upstream/drafts/C9-comment-for-2093-zip-reader-memory.md) |
+| A window on GNOME's Wayland has no title bar | #1901, open; #10828, #10829, #10830 for the calls an app's own bar would need | A run on mutter 46.2 with what it offers, the X11 window's frame and buttons exercised, and a stop-gap inside the host | [`C10`](upstream/drafts/C10-comment-for-1901-gnome-wayland-no-title-bar.md) |
 | A text field's label is drawn as bright as its value | #533, open | Nothing new; still so at `d91143d` ([`upstream/uicheck`](upstream/uicheck/)) | |
 | Japanese, Chinese and Korean text is boxes on Linux in the default font | #2861, open | Nothing new; still so at `d91143d` | |
 | Palette PNG output | #9884, open | | |
@@ -346,6 +347,69 @@ and hand-written property loops. Here it was first-party packages throughout, th
 property tools of the fourth round, and two guarantees neither of those languages gives: the
 package that reads untrusted text holds no capability, and a started child cannot be forgotten.
 What was missing was small and ordinary (gaps 19 and 20), and one seam in `verify` (gap 18).
+## Sixth round, 2026-12-30: the window's title bar
+
+The owner ran the app on a laptop and its window had no title bar: no close, minimise or
+maximise button, and nothing to drag it by. On this station the bar had always been there. The
+difference is the desktop: this one runs GNOME on X11, the laptop GNOME on Wayland. Met at
+0.0.25; the host code is the same at `d91143d` (read, not run).
+
+### What we found
+
+`ui` draws no title bar on Linux. On X11 the window manager adds one. On Wayland the host asks
+the compositor to add one (`zxdg_toplevel_decoration_v1`, server side), only if the compositor
+offers that protocol, and GNOME's does not. We ran the app on GNOME's own compositor (mutter
+46.2, headless, on a private bus) with `WAYLAND_DEBUG=1`: the list of what it offers has no
+`zxdg_decoration_manager_v1`, and the window is created with a title, an app id and nothing
+else. Nothing is printed.
+
+Upstream knows: #1901 (open) asks for app-drawn title bars, and a comment there names GNOME and
+the same way round it we took. #10828, #10829 and #10830 (open) ask for the calls a bar of the
+app's own would need.
+
+### What we do
+
+On a Wayland desktop that lists GNOME (or Pantheon, built on the same library), the app starts
+itself again without `WAYLAND_DISPLAY`, the host opens an X11 window through Xwayland, and GNOME
+frames it (`studio/titlebar.blood`, 135 lines; nine tests, one a property). If no X11 window can
+be opened the app goes back to Wayland. Checked on mutter with its own pointer: drag, maximise,
+restore, minimise and close all work, and the program ends with 0
+([`C10`](upstream/drafts/C10-comment-for-1901-gnome-wayland-no-title-bar.md) has the numbers).
+
+### What worked
+
+- **The environment is a value.** `std.sys.Env.snapshot()` gives an `EnvMap` with `unset` and
+  `set` that return a new map. The two environments the app restarts with are plain functions
+  of a map, so "the app starts itself at most twice, whatever the environment says" is a
+  property over 600 drawn environments, with no process started.
+- **The FFI is one visible line.** `std.sys.exec_replace` needs a C service, and the compiler
+  refused it with the line to add to `package.blood` and why. A reader of the package file sees
+  that the app reaches C, and for what.
+- **Struct update keeps table tests short**: `Desktop { names: n.clone(), ..gnome_on_wayland() }`.
+
+### Gaps, each seen by us
+
+| | Finding | How we know | What we do |
+|---|---|---|---|
+| 22 | **A `ui` window on GNOME's Wayland has no title bar, and nothing says so.** There is no fallback (a bar drawn by `ui`, libdecor, or X11) and no line on standard error. | Run on mutter 46.2; `linux/wayland_linux.c`, `create_toplevel`. Already #1901. | Restart through X11. `C10` proposes the same inside the host: a few lines, no new API. |
+| 23 | **An app cannot draw a working title bar itself.** `ui` has `quit` and `fullscreen` and no call to move, resize, maximise or minimise a window. | `grep` of `window/*.blood`, `app.blood` and `host/abi.blood` for those words finds `toggle_fullscreen` only; the host never calls `xdg_toplevel_move`. Already #10828 and #10829. | Nothing possible in the app. |
+| 24 | **`ui` does not say which display server the window opened on, or whether the system framed it.** | No such name in `pkg.sig`. | We go by `XDG_CURRENT_DESKTOP`, a name where a fact was wanted. |
+| 25 | **`std.sys.Net` has no Unix-domain socket.** `SocketAddr` is `V4` or `V6`. | `std.sig`. An app cannot ask the Wayland compositor what it offers, or talk to D-Bus or PipeWire, without FFI. | Same as 24. |
+| 26 | **Replacing the running program takes an FFI declaration.** `std.sys.exec_replace` is public and documented, but it `needs { std.sys.ProcSys }`, a C service, so a package with `caps: [.Process]` is refused until it adds `ffi: Ffi {}`. `std.sys.Process` has `run`, `kill` and `exit` and no `exec`. | `blood check`: "cannot provide `std.sys.ProcSys`: package does not declare capability `.Ffi`". | Added the line, with a comment saying it covers one call. A `.Process` operation would keep the app free of FFI. |
+
+### What we got wrong
+
+Every look at the app before this was either offscreen (`--headless-render`, no window manager
+at all) or on X11. A window's frame is the one part of the app that neither can show. We now
+check a change to how the window opens on a Wayland GNOME (`AGENTS.md` has the recipe).
+
+### Compared with other toolkits
+
+As far as we know (not checked today): GTK and Qt draw their own bars on GNOME, SDL and GLFW
+use libdecor there, and winit draws one through `sctk-adwaita`. Blood's `ui` is
+where those were before, with one thing in its favour: the host is C in one file per
+display server and already falls back from Wayland to X11, so the stop-gap is small.
+
 ## How a finding gets into this file
 
 1. Write the smallest program that shows it, with documented API only. If it needs a window, run

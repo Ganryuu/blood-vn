@@ -1,0 +1,135 @@
+/// Who draws the window's title bar, with its close, minimise and maximise buttons.
+///
+/// Blood's `ui` draws none. On X11 the window manager always adds one. On Wayland `ui` asks the
+/// compositor to add one (the xdg-decoration protocol), and GNOME's compositor does not offer
+/// that: a window opened there has no bar at all, so nothing to drag it by and no buttons
+/// (seen on mutter 46.2, which lists no `zxdg_decoration_manager_v1`). `ui` has no call to
+/// move, minimise or maximise a window either, so the app cannot draw a working bar of its own.
+///
+/// GNOME does frame X11 windows, and its Wayland sessions run Xwayland for them. So on such a
+/// desktop the app starts itself again without `WAYLAND_DISPLAY`, and `ui` opens an X11 window.
+namespace studio
+
+/// The variable a learner sets to choose for themselves: `wayland` or `x11`.
+pub const WINDOW_VAR: str = "BLOOD_VN_WINDOW"
+
+/// Set on the copy started for X11 to the Wayland display it left, so that a copy that finds
+/// no X11 display after all can go back there.
+pub const CAME_FROM_VAR: str = "BLOOD_VN_WAYLAND_WAS"
+
+/// Desktops whose Wayland compositor draws no title bar for a window that asks for one.
+/// GNOME's is the one tested; Pantheon's is built on the same library, libmutter.
+priv const BARE_DESKTOPS: [str; 2] = ["gnome", "pantheon"]
+
+/// What the environment says about where the window will open.
+@derive(Eq, Show)
+pub struct Desktop {
+    /// `WAYLAND_DISPLAY`: not empty in a Wayland session.
+    pub wayland: str = ""
+    /// `DISPLAY`: not empty where X11 programs can open windows, Xwayland included.
+    pub x11: str = ""
+    /// `XDG_CURRENT_DESKTOP`, such as `ubuntu:GNOME`; `XDG_SESSION_DESKTOP` when that is empty.
+    pub names: str = ""
+    /// `BLOOD_VN_WINDOW`: the learner's own choice, when they made one.
+    pub asked: str = ""
+    /// `BLOOD_VN_WAYLAND_WAS`: the Wayland display this copy left for X11.
+    pub came_from: str = ""
+}
+
+priv fn value_of(env: std.sys.EnvMap, name: str) -> str {
+    env.get(name) ?? ""
+}
+
+/// The desktop an environment describes.
+pub fn Desktop.of(env: std.sys.EnvMap) -> Desktop {
+    let names = value_of(env, "XDG_CURRENT_DESKTOP")
+    if names.trim().is_empty() { names = value_of(env, "XDG_SESSION_DESKTOP") }
+    Desktop {
+        wayland: value_of(env, "WAYLAND_DISPLAY"),
+        x11: value_of(env, "DISPLAY"),
+        names,
+        asked: value_of(env, WINDOW_VAR).trim().lower(),
+        came_from: value_of(env, CAME_FROM_VAR),
+    }
+}
+
+/// True on a desktop whose Wayland windows get no title bar. `XDG_CURRENT_DESKTOP` is a list:
+/// Ubuntu's is `ubuntu:GNOME`, and any one name settles it.
+pub fn Desktop.bare(d: Desktop) -> bool {
+    for part in d.names.split(":") {
+        let name = part.trim().lower()
+        for bare in BARE_DESKTOPS {
+            if name == bare { return true }
+        }
+    }
+    false
+}
+
+/// True when the window should be opened through X11 and not through Wayland: in a Wayland
+/// session that also runs X11 programs, when the learner asked for it or the desktop would
+/// leave a Wayland window without a title bar.
+pub fn Desktop.wants_x11(d: Desktop) -> bool {
+    if d.wayland.is_empty() || d.x11.is_empty() { return false }
+    if d.asked == "wayland" { return false }
+    if d.asked == "x11" { return true }
+    d.bare()
+}
+
+/// True when the window will have no title bar and nothing can be done about it here.
+pub fn Desktop.stays_bare(d: Desktop) -> bool {
+    !d.wayland.is_empty() && d.x11.is_empty() && d.asked != "wayland" && d.bare()
+}
+
+/// The environment for the copy that opens its window through X11.
+pub fn x11_environment(move env: std.sys.EnvMap) -> std.sys.EnvMap fails { std.Malformed } {
+    let was = value_of(env, "WAYLAND_DISPLAY")
+    env.unset("WAYLAND_DISPLAY").set(CAME_FROM_VAR, was)?
+}
+
+/// The environment for going back to Wayland from a copy that was started for X11, or nothing
+/// for a copy that was not. It carries the choice `wayland`, so the next copy stays there.
+pub fn wayland_environment(move env: std.sys.EnvMap) -> Option<std.sys.EnvMap> fails { std.Malformed } {
+    let was = value_of(env, CAME_FROM_VAR)
+    if was.is_empty() { return .None }
+    .Some(env.unset(CAME_FROM_VAR).set("WAYLAND_DISPLAY", was)?.set(WINDOW_VAR, "wayland")?)
+}
+
+/// Starts this program again with `env`, in place of the running one. Comes back only when
+/// that could not be done, with why.
+priv fn start_again(env: std.sys.EnvMap) -> str needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+    let .Some(program) = own_program() else { return "its own file could not be found" }
+    let argv: Vec<str> = [program.clone()]
+    for a in std.os.args() { argv.push(a.clone()) }
+    std.sys.exec_replace(program, argv, env) catch {
+        std.os.Errno { code } => return "the system refused (error $code)"
+    }
+    "the system did not start it"
+}
+
+/// Called before the window opens. On a desktop that would leave the window without a title
+/// bar, starts the app again as an X11 program and never comes back; otherwise does nothing.
+pub fn settle_window() needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Stdio } {
+    let here = Desktop.of(std.sys.Env.snapshot())
+    if here.stays_bare() {
+        std.sys.Stdio.eprintln("blood-vn: this desktop draws no title bar for the window, and there is no X11 display to open it on instead")
+        return
+    }
+    if !here.wants_x11() { return }
+    let env = x11_environment(std.sys.Env.snapshot()) catch {
+        std.Malformed { .. } => return
+    }
+    let why = start_again(env)
+    std.sys.Stdio.eprintln("blood-vn: could not start again as an X11 program: $why. The window opens without a title bar.")
+}
+
+/// Called when no window could be opened. A copy that was started for X11 goes back to Wayland
+/// and never comes back; any other copy does nothing.
+pub fn unsettle_window() needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Stdio } {
+    let back = wayland_environment(std.sys.Env.snapshot()) catch {
+        std.Malformed { .. } => return
+    }
+    let .Some(env) = back else { return }
+    std.sys.Stdio.eprintln("blood-vn: no X11 window could be opened, so the window opens through Wayland, without a title bar")
+    let why = start_again(env)
+    std.sys.Stdio.eprintln("blood-vn: could not start again: $why")
+}
