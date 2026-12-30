@@ -53,6 +53,8 @@ priv struct Lane {
     timeout: http.ClientTimeout
     /// The name `robots.txt` files know this crawler by.
     token: str
+    /// Headers that go to one origin each.
+    origin_headers: Vec<OriginHeader>
     active: u64 = 0
     tally: Summary = Summary {}
     /// Pages finished since the last visit to the frontier, on their way to the caller.
@@ -149,7 +151,18 @@ priv fn begin(
         give_up(mut lane, desk, job, 0, "the host name could not be resolved", started_ns, now)
         return
     }
-    let request = http.ClientRequest { method: .Get, url: job.url.clone(), headers: lane.headers.clone(), timeout: lane.timeout }
+    // A header that belongs to one site goes with requests to that site alone: this address may
+    // be where a redirect led, and a token must not follow it there.
+    let headers = lane.headers.clone()
+    let sendable = true
+    for h in lane.origin_headers {
+        if h.goes_to(job.url) && (try headers.set(h.name, h.value)).is_err() { sendable = false }
+    }
+    if !sendable {
+        give_up(mut lane, desk, job, 0, "a header meant for this site cannot be sent as one", started_ns, now)
+        return
+    }
+    let request = http.ClientRequest { method: .Get, url: job.url.clone(), headers, timeout: lane.timeout }
     let trust: Option<Shared<tls.TrustStore>> = if secure {
         match roots {
             .Some(s) => .Some(Shared.share(s))
@@ -402,6 +415,7 @@ priv fn shard(config: Config, share: u64, desk: Mutex<Desk>, out: std.sync.Chann
         reactor
         timeout: http.ClientTimeout { connect_ms: config.connect_ms, headers_ms: config.timeout_ms, total_ms: config.timeout_ms, idle_ms: config.timeout_ms }
         token: product_token(config.user_agent)
+        origin_headers: config.headers.clone()
     }
     let jobs: Vec<Job> = []
     let blocked: Vec<Job> = []

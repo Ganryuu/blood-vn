@@ -100,6 +100,21 @@ http.HostLookup, std.tasks.Tasks }`: in a `main`, `provide { std.tasks.PoolTasks
 around the call, as `crawl/main.blood` does. A package that depends on `crawl` grants it its
 capabilities on the `Dep` line, as for any package in this workspace that has `caps`.
 
+A key or token that one site gave the caller goes in `Config.headers`, tied to that site:
+
+```blood
+let config = crawl.Config {
+    seeds: ["https://api.example.org/search?q=robots"]
+    headers: [crawl.OriginHeader { origin: "https://api.example.org", name: "Authorization", value: "Bearer $token" }]
+}
+```
+
+It is sent with requests to that origin (scheme, host and port) and with no other, so a
+redirect that leaves the site goes on without it. A value that cannot be a header fails the
+request instead of being sent in pieces. The many seeds of one `run` are fetched side by side,
+which is how the app reads up on a request: five lookups on four sites took 1.4 seconds
+(`scout/README.md`).
+
 The parts are usable alone and touch nothing outside the program:
 
 | File | What is in it |
@@ -215,11 +230,12 @@ second between them.
 
 ## Checked
 
-`blood test crawl` runs 92 tests: URL resolution against the examples of RFC 3986 section 5.4,
+`blood test crawl` runs 94 tests: URL resolution against the examples of RFC 3986 section 5.4,
 the scanner (and that it allocates nothing once warm), `robots.txt`, the frontier's rules with
 the clock passed in, the JSON, and whole crawls of a small site served on 127.0.0.1 from inside
 the test (redirects, a redirect loop, `robots.txt` obeyed, ignored and moved, gzip, depth and
-page limits, truncation, stopping, the delay, a dead host, a refused private address, `fetch`).
+page limits, truncation, stopping, the delay, a dead host, a refused private address, `fetch`,
+and a header meant for one site going to that site and no other).
 None leaves the machine.
 
 Outside the tests, the scanner and URL code were set once, by hand, against an independent

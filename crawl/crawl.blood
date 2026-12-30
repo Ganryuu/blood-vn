@@ -48,6 +48,22 @@ pub struct Config {
     pub threads: u64 = 0
     /// Keep the body of each page in `Page.body`, and read bodies that are not HTML too.
     pub keep_body: bool = false
+    /// Headers that go to one site each: a key or a token that site gave the caller.
+    pub headers: Vec<OriginHeader> = []
+}
+
+/// A header sent with every request to one origin and with no other request. A redirect that
+/// leaves the origin goes on without it, so a site cannot pass a caller's token to another.
+pub struct OriginHeader {
+    /// Scheme, host and any port, as `origin_of` gives them: "https://api.example.org".
+    pub origin: str
+    pub name: str
+    pub value: str
+}
+
+/// Whether `h` goes with a request for the normalised address `url`.
+pub fn OriginHeader.goes_to(h: OriginHeader, url: str) -> bool {
+    !h.origin.is_empty() && origin_of(url) == h.origin
 }
 
 /// What the crawl learned from one address.

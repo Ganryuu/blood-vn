@@ -69,6 +69,14 @@ impl http.Handler for TestSite {
                 tx.push_bytes(ZIPPED)
             }
             "/from-gz" => html_reply(mut tx, "<title>From gz</title>", date, close)
+            // Says back what the request's `Authorization` header held.
+            "/whoami" => {
+                let who: str = match try http.header(rx, req.head, "authorization") {
+                    .Ok(held) => std.text.from_utf8_lossy(span_bytes(rx, held))
+                    .Err(_) => "nobody"
+                }
+                http.write_bytes_response(mut tx, 200, "text/plain", who, date, close)
+            }
             _ => http.write_bytes_response(mut tx, 404, "text/html", "<title>Not here</title><a href=\"/from-404\">x</a>", date, close)
         }
     }
@@ -313,6 +321,55 @@ test "fetch downloads one file whatever it is, and follows its redirects" {
 }
 
 priv fn drop_test_site(move _site: TestSite) {}
+
+@tag("net")
+@timeout(ms: 20000)
+test "a header for one site goes to that site and to no other" {
+    provide { TestNet } {
+        let listeners = http.listen_shards(http.LOOPBACK, 0, 1)?
+        let port = listeners.port()
+        let borrowed = listeners.borrowed()
+        let stop: Atomic<bool> = Atomic.new(false)
+        let ours = Config { seeds: [], allow_private: true, delay_ms: 0, headers: [OriginHeader { origin: "http://127.0.0.1:$port", name: "Authorization", value: "Bearer for-this-site" }] }
+        // The same header, meant for another port of the same host: another origin.
+        let theirs = Config { headers: [OriginHeader { origin: "http://127.0.0.1:1", name: "Authorization", value: "Bearer for-another-site" }], ..ours.clone() }
+        let unsendable = Config { headers: [OriginHeader { origin: "http://127.0.0.1:$port", name: "Authorization", value: "two\r\nlines" }], ..ours.clone() }
+        let (given, kept, refused) = scope {
+            let server = fork {
+                try http.serve_sharded_until<TestSite>(borrowed, stop, 2, { _ => TestSite { asked: [] } }, { move site => drop_test_site(move site) })
+            }
+            let a = fetch("http://127.0.0.1:$port/whoami", ours)
+            let b = fetch("http://127.0.0.1:$port/whoami", theirs)
+            let c = fetch("http://127.0.0.1:$port/whoami", unsendable)
+            stop.store(true, .Release)
+            let _ = server.join_ok()
+            (a, b, c)
+        }
+        listeners.close()
+        let _ = Atomic.into_inner(move stop)
+        assert std.text.from_utf8_lossy(given.body) == "Bearer for-this-site"
+        assert std.text.from_utf8_lossy(kept.body) == "nobody"
+        // A value that cannot be a header is not sent in pieces: nothing is asked at all.
+        assert refused.status == 0 && refused.error.contains("cannot be sent")
+    }
+}
+
+test "a header's site is its whole origin: the scheme, the host and the port" {
+    let h = OriginHeader { origin: "https://api.example.org", name: "Authorization", value: "Bearer t" }
+    assert h.goes_to("https://api.example.org/2/search?q=a")
+    assert h.goes_to("https://api.example.org")
+    assert !h.goes_to("http://api.example.org/2/search")
+    assert !h.goes_to("https://api.example.org:8443/2/search")
+    assert !h.goes_to("https://api.example.org.evil.example/2/search")
+    assert !h.goes_to("https://evil.example/?next=https://api.example.org/")
+    assert !h.goes_to("https://example.org/")
+    assert !OriginHeader { origin: "", name: "A", value: "b" }.goes_to("https://api.example.org/")
+    // An address written to look like the site's is another site once it is normalised.
+    let disguised = normalize(b"https://api.example.org@evil.example/2/search") catch {
+        BadUrl { .. } => "refused"
+    }
+    assert !h.goes_to(disguised)
+}
 
 @tag("net")
 @timeout(ms: 20000)
