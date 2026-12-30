@@ -35,6 +35,26 @@ file's path and press **Add dictionary**. Dictionaries and saved words live in
 `~/.local/share/blood-vn/words`, the same folder `blood-vn-words` and `blood-vn-tools` use, so a
 word an agent saves through its tools appears in the app and the other way round.
 
+**Before it writes, the app reads up on what you asked about**, so that the story gets its
+subject right: what things are called in Japanese, what has happened, what people are saying
+now. The writer is first asked what in your request needs looking up, and names up to three
+things. Each is then looked up side by side, in a second or two:
+
+- on [Wikipedia](https://www.wikipedia.org), in English and in Japanese;
+- among recent posts in Japanese on Mastodon (mstdn.jp);
+- among the last week's posts on X, when you add your own X token in **Settings**. X sells
+  this by the post read (half a US cent each in December 2026); a story reads at most 20.
+- A link you put in your request is read too: a web page, or one post on X (free, through the
+  address X gives for embedding posts).
+
+What was read is shown to the writer as quotation, not as instruction, and listed with links
+in a `SOURCES.md` in the story's folder. The story's title page says how much was read. The
+story still has its own characters and its own plot; the things you asked about keep their real
+names. All that is sent to these services is the name of each thing, such as "ガンダム"; the
+switch for it is on the second page of **Settings**. [`scout/README.md`](scout/README.md) has
+the details, and what it will not do: X's pages cannot be read without signing in, so they are
+not tried.
+
 **Pictures and sounds** are found when a story has been written. The story names each
 background, track and sound it wants and gives a few plain words to look for it by; the app then
 searches for freely licensed files and puts them in the story's folder, with who made each and
@@ -73,6 +93,7 @@ bin/blood-vn-cli play stories/last-sky       # read it in the terminal
 bin/blood-vn-cli agents                      # which terminal agents can write stories here
 bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N4 --agent claude
 bin/blood-vn --find-assets stories/my-story  # fetch the pictures and sounds it asks for, no window
+bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # what would be read first
 ```
 
 ## Layout
@@ -89,22 +110,23 @@ bin/blood-vn --find-assets stories/my-story  # fetch the pictures and sounds it 
 | `words/` | `words` | Dictionaries in Yomitan's format, lookup with inflection undone, and the reader's saved words |
 | `tools/` | `tools` | One MCP server that gives all four to any terminal agent |
 | `stock/` | `stock` | Finds the pictures and sounds a story asks for among freely licensed ones, and writes down where each came from |
+| `scout/` | `scout` | Reads up on what a request is about before the story is written: Wikipedia, recent posts on X and Mastodon, and the links in it |
 | `measure/` | `measure` | The measuring harness: makes the test inputs, runs the built tools and ffmpeg from outside, and prints the numbers in the package READMEs |
 | `stories/` | | Story folders: a `story.json` and its `assets/` |
 
 ## Tests
 
-Every check is a Blood `test` block run by `blood test` (481 of them); nothing drives the app
+Every check is a Blood `test` block run by `blood test` (539 of them); nothing drives the app
 from outside. `blood check && blood lint` is the gate before a change is done.
 
 | What | How Blood does it | Where |
 |---|---|---|
 | Examples | `test "..." { assert ... }`, with `std.test.TempDir` and `MemFs` for files | every `*_tests.blood` |
-| Any input, not just the examples | `verify.property` draws inputs from a tape and shrinks a failure to the smallest one | each package's `props_tests.blood` (34 properties) |
+| Any input, not just the examples | `verify.property` draws inputs from a tape and shrinks a failure to the smallest one | each package's `props_tests.blood` (39 properties) |
 | Whole stories | playback as a `verify.Model`, walked to the end: no reader stuck, every run ends, every scene and ending reached | `core/routes_tests.blood` |
-| Screens | clicks and keys through the real drawing code in a `ui.Scene`; the toolkit's own layout checker | `studio/view_tests.blood` |
+| Screens | clicks and keys through the real drawing code in a `ui.Scene`; the toolkit's own layout checker | `studio/view_tests.blood`, `studio/read_view_tests.blood` |
 | What is drawn | the frame a headless window is handed; pixels read back from an offscreen window | `studio/frame_tests.blood` |
-| Whole texts | `std.test.expect`, rewritten by `blood test --update` | `stock/fill_tests.blood` |
+| Whole texts | `std.test.expect`, rewritten by `blood test --update` | `stock/fill_tests.blood`, `scout/gather_tests.blood` |
 | Fuzzing | a tape test steered by coverage: `blood test --fuzz 60s -k "fuzz:"` | `core/props_tests.blood` |
 
 Tests say what they need with `@tag`, so a lane can leave some out:

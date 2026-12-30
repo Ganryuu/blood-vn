@@ -1,5 +1,5 @@
 /// The reader's settings, kept in one small file that only they can read: it holds their
-/// Freesound key.
+/// Freesound key and their X token.
 namespace studio
 
 @derive(std.Json, Eq, Show)
@@ -13,6 +13,11 @@ pub struct Prefs {
     pub find_online: bool = true
     /// How loud, 0 to 100.
     pub volume: u64 = 70
+    /// Whether what a request is about is read up on before its story is written. What is sent
+    /// is the name of each subject, such as "Gundam".
+    pub read_up: bool = true
+    /// The reader's X API token, for searching recent posts on X. "" when they have none.
+    pub x_token: str = ""
 }
 
 /// Where the settings are kept when no file is named: `$XDG_CONFIG_HOME/blood-vn/settings.json`,
@@ -36,6 +41,7 @@ pub fn load_prefs(file: str) -> Prefs needs { std.sys.Fs } {
     if prefs.volume > 100 { prefs.volume = 100 }
     // A file edited by hand may hold anything; only a plain key is kept, shown or sent.
     prefs.freesound_key = clean_key(prefs.freesound_key)
+    prefs.x_token = scout.clean_token(prefs.x_token)
     prefs
 }
 

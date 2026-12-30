@@ -189,12 +189,17 @@ priv fn fresh_assets(folder: str) -> Option<Vec<vn.story.Asset>> needs { std.sys
 /// open gets its new files and stays where the reader is.
 priv fn finish_finding(mut s: App, job: Finding, note: str) needs { std.sys.Fs } {
     if job.after_writing {
+        // What was read before writing is told on the title page too, ahead of what was found.
+        let read: str = match s.writing {
+            .Some(w) => w.read_note.clone()
+            .None => ""
+        }
         s.writing = .None
         s.screen = Screen.Home
         s.shelf = scan(s.library)
         s.form.prompt = ""
         open_story(mut s, job.folder)
-        s.story_note = note.clone()
+        s.story_note = if read.is_empty() { note.clone() } else { "$read $note" }
         return
     }
     if s.book.take() is .Some(open) {

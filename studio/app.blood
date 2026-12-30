@@ -52,6 +52,16 @@ pub enum Msg {
     SaveKey
     /// Forget the kept key.
     ForgetKey
+    /// Show this page of the settings: 0 for sound and pictures, 1 for reading up.
+    SettingsPage(u64)
+    /// Turn reading up on a request's subject before the story is written on or off.
+    ToggleReadUp
+    /// The X token as typed in the settings.
+    XToken(str)
+    /// Keep the typed token.
+    SaveXToken
+    /// Forget the kept token.
+    ForgetXToken
 
     // While a story is being written.
     Tick
@@ -93,6 +103,9 @@ pub const LENGTHS: [str; 3] = ["Short", "Medium", "Long"]
 /// About how many lines a story of each length has.
 pub const LENGTH_LINES: [u64; 3] = [30, 60, 100]
 
+/// The pages of the settings screen.
+pub const SETTINGS_PAGES: [str; 2] = ["Sound and pictures", "Reading up"]
+
 /// What the reader has asked for on the home screen.
 pub struct Form {
     pub prompt: str = ""
@@ -116,6 +129,17 @@ pub fn Form.request(f: Form) -> vn.gen.Request {
     }
 }
 
+/// How far a story being written has come.
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    /// The writer is saying what in the request should be looked up.
+    Planning,
+    /// A second copy of this program is looking it up.
+    Reading,
+    /// The writer is writing the story, or fixing it.
+    Drafting,
+}
+
 /// A story being written.
 pub struct Writing {
     /// Where the story will be saved.
@@ -127,6 +151,30 @@ pub struct Writing {
     pub now_ns: u64
     /// What happened last, for the reader.
     pub note: str = ""
+    pub stage: Stage = Stage.Drafting
+    /// While reading up: which lookup it is on, counting from 1, of how many, and where that
+    /// one reads ("Wikipedia"). 0 before the first.
+    pub read_at: u64 = 0
+    pub read_of: u64 = 0
+    pub read_from: str = ""
+    /// What reading up came to, for the reader: "Read 3 Wikipedia articles and 12 posts on X
+    /// before writing." "" when nothing was looked up.
+    pub read_note: str = ""
+}
+
+/// What the writing screen says is going on.
+pub fn Writing.doing(w: Writing) -> str {
+    match w.stage {
+        .Planning => "${w.writer.name} is working out what to read up on"
+        .Reading => "Reading up on what you asked about"
+        .Drafting => "${w.writer.name} is writing your story"
+    }
+}
+
+/// How far reading up is, for the reader.
+pub fn Writing.reading(w: Writing) -> str {
+    if w.read_at == 0 { return "Looking it up" }
+    "${w.read_at} of ${w.read_of}"
 }
 
 /// Which round the agent is on, counting from 1.
@@ -200,6 +248,15 @@ pub struct App {
     pub key_draft: str = ""
     /// Something the reader should know on the settings screen, such as that the key was kept.
     pub settings_note: str = ""
+    /// Which page of the settings is shown: 0 for sound and pictures, 1 for reading up.
+    pub settings_page: u64 = 0
+    /// What is typed in the settings' X token field, and something the reader should know
+    /// about the token, such as that it was kept.
+    pub x_draft: str = ""
+    pub x_note: str = ""
+    /// The words that start reading up: this program itself unless a test names a stand-in,
+    /// which is handed the same arguments after them.
+    pub reader: Option<Vec<str>> = .None
     pub finding: Option<Finding> = .None
     /// The words that start the search: this program itself unless a test names a stand-in.
     /// Whatever it is, it is handed the same arguments after them.
@@ -250,8 +307,8 @@ pub fn App.is_saved(s: App, word: str) -> bool {
 
 /// Applies the messages that change only what the app knows. The ones that need the machine
 /// (`Write`, `Open`, `Tick`, `Cancel`, `Lookup`, `Keep`, `Forget`, `Import`, `RemoveDict`,
-/// `FindAssets`, `ToggleSound`, `ToggleFindOnline`, `Volume`, `SaveKey`, `ForgetKey` and `Quit`) are left to the
-/// caller.
+/// `FindAssets`, `ToggleSound`, `ToggleFindOnline`, `ToggleReadUp`, `Volume`, `SaveKey`, `ForgetKey`,
+/// `SaveXToken`, `ForgetXToken` and `Quit`) are left to the caller.
 pub fn App.apply(mut s: App, msg: Msg) {
     match msg {
         .Prompt(text) => s.form.prompt = text.clone()
@@ -269,10 +326,15 @@ pub fn App.apply(mut s: App, msg: Msg) {
         .ShowSettings => {
             if s.screen != Screen.Home { return }
             s.screen = Screen.Settings
+            s.settings_page = 0
             s.key_draft = ""
             s.settings_note = ""
+            s.x_draft = ""
+            s.x_note = ""
         }
+        .SettingsPage(i) => if s.screen == Screen.Settings && i < SETTINGS_PAGES.len() { s.settings_page = i }
         .Key(text) => s.key_draft = text.clone()
+        .XToken(text) => s.x_draft = text.clone()
         _ => {
             if (s.screen == Screen.Words || s.screen == Screen.Settings) && msg == Msg.Back { s.screen = Screen.Home }
             if s.screen != Screen.Story { return }

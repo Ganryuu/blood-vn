@@ -1,0 +1,116 @@
+/// The screens that have to do with reading up, through the real drawing code.
+namespace studio
+
+/// The writing screen for a story asked for a while ago, at `stage`.
+priv fn at_stage(stage: Stage) -> Probe {
+    let p = at_home()
+    p.app.form.prompt = "a sad story about giant robots"
+    p.app.writing = .Some(Writing {
+        folder: "stories/new", writer: p.app.writers[0].clone(),
+        session: vn.gen.Session.begin(p.app.form.request()),
+        began_ns: 0, now_ns: 42000000000, stage,
+    })
+    p.app.screen = Screen.Writing
+    p
+}
+
+@tag("screen")
+test "the settings have a second page, which turns reading up on and off and keeps or forgets an X token only when there is one" {
+    let p = at_settings()
+    let w = shown(p)
+    // The head of the first page leads to the second.
+    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 80.0)
+    assert p.got.contains(Msg.SettingsPage(1)) && p.got.contains(Msg.Back)
+
+    p.app.apply(Msg.SettingsPage(1))
+    assert p.app.settings_page == 1
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
+    assert p.got.contains(Msg.ToggleReadUp) && p.got.contains(Msg.SettingsPage(0)) && p.got.contains(Msg.Back)
+    // Nothing is typed and no token is kept, so neither button does anything.
+    assert !p.got.contains(Msg.SaveXToken) && !p.got.contains(Msg.ForgetXToken)
+    // And nothing of the first page is under a click here.
+    assert !p.got.contains(Msg.ToggleSound) && !p.got.contains(Msg.ToggleFindOnline) && !p.got.contains(Msg.SaveKey)
+
+    p.app.x_draft = "AAAAabc%2B123%3D"
+    p.app.prefs.x_token = "AAAAkept%2Btoken"
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 640.0, 60.0, 1260.0, 700.0)
+    assert p.got.contains(Msg.SaveXToken) && p.got.contains(Msg.ForgetXToken)
+
+    // Enter keeps what is typed on the page that is showing, and only that.
+    assert pressed(mut p, .Enter) == [Msg.SaveXToken]
+    p.app.key_draft = "AbC123xyz"
+    p.app.x_draft = ""
+    assert pressed(mut p, .Enter) == []
+    assert pressed(mut p, .Escape) == [Msg.Back]
+
+    // A page that does not exist is not turned to, and the settings open on the first.
+    p.app.apply(Msg.SettingsPage(7))
+    assert p.app.settings_page == 1
+    p.app.apply(Msg.Back)
+    p.app.apply(Msg.ShowSettings)
+    assert p.app.settings_page == 0 && p.app.x_draft == ""
+}
+
+@tag("screen")
+test "the writing screen says which step it is on, and can be cancelled at each" {
+    let planning = at_stage(Stage.Planning)
+    assert planning.app.writing is .Some(a) && a.doing() == "Echo is working out what to read up on"
+    let reading = at_stage(Stage.Reading)
+    assert reading.app.writing is .Some(b) && b.doing() == "Reading up on what you asked about" && b.reading() == "Looking it up"
+    let drafting = at_stage(Stage.Drafting)
+    assert drafting.app.writing is .Some(c) && c.doing() == "Echo is writing your story"
+    let .Some(job) = reading.app.writing.take() else {
+        assert false
+        return
+    }
+    job.read_at = 3
+    job.read_of = 7
+    job.read_from = "Wikipedia"
+    assert job.reading() == "3 of 7"
+    reading.app.writing = .Some(job)
+
+    for p in [planning, reading, drafting] {
+        let probe = p.clone()
+        let w = shown(probe)
+        sweep(mut w, mut probe, 300.0, 100.0, 980.0, 700.0)
+        assert probe.got.contains(Msg.Cancel)
+        assert pressed(mut probe, .Escape) == [Msg.Cancel]
+    }
+}
+
+@tag("screen")
+test "the toolkit's layout checker finds nothing wrong on the screens about reading up" {
+    let settings = at_settings()
+    settings.app.apply(Msg.SettingsPage(1))
+    std.test.assert_msg(layout_findings(settings) == "", "reading up, as found:\n${layout_findings(settings)}")
+    settings.app.prefs.x_token = "AAAAkept%2Btoken%3D${"x".repeat(90)}"
+    settings.app.x_draft = "AAAAabc%2B123%3D"
+    settings.app.x_note = "That does not look like an X token: a token is one unbroken run of letters, digits and % signs."
+    std.test.assert_msg(layout_findings(settings) == "", "reading up, token kept and note shown:\n${layout_findings(settings)}")
+
+    let planning = at_stage(Stage.Planning)
+    std.test.assert_msg(layout_findings(planning) == "", "planning:\n${layout_findings(planning)}")
+
+    let reading = at_stage(Stage.Reading)
+    if reading.app.writing.take() is .Some(job) {
+        let j = job
+        j.read_at = 3
+        j.read_of = 7
+        j.read_from = "Linked page"
+        reading.app.writing = .Some(j)
+    }
+    std.test.assert_msg(layout_findings(reading) == "", "reading:\n${layout_findings(reading)}")
+
+    let drafting = at_stage(Stage.Drafting)
+    if drafting.app.writing.take() is .Some(job) {
+        let j = job
+        j.read_note = "Read 3 Wikipedia articles, 1 linked page and 14 posts (X 8, Mastodon 6) before writing. X says it has been asked too often for now. Try again in a quarter of an hour."
+        j.note = "The first draft had 4 problems. Echo is fixing them."
+        drafting.app.writing = .Some(j)
+    }
+    std.test.assert_msg(layout_findings(drafting) == "", "drafting, with what was read:\n${layout_findings(drafting)}")
+}

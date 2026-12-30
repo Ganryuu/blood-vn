@@ -149,7 +149,7 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
             ui.kit.card_toned(mut v, "card", .Elevated, KIT) { mut v =>
                 v.row("who_row", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
                     busy_dots(mut v, "busy", job.now_ns - std.num.min<u64>(job.began_ns, job.now_ns))
-                    let doing: str = if finding.is_some() { "Finding your story's pictures and sounds" } else { "${job.writer.name} is writing your story" }
+                    let doing: str = if finding.is_some() { "Finding your story's pictures and sounds" } else { job.doing() }
                     v.text("who", doing, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }))
                 }
                 v.row("what", ui.Box { gap: GAP_SM, align: .Center }) { mut v =>
@@ -171,6 +171,18 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
                     let done: f32 = if f.of == 0 { 0.0 } else { (f.at - 1).to_f32() / f.of.to_f32() }
                     ui.kit.progress_bar(mut v, "found", done, inner, KIT)
                     v.text_box("hint", "Freely licensed pictures from Wikimedia Commons, and sounds from Freesound with the key you add in Settings. This takes a minute or two; the story opens when it is done.", .Fixed(inner), .Hug, muted_style(mut v))
+                } else if job.stage != Stage.Drafting {
+                    // Before a word is written: what the request is about is looked up.
+                    v.row("round_row", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+                        let far: str = if job.stage == Stage.Planning { "Before writing" } else { job.reading() }
+                        v.text("round", far, body_style(mut v))
+                        if !job.read_from.is_empty() { ui.kit.badge(mut v, "from", job.read_from, .Neutral, KIT) }
+                        v.space()
+                        v.text("time", job.elapsed(), muted_style(mut v))
+                    }
+                    let done: f32 = if job.read_of == 0 { 0.0 } else { job.read_at.to_f32() / job.read_of.to_f32() }
+                    ui.kit.progress_bar(mut v, "read", done, inner, KIT)
+                    v.text_box("hint", "What you asked about is looked up first, so that the story gets it right: Wikipedia in English and Japanese, what people are posting about it, and any link you gave. It takes under a minute, and can be turned off in Settings.", .Fixed(inner), .Hug, muted_style(mut v))
                 } else {
                     v.row("round_row", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
                         v.text("round", "Draft ${job.round()} of ${job.session.limit()}", body_style(mut v))
@@ -178,6 +190,7 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
                         v.text("time", job.elapsed(), muted_style(mut v))
                     }
                     ui.kit.progress_bar(mut v, "drafts", job.round().to_f32() / job.session.limit().to_f32(), inner, KIT)
+                    if !job.read_note.is_empty() { notice(mut v, "read_note", .Info, job.read_note, inner) }
                     if !job.note.is_empty() { notice(mut v, "note", .Warn, job.note, inner) }
                     v.text_box("hint", "A draft takes a minute or two. Each one is checked against your level before you see it, and sent back if a kanji above it has no reading.", .Fixed(inner), .Hug, muted_style(mut v))
                 }

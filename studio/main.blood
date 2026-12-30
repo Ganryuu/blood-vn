@@ -31,11 +31,14 @@ FOLDER is a story to open, or a folder of stories to use as the library.
 
   --import-dictionary FILE   add a dictionary in Yomitan's format and exit, with no window
   --find-assets FOLDER       find the pictures and sounds the story in FOLDER asks for among
-                             freely licensed ones on the internet and exit, with no window"
+                             freely licensed ones on the internet and exit, with no window
+  --read-up FOLDER           read up on what --prompt TEXT is about (or on what --plan JSON
+                             lists): Wikipedia, recent posts, and the links in it; print what
+                             was read, note it in FOLDER/SOURCES.md and exit, with no window"
 
 /// Flags whose next argument is their value, ours and the window host's.
 priv fn takes_value(arg: str) -> bool {
-    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
+    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--read-up", "--plan", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
         if arg == f { return true }
     }
     false
@@ -194,6 +197,15 @@ pub fn main() -> u8
         let prefs = load_prefs(prefs_file)
         if std.sys.Env.var_non_empty("FREESOUND_API_KEY") is .Some(key) { prefs.freesound_key = clean_key(key) }
         return provide { std.tasks.PoolTasks, http.DnsLookup } { find_assets(folder, prefs) }
+    }
+    // And to read up on what a request is about, before its story is written.
+    if flag_value(args, "--read-up") is .Some(folder) {
+        let prefs = load_prefs(prefs_file)
+        if std.sys.Env.var_non_empty("X_BEARER_TOKEN") is .Some(token) { prefs.x_token = scout.clean_token(token) }
+        let prompt: str = flag_value(args, "--prompt") ?? ""
+        // With no plan given, the request's own words are the plan: for trying it by hand.
+        let plan: str = flag_value(args, "--plan") ?? scout.guess(prompt).json()
+        return provide { std.tasks.PoolTasks, http.DnsLookup } { read_up(folder, plan, prompt, prefs) }
     }
     let library: str = flag_value(args, "--library") ?? default_library()
     let opened: Option<str> = .None

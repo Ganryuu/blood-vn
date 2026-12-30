@@ -22,6 +22,7 @@ priv fn asking(library: str, move writer: agents.Agent) -> App {
     app.prefs_file = std.path.join(library, "settings.json")
     // Nothing in these tests may reach the internet.
     app.prefs.find_online = false
+    app.prefs.read_up = false
     app
 }
 

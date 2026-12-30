@@ -293,6 +293,59 @@ ships fuzzing but neither shrinking properties nor a model checker. Zig ships `t
 a fuzzer. In Blood these were one `test_deps` line and one token format, and the UI toolkit's
 tests need no display. What Blood lacks beside them is age: the pieces are new, the guides lag
 the packages (gap 14), and we met the seams above in one afternoon.
+## Fifth round, 2026-12-30: reading up before writing
+
+The app now looks a request's subject up on the internet before the story is written: a new
+package, `scout` (1,575 lines in five files, 44 tests), a per-site header in `crawl`, and three
+more steps in the app's writing job. Everything below was met that day, at 0.0.25.
+
+### What worked
+
+- **A package that reads the internet's text and can reach nothing.** `scout/package.blood`
+  says `caps: []`. It builds addresses and reads answers; the app fetches. That the package
+  which handles a reader's X token never opens a socket or a file is a line in a manifest the
+  compiler holds it to, not something a reviewer has to keep checking. Rust and Go
+  have no such line: any parsing library there may do I/O.
+- **Linear values caught a leak in a test.** `agents.Running` (a child program) must be stopped
+  or read on every path. A test with a `?` between starting one and dismissing it was refused
+  with `linear_not_consumed`, naming both lines: had the `?` failed, the child would have been
+  left running. We had written that bug; the compiler would not build it.
+- **The first property run found a real gap.** `verify.property` shrank it to three draws: the
+  text "　" (one wide space). Our markup reader made ASCII spaces single and let every other
+  blank, zero-width mark and right-to-left override through. Every caller happened to clean
+  its result afterwards, so nothing had reached a writer; that is the kind of luck a property
+  is for. Web text is where those characters are used to hide words from a person and show
+  them to a model.
+- **Lint spoke up four times on new code, each with the fix**: `manual_for_else`,
+  `sleep_in_test`, `empty_catch_swallow`, `silent_try_discard`.
+- **First-party `html`, `http`, `std.json` and `verify` were enough** for a client of four web
+  services with canned-answer tests. `http.header(rx, head, name)` let the crawler's test site
+  say back what `Authorization` it was sent, which is the whole test of the per-site header.
+
+### Gaps and rough edges, each seen by us
+
+| | Finding | How we know | What we do |
+|---|---|---|---|
+| 18 | **A closure inside a `verify.property` block cannot draw from the tape.** | The property about `scout.gather` handed it a fetch closure that called `t.pick`: "`block_expand`: a closure inside a block captures the block's `mut` parameter, and that closure is not expanded". | The answers are drawn into a `Vec` first and the closure reads from it (`scout/props_tests.blood`). It works, but the answers can no longer depend on what was asked. |
+| 19 | **`std` has no percent-encoding for an address's query.** | `blood guide std \| grep -i -c "percent\|url"` is 0, and we found none by name in `http`. This repository now has three: `crawl/url.blood`, `stock.encode`, `scout.encode`. Read, not exhaustively searched. | Written a third time, 15 lines. One `std.text` or `http` function would retire all three. |
+| 20 | **A type mismatch that does not name the type it wanted.** | `let none = read_x(..) catch { std.json.Bad { .. } => [Note { .. }] }`: "expected another type, found `[scout.Note; 1]`". The wanted type was `Vec<scout.Note>`. | Annotated the `let`. The message has the type in hand. |
+| 21 | **We wrote an HTML entity reader before finding `html.decode_entities_into`.** Ours read nine names; the package reads them all. | `blood guide packages` lists "`html` (early): entities and escaping", and `crawl/` already used it. Nothing pointed there from `std.text`. | Ours is deleted. The lesson is ours: read `blood guide packages` first. A "see also" from the `str` card would have saved the detour. |
+
+### By design, as far as we can tell
+
+- A `///` comment with a blank line after it is a syntax error that says what to do.
+- An array constant's declared length must match (`[str; 118]` against 119 items); the message
+  gives both numbers.
+- `assert a == b` prints both sides and where they first differ; there is no `assert_eq`.
+
+### Compared with other languages
+
+The same feature in Rust would be `reqwest`, `serde`, `scraper` or `html5ever`, `proptest` and
+`insta`, with the token's reach a matter of code review. In Go it would be the standard library
+and hand-written property loops. Here it was first-party packages throughout, the snapshot and
+property tools of the fourth round, and two guarantees neither of those languages gives: the
+package that reads untrusted text holds no capability, and a started child cannot be forgotten.
+What was missing was small and ordinary (gaps 19 and 20), and one seam in `verify` (gap 18).
 ## How a finding gets into this file
 
 1. Write the smallest program that shows it, with documented API only. If it needs a window, run

@@ -1,5 +1,5 @@
-/// The settings screen: sound, where a story's pictures and sounds come from, and the reader's
-/// Freesound key.
+/// The settings screen, in two pages: sound and where a story's pictures and sounds come from,
+/// with the reader's Freesound key; and reading up before writing, with their X token.
 namespace studio
 
 priv const SETTINGS_W: f32 = 580.0
@@ -76,24 +76,76 @@ priv fn key_card(mut v: ui.View<Msg>, s: App, inner: f32) {
     }
 }
 
+priv fn reading_card(mut v: ui.View<Msg>, s: App, inner: f32) {
+    ui.kit.card_titled(mut v, "read", "Reading up before writing", "What you ask about is looked up first, so the story gets it right.", .Default, KIT) { mut v =>
+        ui.kit.switch(mut v, "read_up", "Read up on what a new story is about", s.prefs.read_up, Msg.ToggleReadUp, KIT)
+        v.text_box("how", "The writer first names up to three things in your request that need looking up. Each is read about on Wikipedia in English and in Japanese, and among recent posts: on Mastodon, and on X when you add your token.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("links", "A link in your request is read too: a web page, or one post on X. X shows the rest of itself only to people who are signed in.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("sent", "All that is sent is the name of each thing, such as “Gundam”: nothing about you, and not your request.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("kept", "What was read is listed in SOURCES.md in the story's folder, with a link to each.", .Fixed(inner), .Hug, muted_style(mut v))
+    }
+}
+
+priv fn x_card(mut v: ui.View<Msg>, s: App, inner: f32) {
+    ui.kit.card_titled(mut v, "x", "X token", "For this week's posts about what you asked for.", .Default, KIT) { mut v =>
+        if s.prefs.x_token.is_empty() {
+            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+                ui.kit.badge(mut v, "none", "No token yet", .Neutral, KIT)
+                v.text("why", "Without one, only a post you link is read from X.", muted_style(mut v))
+            }
+        } else {
+            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+                ui.kit.badge(mut v, "kept", "Token kept", .Ok, KIT)
+                v.text("masked", masked_key(s.prefs.x_token), jp_muted(mut v, 13.0))
+                v.space()
+                ui.kit.button(mut v, "forget", "Forget token", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, KIT, Msg.ForgetXToken)
+            }
+        }
+
+        ui.kit.divider_h(mut v, "rule", KIT)
+        ui.kit.section_heading(mut v, "paste", "Paste your token", KIT)
+        v.field("field", "", s.x_draft, field_spec(mut v, 14.0), { move text => Msg.XToken(text) })
+        v.row("go", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+            let ready = !s.x_draft.trim().is_empty()
+            ui.kit.button(mut v, "keep", "Keep token", ui.kit.ButtonStyle { kind: .Primary, disabled: !ready }, KIT, Msg.SaveXToken)
+            if ready { key_hint(mut v, "enter", "Enter", "keeps it too") }
+        }
+        if !s.x_note.is_empty() { notice(mut v, "note", .Info, s.x_note, inner) }
+        v.text_box("cost", "X charges for searching: half a US cent for each post read, in December 2026. A story reads at most ${scout.X_SEARCHES * scout.X_PAGE} posts, so about ten cents.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("get", "Sign in at console.x.com, make an app, buy credit for it, and copy the app's “Bearer Token”.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("kept", "It is kept in ${s.prefs_file}, which only you can read, and is sent to api.x.com and nowhere else.", .Fixed(inner), .Hug, muted_style(mut v))
+    }
+}
+
 priv fn settings_screen(mut v: ui.View<Msg>, s: App) {
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
-    if !s.key_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveKey) }
+    if s.settings_page == 0 && !s.key_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveKey) }
+    if s.settings_page == 1 && !s.x_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveXToken) }
     let inner = SETTINGS_W - 2.0 * CARD_PAD
     v.col("settings", ui.Box { h: .Fill, gap: GAP_XL, pad: ui.Insets.all(EDGE) }) { mut v =>
-        v.row("head", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+        v.row("head", ui.Box { gap: GAP_XL, align: .Center }) { mut v =>
             v.text("name", "Settings", title_style(mut v))
+            ui.kit.segments(mut v, "pages", SETTINGS_PAGES, s.settings_page, 360.0, KIT, { i => Msg.SettingsPage(i) })
             v.space()
             ui.kit.button(mut v, "back", "Back to stories", ui.kit.ButtonStyle {}, KIT, Msg.Back)
             ui.kit.kbd(mut v, "esc", "Esc", KIT)
         }
         v.row("body", ui.Box { h: .Fill, gap: GAP_XL }) { mut v =>
-            v.col("left", ui.Box { w: .Fixed(SETTINGS_W), gap: GAP_XL }) { mut v =>
-                sound_card(mut v, s, inner)
-                online_card(mut v, s, inner)
-            }
-            v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
-                key_card(mut v, s, inner)
+            if s.settings_page == 1 {
+                v.col("left", ui.Box { w: .Fixed(SETTINGS_W), gap: GAP_XL }) { mut v =>
+                    reading_card(mut v, s, inner)
+                }
+                v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
+                    x_card(mut v, s, inner)
+                }
+            } else {
+                v.col("left", ui.Box { w: .Fixed(SETTINGS_W), gap: GAP_XL }) { mut v =>
+                    sound_card(mut v, s, inner)
+                    online_card(mut v, s, inner)
+                }
+                v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
+                    key_card(mut v, s, inner)
+                }
             }
         }
     }

@@ -1,0 +1,212 @@
+/// Reading up on what a request is about, before its story is written. The lookups are done by
+/// a second copy of this program (`blood-vn --read-up FOLDER --plan JSON`), started the way an
+/// agent is and looked at on the same timer, so the window keeps drawing. The copy fetches all
+/// its addresses side by side with the crawler, says how far it is in a small file in the
+/// story's folder, and prints what it read.
+namespace studio
+
+/// How long reading up may take in all, in seconds. A lookup that has not answered by then is
+/// not worth holding a story up for.
+priv const READ_TIMEOUT_S: u64 = 90
+
+/// How long the writer may take to say what to look up, in seconds.
+pub const PLAN_TIMEOUT_S: u64 = 150
+
+/// How long one address may take, in milliseconds.
+priv const LOOKUP_MS: u64 = 20000
+
+/// The file in a story's folder that says how far reading up has come: "3 7 Wikipedia".
+pub fn reading_file(folder: str) -> str {
+    std.path.join(folder, ".reading")
+}
+
+/// The page in a story's folder that says what was read before it was written.
+pub fn sources_file(folder: str) -> str {
+    std.path.join(folder, "SOURCES.md")
+}
+
+/// How far the copy that is reading has come, from its file: which lookup, of how many, and
+/// where that one reads. `.None` before the first has answered.
+pub fn read_reading(folder: str) -> Option<(u64, u64, str)> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(reading_file(folder)) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let line = text.trim()
+    let first: u64 = line.find(" ") catch {
+        std.NotFound { .. } => return .None
+    }
+    let second: u64 = line.find_from(" ", first + 1) catch {
+        std.NotFound { .. } => return .None
+    }
+    let at = std.num.parse_u64(line[..first]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    let of = std.num.parse_u64(line[(first + 1)..second]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some((at, of, scout.one_line(line[(second + 1)..], 40)))
+}
+
+/// Removes the file reading up keeps in a story's folder while it runs. False when it could
+/// not be removed, as when it was never written; the next reading writes over it.
+priv fn forget_reading(folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(reading_file(folder))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Fetches one batch of lookups with the crawler: every address at once, each host asked
+/// gently. `obey_robots` is for pages a learner linked; the others are services' own lookup
+/// addresses, which a `robots.txt` is not about. `done` counts the answers so far, for the
+/// progress file.
+priv fn fetch_batch(asks: Vec<scout.Ask>, obey_robots: bool, mut replies: Vec<scout.Reply>, mut done: u64, of: u64, progress: str, trace: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let seeds: Vec<str> = []
+    // Where each seed's answer goes among `replies`, by the address as the crawler will report it.
+    let places: Map<str, u64> = Map.new()
+    let headers: Vec<crawl.OriginHeader> = []
+    let limit: u64 = 65536
+    for i in 0..asks.len() {
+        let a = asks[i]
+        let is_page = a.kind == scout.Kind.Page
+        if is_page != obey_robots { continue }
+        let address = crawl.normalize(std.bytes.of_str(a.url)) catch {
+            crawl.BadUrl { .. } => {
+                replies[i] = scout.Reply { error: "it is not an address that can be fetched" }
+                continue
+            }
+        }
+        if places.contains(address) { continue }
+        places.insert(address.clone(), i)
+        seeds.push(address)
+        if a.limit > limit { limit = a.limit }
+        // The token goes to X's own host, over TLS, and the crawler sends it nowhere else.
+        if !a.bearer.is_empty() && headers.is_empty() {
+            headers.push(crawl.OriginHeader { origin: "https://${scout.X_API_HOST}", name: "Authorization", value: "Bearer ${a.bearer}" })
+        }
+    }
+    if seeds.is_empty() { return }
+    let config = crawl.Config {
+        seeds
+        max_pages: places.len()
+        max_depth: 0
+        max_body: limit
+        concurrency: 8
+        per_host: 2
+        delay_ms: 300
+        timeout_ms: LOOKUP_MS
+        obey_robots
+        user_agent: USER_AGENT
+        keep_body: true
+        headers
+    }
+    let _ = crawl.run(config) { move page =>
+        if places.lookup(page.url) is .Some(i) {
+            done += 1
+            if trace { std.sys.Stdio.eprintln("blood-vn: ${page.status} ${page.bytes} bytes ${page.fetch_ms} ms ${page.url} ${page.error}") }
+            std.sys.write_text(progress, "$done $of ${asks[i].kind.source()}\n") catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("blood-vn: $progress could not be written; the window will not see how far this is")
+            }
+            replies[i] = if page.truncated && asks[i].kind != scout.Kind.Page {
+                scout.Reply { error: "its answer is longer than $limit bytes" }
+            } else {
+                scout.Reply { status: page.status, body: page.body.clone(), error: page.error.clone() }
+            }
+        }
+        true
+    }
+}
+
+/// What `blood-vn --read-up FOLDER --plan JSON` does, with no window: looks up what the plan
+/// asks for, writes `SOURCES.md` into the folder, and prints a sentence, a line for each thing
+/// the reader can act on, and what it read, for the writer.
+pub fn read_up(folder: str, plan_json: str, prompt: str, prefs: Prefs) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let plan = scout.read_plan(plan_json) catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("the plan is not one this can read")
+            return 1
+        }
+    }
+    let progress = reading_file(folder)
+    let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
+    let done: u64 = 0
+    let notes = scout.gather(plan, scout.Keys { x_token: prefs.x_token.clone() }) { asks =>
+        let replies: Vec<scout.Reply> = []
+        for _ in 0..asks.len() { replies.push(scout.Reply { error: "no answer came" }) }
+        let of = done + asks.len()
+        fetch_batch(asks, false, mut replies, mut done, of, progress, trace)
+        fetch_batch(asks, true, mut replies, mut done, of, progress, trace)
+        replies
+    }
+    let _ = forget_reading(folder)
+    if !notes.looked.is_empty() {
+        std.sys.write_text(sources_file(folder), notes.page(prompt)) catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("blood-vn: ${sources_file(folder)} could not be written")
+        }
+    }
+    let told = try std.sys.Stdio.write_out(notes.report(scout.DIGEST_BYTES))
+    if told.is_err() { return 1 }
+    0
+}
+
+/// Starts looking up what `plan` asks for, for the story being written in `folder`. False,
+/// with `why` filled in, when it could not begin.
+pub fn start_reading(s: App, mut running: Option<agents.Running>, folder: str, prompt: str, plan: scout.Plan, mut why: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if running.is_some() {
+        why = "something else is still at work"
+        return false
+    }
+    let words: Vec<str> = match s.reader.clone() {
+        .Some(stand_in) => stand_in
+        .None => {
+            let .Some(program) = own_program() else {
+                why = "this program could not find its own file to start the lookups with"
+                return false
+            }
+            [program]
+        }
+    }
+    if words.is_empty() {
+        why = "no program was named to do the lookups"
+        return false
+    }
+    // The helper starts inside the story's folder, so the settings file is named whole.
+    let settings: str = std.sys.Fs.resolve(s.prefs_file) ?? s.prefs_file.clone()
+    let args: Vec<str> = []
+    for i in 1..words.len() { args.push(words[i].clone()) }
+    for a in ["--read-up", "{dir}", "--settings", settings, "--prompt", scout.one_line(prompt, 2000), "--plan", "{prompt}"] { args.push(a.clone()) }
+    let helper = agents.Agent { id: "read", name: "The lookups", program: words[0].clone(), args, basis: "checked" }
+    let started = agents.start(helper, plan.json(), folder, READ_TIMEOUT_S) catch {
+        agents.Failed { why: failed, .. } => {
+            why = failed
+            return false
+        }
+    }
+    match std.mem.replace(mut running, .Some(started)) {
+        .Some(old) => old.stop()
+        .None => {}
+    }
+    true
+}
+
+/// Removes what reading up left in the folder of a story that will not be written after all.
+/// True when both its files were there and are gone.
+pub fn discard_reading(folder: str) -> bool needs { std.sys.Fs } {
+    let progress_gone = forget_reading(folder)
+    let page_gone = try {
+        std.sys.Fs.remove(sources_file(folder))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    progress_gone && page_gone
+}

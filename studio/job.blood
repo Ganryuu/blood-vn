@@ -97,7 +97,12 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
         }
     }
     let session = vn.gen.Session.begin(s.form.request())
-    let started = agents.start(writer, session.prompt, folder, TIMEOUT_S) catch {
+    // With reading up on, the writer is first asked what in the request should be looked up;
+    // it knows what the words mean. The story is asked for once that has been read.
+    let stage: Stage = if s.prefs.read_up { Stage.Planning } else { Stage.Drafting }
+    let first: str = if stage == Stage.Planning { scout.plan_brief(session.req.prompt) } else { session.prompt.clone() }
+    let allowed: u64 = if stage == Stage.Planning { PLAN_TIMEOUT_S } else { TIMEOUT_S }
+    let started = agents.start(writer, first, folder, allowed) catch {
         agents.Failed { why, .. } => {
             s.notice = "${writer.name} could not begin: $why"
             return
@@ -105,7 +110,7 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
     }
     seat(mut running, move started)
     let now = std.sys.Clock.now()
-    s.writing = .Some(Writing { folder, writer, session, began_ns: now, now_ns: now })
+    s.writing = .Some(Writing { folder, writer, session, began_ns: now, now_ns: now, stage })
     s.screen = Screen.Writing
     s.notice = ""
 }
@@ -114,14 +119,56 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
 pub fn cancel_writing(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process } {
     if s.screen != Screen.Writing { return }
     halt(mut running)
-    // The folder was made for this story and holds nothing yet.
+    // The folder was made for this story and holds nothing but what reading up left there.
     let left: str = ""
     if s.writing is .Some(w) {
+        let _ = discard_reading(w.folder)
         std.sys.Fs.remove(w.folder) catch {
             std.sys.IoError { .. } => left = "Stopped. The empty folder ${w.folder} could not be removed."
         }
     }
     give_up(mut s, left)
+}
+
+/// Has the writer write the story, with `read` as what was read about the request.
+priv fn begin_drafting(mut s: App, mut running: Option<agents.Running>, move job: Writing, read: str) needs { std.sys.Fs, std.sys.Process } {
+    let draft = job
+    draft.session = vn.gen.Session.begin(vn.gen.Request { context: read.clone(), ..draft.session.req.clone() })
+    draft.stage = Stage.Drafting
+    let started = agents.start(draft.writer, draft.session.prompt, draft.folder, TIMEOUT_S) catch {
+        agents.Failed { why, .. } => {
+            give_up(mut s, "${draft.writer.name} could not begin: $why")
+            return
+        }
+    }
+    seat(mut running, move started)
+    s.writing = .Some(draft)
+}
+
+/// Looks up what the writer said the request is about, or goes straight on to writing when
+/// there is nothing to look up or the lookups cannot begin.
+priv fn begin_reading(mut s: App, mut running: Option<agents.Running>, move job: Writing, plan: scout.Plan) needs { std.sys.Fs, std.sys.Process } {
+    let reading = job
+    if plan.is_empty() {
+        begin_drafting(mut s, mut running, move reading, "")
+        return
+    }
+    let why: str = ""
+    if !start_reading(s, mut running, reading.folder, reading.session.req.prompt, plan, mut why) {
+        reading.read_note = "Nothing was read about it first: $why."
+        begin_drafting(mut s, mut running, move reading, "")
+        return
+    }
+    reading.stage = Stage.Reading
+    s.writing = .Some(reading)
+}
+
+/// What to look up for `prompt`, from what the writer answered when asked. A writer that gave
+/// no answer, or one that is not a plan, leaves the request's own words to go by.
+priv fn plan_from(answer: Result<str, agents.Failed>, prompt: str) -> scout.Plan {
+    let .Ok(reply) = answer else { return scout.guess(prompt) }
+    let .Some(json) = vn.gen.extract_json(reply) else { return scout.guess(prompt) }
+    scout.planned(json, prompt)
 }
 
 /// Looks at the agent at work. When it has answered, checks the story, then asks again, opens
@@ -142,7 +189,27 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
     }
     if !agent.finished() {
         seat(mut running, move agent)
+        if job.stage == Stage.Reading && read_reading(job.folder) is .Some((at, of, from)) {
+            job.read_at = at
+            job.read_of = of
+            job.read_from = from
+        }
         s.writing = .Some(job)
+        return
+    }
+    if job.stage == Stage.Planning {
+        let plan = plan_from(try agent.reply(), job.session.req.prompt)
+        begin_reading(mut s, mut running, move job, plan)
+        return
+    }
+    if job.stage == Stage.Reading {
+        // Whatever became of the lookups, the story is written: with what was read, or without.
+        let (told, read) = match try agent.reply() {
+            .Ok(said) => scout.read_report(said)
+            .Err(agents.Failed { why, .. }) => ("Nothing could be read about it first: ${find_trouble(why)}", "")
+        }
+        job.read_note = told
+        begin_drafting(mut s, mut running, move job, read)
         return
     }
     let reply = agent.reply() catch {
@@ -178,6 +245,7 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
         s.shelf = scan(s.library)
         s.form.prompt = ""
         open_story(mut s, folder)
+        if s.book.is_some() { s.story_note = job.read_note.clone() }
         return
     }
 
@@ -234,6 +302,27 @@ priv fn keep_key(mut s: App) needs { std.sys.Fs } {
     s.settings_note = "The key is kept. Sounds for the next story are looked for on Freesound first."
 }
 
+/// Keeps the X token typed in the settings.
+priv fn keep_x_token(mut s: App) needs { std.sys.Fs } {
+    if s.screen != Screen.Settings { return }
+    if s.x_draft.trim().is_empty() {
+        s.x_note = "Paste the token first."
+        return
+    }
+    let token = scout.clean_token(s.x_draft)
+    if token.is_empty() {
+        s.x_note = "That does not look like an X token: a token is one unbroken run of letters, digits and % signs."
+        return
+    }
+    s.prefs.x_token = token
+    if !save_prefs(s.prefs_file, s.prefs) {
+        s.x_note = "The token could not be saved to ${s.prefs_file}."
+        return
+    }
+    s.x_draft = ""
+    s.x_note = "The token is kept. Recent posts on X are read for the next story."
+}
+
 /// Applies `msg`, doing whatever it needs of the machine. `Quit` is left to the window loop.
 pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     match msg {
@@ -265,6 +354,15 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
             s.prefs.freesound_key = ""
             s.settings_note = if save_prefs(s.prefs_file, s.prefs) { "The key is forgotten." } else { "The settings could not be saved to ${s.prefs_file}." }
         }
+        .ToggleReadUp => {
+            s.prefs.read_up = !s.prefs.read_up
+            let _ = save_prefs(s.prefs_file, s.prefs)
+        }
+        .SaveXToken => keep_x_token(mut s)
+        .ForgetXToken => {
+            s.prefs.x_token = ""
+            s.x_note = if save_prefs(s.prefs_file, s.prefs) { "The token is forgotten." } else { "The settings could not be saved to ${s.prefs_file}." }
+        }
         .Lookup(at) => look_up(mut s, at)
         .Keep => keep(mut s)
         .ShowWords => {
@@ -293,7 +391,8 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
 
 /// Runs a script of key presses, for screenshots and tests. On the home screen: `g` writes the
 /// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf, `h` fills
-/// in the hardest saved words, `m` opens the saved words, `c` opens the settings. In a story:
+/// in the hardest saved words, `m` opens the saved words, `c` opens the settings and `r` turns
+/// them to the page about reading up. In a story:
 /// `s` and a digit begins
 /// that start, `a` advances, `x` advances to the next choice or the end, `p` and a digit picks
 /// that option, `e` toggles English, `f` cycles readings, `n` finds the story's pictures and
@@ -319,6 +418,7 @@ pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) 
         if c == 'h' { handle(mut s, Msg.UseHardest, mut running) }
         if c == 'm' { handle(mut s, Msg.ShowWords, mut running) }
         if c == 'c' { handle(mut s, Msg.ShowSettings, mut running) }
+        if c == 'r' { handle(mut s, Msg.SettingsPage(1), mut running) }
         if c == 'k' { handle(mut s, Msg.Keep, mut running) }
         if c == 't' { handle(mut s, Msg.Tap, mut running) }
         if c == 'i' {

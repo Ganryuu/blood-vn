@@ -1,0 +1,262 @@
+namespace studio
+
+/// A stand-in writer that is handed the prompt, as a real one is. Asked what to look up, it
+/// prints the file `plan`; asked for the story, it keeps the prompt in the file `seen` and
+/// prints the file `reply`.
+priv fn planner(plan: str, reply: str, seen: str) -> agents.Agent {
+    let script = "case \"$1\" in *'Do not look anything up yourself'*) cat '$plan';; *) printf '%s' \"$1\" > '$seen'; cat '$reply';; esac"
+    agents.Agent { id: "sh", name: "Shell", program: "/bin/sh", args: ["-c", script, "sh", "{prompt}"], basis: "checked" }
+}
+
+/// A stand-in for the program that reads up. It is started with the real one's arguments,
+/// `--read-up FOLDER --settings FILE --prompt TEXT --plan JSON`, and refuses to go on unless
+/// both paths are whole (it runs inside the story's folder) and the plan asks for `wants`.
+/// Then it does `then`, which is shell.
+priv fn reader_wanting(wants: str, then: str) -> Vec<str> {
+    let script = "case \"$2\" in /*) ;; *) echo \"the folder $2 is not a whole path\" >&2; exit 3;; esac; case \"$4\" in /*) ;; *) echo \"the settings file $4 is not a whole path\" >&2; exit 3;; esac; test \"$1\" = --read-up && test \"$3\" = --settings && test \"$5\" = --prompt && test \"$7\" = --plan && test -d \"$2\" || { echo 'not started as the real one is' >&2; exit 4; }; case \"$8\" in *'$wants'*) ;; *) echo \"the plan $8 does not ask for $wants\" >&2; exit 5;; esac; $then"
+    ["/bin/sh", "-c", script, "sh"]
+}
+
+/// What a reading that found one article does: notes it in the folder and prints its report.
+priv const FOUND_ONE: str = "echo sources > \"$2/SOURCES.md\"; printf 'Read 1 Wikipedia article before writing.\\n==== what was read ====\\nFROM WIKIPEDIA\\n\\n- Giant robot [English]: A giant robot is a very large robot.\\n'"
+
+/// The library as the app would name it when started beside it: from here, not from the root.
+priv fn from_here(whole: str, here: str) -> str {
+    if whole.starts_with("$here/") { return whole[(here.len() + 1)..].clone() }
+    whole.clone()
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 30000)
+test "a request is read up on before it is written: the writer says what to look up, and writes with what was read" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        // The library is named as the app names it, from where it runs: the lookups run inside
+        // the story's folder, and must be told where it is in whole.
+        let here = std.sys.Fs.resolve(".")?
+        let tmp = std.test.TempDir.new_in(here, "studio-shelf-")?
+        defer tmp.close_quiet()
+        let whole = std.sys.Fs.resolve(tmp.path())?
+        let library = from_here(whole, here)
+        assert !library.starts_with("/")
+        let plan = std.path.join(whole, "plan.txt")
+        let reply = std.path.join(whole, "reply.txt")
+        let seen = std.path.join(whole, "seen.txt")
+        std.sys.write_text(plan, "Here is the plan.\n{\"subjects\": [{\"en\": \"Giant robot\", \"ja\": \"ロボット\"}]}\n")?
+        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+
+        let app = asking(library, planner(plan, reply, seen))
+        app.prefs.read_up = true
+        app.reader = .Some(reader_wanting("Giant robot", FOUND_ONE))
+        // The story's pictures are looked for afterwards as always, by a stand-in too.
+        app.prefs.find_online = true
+        app.finder = .Some(found_nothing())
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        // The writer is first asked what to look up, not for the story.
+        assert app.screen == Screen.Writing
+        assert app.writing is .Some(job) && job.stage == Stage.Planning && job.doing() == "Shell is working out what to read up on"
+        wait_writing(mut app, mut running)
+        // Written with what was read; the search for its pictures has the floor.
+        let searching = app.finding.is_some() && app.screen == Screen.Writing
+        wait_finding(mut app, mut running)
+        let after = app.screen
+        dismiss(move running)
+        std.test.assert_msg(after == Screen.Story, app.notice)
+        // The story's title page says what was read, and then what was found.
+        assert searching
+        std.test.assert_msg(app.story_note == "Read 1 Wikipedia article before writing. Found 0 of 15 pictures and sounds.", app.story_note)
+        // The writer was shown it, fenced as quotation, in the brief for the story.
+        let prompt = std.sys.Fs.read_text(seen)?
+        assert prompt.contains("WHAT WAS READ ABOUT IT")
+        assert prompt.contains("<<<<<<<< read on the internet\nFROM WIKIPEDIA\n\n- Giant robot [English]: A giant robot is a very large robot.\n>>>>>>>> end of what was read")
+        assert prompt.contains("A quiet night, in a hangar!")
+        // The page of sources stays with the story; the progress file does not.
+        let folder = std.path.join(library, "a-quiet-night-in-a-hangar")
+        assert exists_file(sources_file(folder)) && exists_file(std.path.join(folder, "story.json"))
+        assert !exists_file(reading_file(folder))
+    }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 30000)
+test "when the lookups fail, the story is written all the same, and the reader is told" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let plan = std.path.join(tmp.path(), "plan.txt")
+        let reply = std.path.join(tmp.path(), "reply.txt")
+        let seen = std.path.join(tmp.path(), "seen.txt")
+        std.sys.write_text(plan, "{\"subjects\": [{\"en\": \"Giant robot\"}]}")?
+        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+
+        let app = asking(std.path.join(tmp.path(), "stories"), planner(plan, reply, seen))
+        app.prefs.read_up = true
+        app.reader = .Some(reader_wanting("Giant robot", "echo 'the network is down' >&2; exit 1"))
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        let after = app.screen
+        dismiss(move running)
+        std.test.assert_msg(after == Screen.Story, app.notice)
+        assert app.story_note == "Nothing could be read about it first: the network is down"
+        assert !std.sys.Fs.read_text(seen)?.contains("WHAT WAS READ")
+    }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 30000)
+test "a writer that cannot say what to look up leaves the request's own words to go by" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let plan = std.path.join(tmp.path(), "plan.txt")
+        let reply = std.path.join(tmp.path(), "reply.txt")
+        let seen = std.path.join(tmp.path(), "seen.txt")
+        std.sys.write_text(plan, "I am not sure what you mean.")?
+        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+
+        let app = asking(std.path.join(tmp.path(), "stories"), planner(plan, reply, seen))
+        app.prefs.read_up = true
+        // "A quiet night, in a hangar!" names these three words and nothing else.
+        app.reader = .Some(reader_wanting("quiet night hangar", FOUND_ONE))
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        let after = app.screen
+        dismiss(move running)
+        std.test.assert_msg(after == Screen.Story, app.notice)
+        assert app.story_note == "Read 1 Wikipedia article before writing."
+    }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 30000)
+test "with nothing to look up, or reading up turned off, the story is written straight away" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let plan = std.path.join(tmp.path(), "plan.txt")
+        let reply = std.path.join(tmp.path(), "reply.txt")
+        let seen = std.path.join(tmp.path(), "seen.txt")
+        std.sys.write_text(plan, "{\"subjects\": []}")?
+        std.sys.write_text(reply, std.sys.Fs.read_text("stories/last-sky/story.json")?)?
+
+        // A stand-in that fails loudly if it is ever started.
+        let never: Vec<str> = ["/bin/sh", "-c", "echo 'the lookups were started' >&2; exit 9", "sh"]
+        let app = asking(std.path.join(tmp.path(), "stories"), planner(plan, reply, seen))
+        app.prefs.read_up = true
+        app.reader = .Some(never.clone())
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        // Turned off, the writer is asked for the story at once. A second app, not the first one
+        // taken back to its home screen: going back there looks for the real agents again.
+        let off = asking(std.path.join(tmp.path(), "more"), planner(plan, reply, seen))
+        off.reader = .Some(never.clone())
+        handle(mut off, Msg.Write, mut running)
+        let first = match off.writing {
+            .Some(job) => job.stage
+            .None => Stage.Planning
+        }
+        wait_writing(mut off, mut running)
+        dismiss(move running)
+        std.test.assert_msg(app.screen == Screen.Story && app.story_note == "", "${app.notice} ${app.story_note}")
+        assert first == Stage.Drafting
+        std.test.assert_msg(off.screen == Screen.Story && off.story_note == "", "${off.notice} ${off.story_note}")
+        assert !std.sys.Fs.read_text(seen)?.contains("WHAT WAS READ")
+    }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 30000)
+test "cancelling while it reads up stops the lookups and leaves nothing behind" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let plan = std.path.join(tmp.path(), "plan.txt")
+        std.sys.write_text(plan, "{\"subjects\": [{\"en\": \"Giant robot\"}]}")?
+        let library = std.path.join(tmp.path(), "stories")
+        let folder = std.path.join(library, "a-quiet-night-in-a-hangar")
+
+        let app = asking(library, planner(plan, plan, plan))
+        app.prefs.read_up = true
+        // Lookups that say how far they are, note a page of sources, and never finish.
+        app.reader = .Some(reader_wanting("Giant robot", "echo sources > \"$2/SOURCES.md\"; echo '2 5 Wikipedia' > \"$2/.reading\"; sleep 30"))
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        // Until the lookups have said how far they are. Each look waits a millisecond for the
+        // program at work, so this gives them twenty seconds.
+        let far: str = ""
+        for _ in 0..20000 {
+            handle(mut app, Msg.Tick, mut running)
+            if app.writing is .Some(job) && job.stage == Stage.Reading && job.read_at > 0 {
+                far = "${job.reading()} ${job.read_from}"
+                break
+            }
+        }
+        assert far == "2 of 5 Wikipedia"
+        assert exists_file(sources_file(folder))
+        handle(mut app, Msg.Cancel, mut running)
+        let stopped = running.is_none()
+        dismiss(move running)
+        assert stopped && app.screen == Screen.Home && app.notice == "" && app.writing.is_none()
+        assert !std.sys.Fs.exists(folder)?
+    }
+}
+
+test "how far reading up is, is read from its file, whatever the file holds" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        assert read_reading("/s") == .None
+        std.sys.write_text(reading_file("/s"), "3 7 Linked page\n")?
+        assert read_reading("/s") == .Some((3, 7, "Linked page"))
+        for junk in ["", "3", "3 7", "x 7 Wikipedia", "3 y Wikipedia", "99999999999999999999999 7 X", "-1 7 X"] {
+            std.sys.write_text(reading_file("/s"), junk)?
+            assert read_reading("/s") == .None
+        }
+        // What it says it reads is shown, so it is kept short and on one line.
+        std.sys.write_text(reading_file("/s"), "1 2 ${"W".repeat(500)}\nmore")?
+        assert read_reading("/s") == .Some((1, 2, "W".repeat(40)))
+    }
+}
+
+test "the settings keep an X token that looks like one, and nothing else" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let file = std.path.join(tmp.path(), "config/settings.json")
+        let app = App.new("stories")
+        app.prefs_file = file.clone()
+        app.screen = Screen.Settings
+        // What each step left behind, looked at once nothing is left running.
+        let seen: Vec<str> = []
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.SaveXToken, mut running)
+        seen.push(app.x_note.clone())
+        handle(mut app, Msg.XToken("two words"), mut running)
+        handle(mut app, Msg.SaveXToken, mut running)
+        seen.push("${app.prefs.x_token}|${app.x_note}")
+        handle(mut app, Msg.XToken("  AAAAabc%2B123%3D\n"), mut running)
+        handle(mut app, Msg.SaveXToken, mut running)
+        seen.push("${app.prefs.x_token}|${app.x_draft}|${load_prefs(file).x_token}")
+        // Turning reading up off is kept too.
+        handle(mut app, Msg.ToggleReadUp, mut running)
+        seen.push("${load_prefs(file).read_up}")
+        handle(mut app, Msg.ForgetXToken, mut running)
+        seen.push("${app.x_note}|${load_prefs(file).x_token}")
+        dismiss(move running)
+        assert seen[0] == "Paste the token first."
+        assert seen[1].starts_with("|That does not look like an X token")
+        assert seen[2] == "AAAAabc%2B123%3D||AAAAabc%2B123%3D"
+        assert seen[3] == "false"
+        assert seen[4] == "The token is forgotten.|"
+        // A file edited by hand may hold anything; only a plain token is kept or sent.
+        std.sys.write_text(file, "{\"x_token\": \"Bearer abc\\r\\nX-Evil: 1\"}")?
+        assert load_prefs(file).x_token == ""
+    }
+}
