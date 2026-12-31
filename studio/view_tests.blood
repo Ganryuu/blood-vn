@@ -89,8 +89,8 @@ test "a looked-up word opens a panel whose buttons save and close, and a click o
     w.prefer(.Instant)
     let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
 
-    // The panel takes the right of the stage between the hints and the dialogue.
-    sweep(mut w, mut p, 830.0, 70.0, 1230.0, 470.0)
+    // The panel stands against the right edge of the text column, above the dialogue.
+    sweep(mut w, mut p, 760.0, 40.0, 1160.0, 420.0)
     assert p.got.contains(Msg.Keep) && p.got.contains(Msg.CloseLookup) && p.got.contains(Msg.Stay)
     assert !p.got.contains(Msg.Tap)
 
@@ -195,6 +195,79 @@ test "the home screen's controls send what they say: a level, an agent, the word
 }
 
 @tag("screen")
+test "a field takes what is typed after a click on its example, and the example is gone once something is there" {
+    let p = at_home()
+    let w = shown(p)
+    // On the words "A sad story", inside the first field.
+    click(mut w, mut p, 100.0, 175.0)
+    w.input_with(mut p, .Key { key: .Char { ch: 'x' } }, probe_draw, probe_on)
+    std.test.assert_msg(p.got == [Msg.Prompt("x")], "sent ${p.got}")
+}
+
+@tag("screen")
+test "the list of agents opens over the form, takes a choice, and closes on anything else" {
+    let p = at_home()
+    p.app.writers = agents.builtin()
+    p.app.apply(Msg.ChooseWriter)
+    assert p.app.choosing_writer
+    std.test.assert_msg(layout_findings(p) == "", "list open:\n${layout_findings(p)}")
+    let w = shown(p)
+    sweep(mut w, mut p, 40.0, 400.0, 420.0, 700.0)
+    for i in 0..5u64 { std.test.assert_msg(p.got.contains(Msg.Writer(i)), "no click chooses agent $i") }
+    assert pressed(mut p, .Escape) == [Msg.ChooseWriter]
+
+    p.app.apply(Msg.Tick)
+    assert p.app.choosing_writer
+    p.app.apply(Msg.Writer(3))
+    assert !p.app.choosing_writer && p.app.form.writer == 3
+    p.app.apply(Msg.ChooseWriter)
+    p.app.apply(Msg.ChooseWriter)
+    assert !p.app.choosing_writer
+}
+
+@tag("screen")
+test "every page keeps to its columns in a small window and a wide one, with a long shelf and long texts" {
+    let long = "本当に長い題名の物語".repeat(6)
+    let home = at_home()
+    for i in 0..7u64 {
+        home.app.shelf.push(Entry { folder: "stories/n$i", title: long.clone(), title_en: "A very long English title ".repeat(5), level: "N1", synopsis: "Everyone in the valley has a different memory of the same night. ".repeat(6), scenes: 120, endings: 12 })
+    }
+    for size in [(900.0f32, 600.0f32), (1280.0, 720.0), (1900.0, 980.0), (3000.0, 1200.0)] {
+        for at in 0..6u64 {
+            let p = home.clone()
+            if at == 1 { p.app.apply(Msg.ShowWords) }
+            if at >= 2 {
+                p.app.apply(Msg.ShowSettings)
+                p.app.apply(Msg.SettingsPage(at - 2))
+            }
+            let w = ui.Scene.open<Msg>(4096, size.0, size.1)
+            let sh = ui.FakeShell {}
+            w.prefer(.Instant)
+            let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+            let out: str = ""
+            for f in ui.lint_layout(w, ui.LayoutLintConfig {}) { out.push("${f.rule.slug()}: ${f.detail}\n") }
+            std.test.assert_msg(out.is_empty(), "page $at at ${size.0} by ${size.1}:\n$out")
+        }
+    }
+}
+
+test "the bar goes from any page to any other, and nowhere from the page that is showing" {
+    let app = at_home().app
+    app.apply(Msg.ShowSettings)
+    assert app.screen == Screen.Settings
+    app.apply(page_message(2, 1))
+    assert app.screen == Screen.Words
+    app.apply(page_message(1, 1))
+    assert app.screen == Screen.Words
+    app.apply(page_message(1, 2))
+    assert app.screen == Screen.Settings
+    app.apply(page_message(2, 0))
+    assert app.screen == Screen.Home
+    app.apply(page_message(0, 0))
+    assert app.screen == Screen.Home
+}
+
+@tag("screen")
 test "the words screen's controls forget a word, remove a dictionary, add one and go back" {
     let p = at_home()
     p.app.apply(Msg.ShowWords)
@@ -207,7 +280,7 @@ test "the words screen's controls forget a word, remove a dictionary, add one an
     p.app.dict_path = "~/Downloads/JMdict_english.zip"
     p.got.clear()
     w = shown(p)
-    sweep(mut w, mut p, 800.0, 80.0, 1260.0, 700.0)
+    sweep(mut w, mut p, 20.0, 80.0, 460.0, 700.0)
     assert p.got.contains(Msg.Import)
 }
 
@@ -233,7 +306,7 @@ test "the settings screen's controls turn sound and searching on and off, set th
     p.app.prefs.freesound_key = "ZyX987cba"
     p.got.clear()
     w = shown(p)
-    sweep(mut w, mut p, 640.0, 60.0, 1260.0, 700.0)
+    sweep(mut w, mut p, 460.0, 60.0, 1260.0, 700.0)
     assert p.got.contains(Msg.SaveKey) && p.got.contains(Msg.ForgetKey)
 }
 
@@ -242,17 +315,25 @@ priv fn at_agents() -> Probe {
     let p = at_settings()
     p.app.writers = agents.builtin()
     p.app.artists = agents.artists()
-    p.app.apply(Msg.SettingsPage(2))
+    p.app.apply(Msg.SettingsPage(PAGE_MODELS))
     p
 }
 
 @tag("screen")
-test "the settings' page about agents chooses who draws and which model each agent uses" {
+test "the settings choose who draws on one page and which model each agent uses on another" {
     let p = at_agents()
     assert layout_findings(p) == ""
+    p.app.apply(Msg.SettingsPage(PAGE_PICTURES))
+    assert layout_findings(p) == ""
     let w = shown(p)
-    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
-    for i in 0..5u64 { assert p.got.contains(Msg.Artist(i)) && p.got.contains(Msg.ModelFor(i)) }
+    sweep(mut w, mut p, 460.0, 60.0, 1260.0, 700.0)
+    for i in 0..5u64 { assert p.got.contains(Msg.Artist(i)) }
+    assert p.got.contains(Msg.ToggleDraw) && p.got.contains(Msg.ToggleHandDrawn)
+    p.app.apply(Msg.SettingsPage(PAGE_MODELS))
+    p.got.clear()
+    w = shown(p)
+    sweep(mut w, mut p, 20.0, 60.0, 1260.0, 700.0)
+    for i in 0..5u64 { assert p.got.contains(Msg.ModelFor(i)) }
     assert !p.got.contains(Msg.SaveModel) && !p.got.contains(Msg.ForgetModel) && !p.got.contains(Msg.ToggleSound)
 
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
@@ -278,7 +359,7 @@ test "the settings' page about agents chooses who draws and which model each age
 
         w = shown(p)
         p.got.clear()
-        sweep(mut w, mut p, 640.0, 60.0, 1260.0, 700.0)
+        sweep(mut w, mut p, 460.0, 60.0, 1260.0, 700.0)
         assert p.got.contains(Msg.ForgetModel)
         handle(mut p.app, Msg.ForgetModel, mut running)
         handle(mut p.app, Msg.Artist(0), mut running)
@@ -288,9 +369,12 @@ test "the settings' page about agents chooses who draws and which model each age
     // The one that was chosen has gone, or there is nobody at all: the page says so.
     p.app.prefs.artist = "codex"
     p.app.artists = [agents.artists()[1].clone()]
+    p.app.apply(Msg.SettingsPage(PAGE_PICTURES))
     assert layout_findings(p) == ""
     p.app.artists = []
     p.app.writers = []
+    assert layout_findings(p) == ""
+    p.app.apply(Msg.SettingsPage(PAGE_MODELS))
     assert layout_findings(p) == "" && p.app.artist_name() == "An agent"
 }
 
@@ -340,8 +424,9 @@ test "the keys do what the hints beside them say, on every screen" {
 test "reading controls work by mouse and history never consumes a choice" {
     let p = staged()?
     let w = shown(p)
-    sweep(mut w, mut p, 600.0, 0.0, 1270.0, 55.0)
-    assert p.got.contains(Msg.History) && p.got.contains(Msg.ToggleSound) && p.got.contains(Msg.CycleReadings)
+    // Under the line, at the foot of the window.
+    sweep(mut w, mut p, 90.0, 670.0, 1180.0, 720.0)
+    assert p.got.contains(Msg.History) && p.got.contains(Msg.Back) && p.got.contains(Msg.ToggleEnglish) && p.got.contains(Msg.ToggleSound) && p.got.contains(Msg.CycleReadings)
     p.app.apply(Msg.Advance)
     p.app.apply(Msg.Advance)
     p.app.apply(Msg.History)
@@ -363,7 +448,7 @@ test "a title page offers to find what a story lacks, and while a search runs it
     let p = staged()?
     p.app.apply(Msg.Back)
     let w = shown(p)
-    sweep(mut w, mut p, 200.0, 200.0, 1080.0, 700.0)
+    sweep(mut w, mut p, 90.0, 200.0, 1080.0, 700.0)
     // The tiny story's four files are all in its folder as far as this page knows.
     assert !p.got.contains(Msg.FindAssets) && p.got.contains(Msg.Begin(0))
 
@@ -375,13 +460,13 @@ test "a title page offers to find what a story lacks, and while a search runs it
     p.app.book = .Some(book)
     p.got.clear()
     w = shown(p)
-    sweep(mut w, mut p, 200.0, 200.0, 1080.0, 700.0)
+    sweep(mut w, mut p, 90.0, 200.0, 1080.0, 700.0)
     assert p.got.contains(Msg.FindAssets)
 
     p.app.finding = .Some(searching("stories/tiny", false))
     p.got.clear()
     w = shown(p)
-    sweep(mut w, mut p, 200.0, 200.0, 1080.0, 700.0)
+    sweep(mut w, mut p, 90.0, 200.0, 1080.0, 700.0)
     assert !p.got.contains(Msg.FindAssets) && p.got.contains(Msg.Begin(0))
 }
 

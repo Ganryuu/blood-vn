@@ -16,6 +16,8 @@ pub enum Msg {
     Level(u64)
     Length(u64)
     Writer(u64)
+    /// Open the list of agents to write with, or close it.
+    ChooseWriter
     /// Have the chosen agent write the story the form describes.
     Write
     /// Open the story at this place on the shelf.
@@ -40,8 +42,8 @@ pub enum Msg {
     FindAssets
     /// Turn drawing a new story's places and characters on or off.
     ToggleDraw
-    /// Turn the hand-drawn figures for a new story's characters on or off.
-    ToggleFigures
+    /// Turn the hand-drawn characters and places for a new story on or off.
+    ToggleHandDrawn
     /// Who draws: 0 for the first that is installed, then the installed artists in order.
     Artist(u64)
     /// Show the model of the writer at this place in the list.
@@ -66,7 +68,7 @@ pub enum Msg {
     SaveKey
     /// Forget the kept key.
     ForgetKey
-    /// Show this page of the settings: 0 for sound and pictures, 1 for reading up, 2 for agents.
+    /// Show this page of the settings, by its place in `SETTINGS_PAGES`.
     SettingsPage(u64)
     /// Turn reading up on a request's subject before the story is written on or off.
     ToggleReadUp
@@ -120,7 +122,12 @@ pub const LENGTHS: [str; 3] = ["Short", "Medium", "Long"]
 pub const LENGTH_LINES: [u64; 3] = [30, 60, 100]
 
 /// The pages of the settings screen.
-pub const SETTINGS_PAGES: [str; 3] = ["Sound and pictures", "Reading up", "Agents"]
+pub const SETTINGS_PAGES: [str; 4] = ["Sound", "Pictures", "Reading up", "Models"]
+/// The places of those pages in the list.
+pub const PAGE_SOUND: u64 = 0
+pub const PAGE_PICTURES: u64 = 1
+pub const PAGE_READING: u64 = 2
+pub const PAGE_MODELS: u64 = 3
 
 /// What the reader has asked for on the home screen.
 pub struct Form {
@@ -265,7 +272,7 @@ pub struct App {
     pub key_draft: str = ""
     /// Something the reader should know on the settings screen, such as that the key was kept.
     pub settings_note: str = ""
-    /// Which page of the settings is shown: 0 for sound and pictures, 1 for reading up.
+    /// Which page of the settings is shown, by its place in `SETTINGS_PAGES`.
     pub settings_page: u64 = 0
     /// What is typed in the settings' X token field, and something the reader should know
     /// about the token, such as that it was kept.
@@ -291,6 +298,10 @@ pub struct App {
     /// Something the reader should know about sound, such as that nothing here can play it.
     pub sound_note: str = ""
     pub shelf: Vec<Entry>
+    /// The covers put together so far, by `Entry.cover_key`. None for one that cannot be made.
+    pub covers: Map<str, Option<ui.ImageId>> = Map.new()
+    /// Whether the list of agents to write with is open.
+    pub choosing_writer: bool = false
     /// The agents installed on this machine that can write a story.
     pub writers: Vec<agents.Agent>
     /// The ones that can draw its pictures, in the order they are tried.
@@ -323,6 +334,15 @@ pub fn App.can_write(s: App) -> bool {
     s.screen == Screen.Home && !s.form.prompt.trim().is_empty() && s.form.writer < s.writers.len()
 }
 
+/// The first story on the shelf whose cover has not been put together yet.
+pub fn App.next_cover(s: App) -> Option<Entry> {
+    if s.screen != Screen.Home { return .None }
+    for e in s.shelf {
+        if !e.cover_place.is_empty() && !s.covers.contains(e.cover_key()) { return .Some(e.clone()) }
+    }
+    .None
+}
+
 /// Shows `book` at its title page.
 pub fn App.show(mut s: App, move book: Book) {
     s.book = .Some(book)
@@ -343,6 +363,8 @@ pub fn App.is_saved(s: App, word: str) -> bool {
 /// `SaveXToken`, `ForgetXToken`, `Artist`, `SaveModel`, `ForgetModel` and `Quit`) are left to the
 /// caller.
 pub fn App.apply(mut s: App, msg: Msg) {
+    // Anything the reader does closes the list of agents, choosing from it included.
+    if msg != Msg.Tick { s.choosing_writer = msg == Msg.ChooseWriter && !s.choosing_writer }
     match msg {
         .Prompt(text) => s.form.prompt = text.clone()
         .Words(text) => s.form.words = text.clone()
@@ -351,13 +373,13 @@ pub fn App.apply(mut s: App, msg: Msg) {
         .Writer(i) => if i < s.writers.len() { s.form.writer = i }
         .UseHardest => if s.saved.len() > 0 { s.form.words = words.to_practise(words.hardest(s.saved, PRACTISE_WORDS)) }
         .ShowWords => {
-            if s.screen != Screen.Home { return }
+            if s.screen != Screen.Home && s.screen != Screen.Settings { return }
             s.screen = Screen.Words
             s.words_note = ""
         }
         .DictPath(text) => s.dict_path = text.clone()
         .ShowSettings => {
-            if s.screen != Screen.Home { return }
+            if s.screen != Screen.Home && s.screen != Screen.Words { return }
             s.screen = Screen.Settings
             s.settings_page = 0
             s.key_draft = ""

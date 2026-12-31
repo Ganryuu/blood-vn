@@ -1,0 +1,205 @@
+/// Places drawn by a person: the free backgrounds of みんちりえ (Minchirie), drawn by みんちり,
+/// who films the drawing of them. Nearly all come in several lights: day, evening, night. A
+/// writer sets scenes in them, so the places of a story are by one hand.
+///
+/// This is only the list. The artist's terms allow a background in any game, sold or free, and
+/// changing it, but not handing the files on: none may be kept in this repository or shipped
+/// with the app. Each reader's copy fetches the ones its stories use from the artist's own site
+/// (`paint.place_background`). The terms are on each background's page (read on 2026-12-31).
+namespace vn.places
+
+/// Who drew them, as the terms ask to be credited.
+pub const ARTIST: str = "みんちり (みんちりえ)"
+/// The artist's site. Every address in the list is on it.
+pub const SITE: str = "https://min-chi.material.jp/"
+/// The terms, in a line for the credits.
+pub const LICENSE: str = "free to use, not to be handed on as it is"
+
+pub struct Place {
+    /// The artist's own name for it, as in the address of its page.
+    pub id: str
+    /// What it shows, for the writer who chooses.
+    pub look: str
+    /// The lights it was drawn in and the number of each file: "day=1 night=3". One that has
+    /// only one is called "any".
+    priv shots: str
+    priv ext: str
+    /// What its files are called, when that is not the name of the page.
+    priv file: str = ""
+}
+
+pub fn all() -> Vec<Place> {
+    [
+        Place { id: "school_hallway", look: "a long school corridor with a green floor and stairs", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "country_road2", look: "a country lane between old houses, hills behind", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "cultural_club_room", look: "a school club room, bookshelves, a long table and chairs", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "residential_street2", look: "a curving street of modern houses", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "building_hallway", look: "a corridor in an office building, doors and a lift, tall windows", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "single_room3", look: "a tidy modern one-room flat in blue and grey, bed, desk and low table", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "hideout", look: "a shabby windowless hideout, a leather sofa and a low table under one lamp", shots: "lit=1 dark=2", ext: "jpg" }
+        Place { id: "park_gazebo_bench", look: "a bench under a wooden shelter in a park", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "school_courtyard_bench", look: "benches and flower beds in a school courtyard", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "railroad_crossing", look: "a level crossing in town by an elevated railway", shots: "day=1 evening=4 night=7", ext: "jpg" }
+        Place { id: "levee_trail", look: "a path along a grassy riverbank, tower blocks across the water", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "casual_restaurant", look: "a family restaurant, green booths and wooden tables", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "jp_entrance_hall", look: "the entrance hall of an old Japanese house", shots: "lit=1 dark=2", ext: "jpg" }
+        Place { id: "station_concourse", look: "a station hall with ticket gates and machines", shots: "any=1", ext: "jpg" }
+        Place { id: "seaside_bus_stop", look: "a wooden bus shelter by the sea", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "small_sandy_beach", look: "a small quiet beach below a sea wall", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "shooting_stall", look: "a shooting-gallery stall at a festival", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "school_music_room", look: "a school music room with a grand piano", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "rural_railside", look: "a path along a railway through green rice fields", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "emergency_staircase", look: "a concrete outside staircase of a school", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "school_ground", look: "a wide school sports ground", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "shop_in_park", look: "a small snack kiosk in a park", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "country_road", look: "a mountain road with a guard rail, forest on one side, a village below", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "shrine", look: "a Shinto shrine among trees, stone lanterns", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "single_room2", look: "a cute pink bedroom with a bed and a low table", shots: "day=1 evening=2 night=3 dark=4 lamp=5", ext: "jpg" }
+        Place { id: "station_platform", look: "a railway platform", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "facility2", look: "a large white research centre or company building on a lawn", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "school_in_spring", look: "a school front under cherry blossom", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "park_in_spring", look: "a park path under cherry blossom", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "small_playground", look: "a small neighbourhood park with a bench and swings", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "front_of_classroom", look: "a classroom facing the blackboard and the teacher's platform", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "mall2", look: "a bright shopping mall walkway with plants and shops", shots: "any=1", ext: "jpg" }
+        Place { id: "building", look: "the street entrance of a small city building", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "pc_room2", look: "a study seen from behind the computer, a chair, a window and a door", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "back_alley", look: "a narrow back street between concrete buildings", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "crossing_in_city", look: "a wide zebra crossing in a city", shots: "day=1 evening=3 night=5", ext: "jpg" }
+        Place { id: "jp_passage_way", look: "a long wooden corridor in an old Japanese house or inn", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "local_bus_station", look: "a wooden bus shelter on a country road", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "house2", look: "a two-storey family house seen from the street", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "library_room", look: "a school library, long tables between shelves", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "park_in_autumn", look: "a park bench under red and yellow autumn trees", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "sea_island", look: "open sea and sky", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "behind_school_gym", look: "the hidden strip behind a school gym", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "hot_spring", look: "an open-air hot spring bath", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "in_car", look: "the inside of a car, seen from the front", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "shopping_street", look: "a shopping street beside a covered pavement", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "pond_park", look: "a railing beside a large pond in a park", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "vending_machine", look: "a row of drinks machines on a quiet street", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "supermarket", look: "a supermarket aisle, fruit and vegetables", shots: "any=1", ext: "jpg" }
+        Place { id: "japanese_corridor", look: "an open veranda of a Japanese house facing a garden", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "summer_river", look: "a stony river between green summer hills", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "summer_beach", look: "a wide sunny beach and a blue sea", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "street_in_summer", look: "a small old shop on a summer street", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "hotel_entrance", look: "the entrance of a large hotel or company building", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "connecting_corridor", look: "an open walkway between school buildings", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "restaurant", look: "a smart dark restaurant, a white table by the window", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "used_bookstore", look: "a cramped second-hand bookshop", shots: "any=1", ext: "jpg" }
+        Place { id: "high_rise_building", look: "a huge glass office tower seen from below", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "atm_corner", look: "a row of cash machines in a bank", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "under_bridge", look: "the space under a red iron bridge by a river", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "kyudo_hall", look: "an archery hall open to the target field", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "living2", look: "a pale modern living room, a blue sofa, a low table, a kitchen behind", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "street_in_spring", look: "a road along a stream lined with cherry trees", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "back_of_classroom", look: "the back of a classroom, desks and lockers", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "small_bathroom", look: "a small bathroom with a tub", shots: "lit=1 dark=3", ext: "jpg" }
+        Place { id: "pedestrian_bridge", look: "a wide footbridge among city buildings", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "school_store", look: "a school shop selling bread at lunch", shots: "day=1", ext: "jpg" }
+        Place { id: "stairs_facility", look: "a gloomy stairwell with large windows in a public building", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "library", look: "a large modern city library", shots: "any=1", ext: "jpg" }
+        Place { id: "school_entrance", look: "the front entrance of a school", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "city_station", look: "a plaza in front of a big city station", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "japanese_style_house", look: "a large traditional Japanese house and garden", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "in_convenience_store", look: "the inside of a convenience store", shots: "any=1", ext: "jpg" }
+        Place { id: "local_station", look: "a tiny country station from outside", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "street_in_winter", look: "a residential street deep in snow", shots: "day=1 evening=2 night=3 snowing=4 snowing-night=5", ext: "jpg" }
+        Place { id: "izakaya_table", look: "a table in a Japanese pub, warm lamps", shots: "any=1", ext: "jpg" }
+        Place { id: "inside_train", look: "the inside of an empty commuter train", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "hospital", look: "a large hospital from outside", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "intersection", look: "a city road junction with railings and signals", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "police_station", look: "a police station or government office from outside", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "ruined_room", look: "a ruined concrete hall, rubble on the floor", shots: "day=1 dark=2", ext: "jpg" }
+        Place { id: "school_rooftop", look: "a school rooftop, fences and water tanks", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "condominium_corridor", look: "the outside corridor of a block of flats, front doors in a row", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "ruined_hallway_1f", look: "the wrecked entrance hall of an abandoned building", shots: "day=1 dark=2", ext: "jpg" }
+        Place { id: "staff_room", look: "a school staff room full of desks", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "street_in_autumn", look: "a street of red and yellow autumn trees", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "playground", look: "a playground with a slide and seesaws", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "hospital_lobby", look: "a large bright lobby with rows of seats facing a long counter; suits a hospital, a public hall or a company", shots: "lit=1 dark=2 blackout=3", ext: "jpg" }
+        Place { id: "shopping_arcade", look: "a covered shopping arcade, brick shops and benches", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "machine_room", look: "a dark room of machine cabinets and cables; suits a server room, a plant or a secret lab", shots: "lit=1 dark=2", ext: "jpg" }
+        Place { id: "japanese_bathroom", look: "a bathroom panelled in wood", shots: "lit=1 dark=3", ext: "jpg" }
+        Place { id: "urban_street", look: "a busy city shopping street with signs", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "cluttered_room", look: "a messy one-room flat, clothes and rubbish on the floor", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "condominium", look: "a brick block of flats from outside", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "house_hallway", look: "the entrance hall and stairs of a family house", shots: "day=1 evening=2 night=3 dark=4 far-light=5", ext: "jpg" }
+        Place { id: "convenience_store", look: "a convenience store and its car park", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "elevator_hall_facility", look: "a lift hall in a large facility, a long empty corridor", shots: "lit=1 dark=2 eerie=3", ext: "jpg" }
+        Place { id: "cafe", look: "a wooden cafe with round tables by the windows", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "retro_living", look: "an old-fashioned tatami living room with a low round table and an old television", shots: "lit=1 dark=2", ext: "jpg" }
+        Place { id: "bookstore", look: "a bright bookshop", shots: "any=1", ext: "jpg" }
+        Place { id: "pc_room", look: "a desk with a computer, a chair and a printer by a window", shots: "day=1 evening=2 night=3 dark=4 screen=5", ext: "jpg" }
+        Place { id: "bedroom", look: "a bed by a window, a lamp beside it", shots: "day=1 evening=3 night=5 dark=7 moonlight=9 lamp=11", ext: "jpg" }
+        Place { id: "residential_street", look: "a narrow street of houses and walls", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "medium_office", look: "an ordinary office with a block of desks", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "apartment_hallway", look: "the narrow entrance and kitchen of a small flat", shots: "lit=1 dark=2 far-light=3", ext: "jpg" }
+        Place { id: "conveyor_belt_sushi", look: "a booth in a conveyor-belt sushi restaurant", shots: "any=1", ext: "jpg" }
+        Place { id: "single_room", look: "a cosy one-room flat, a sofa, a bed, a wooden table", shots: "day=1 evening=2 night=3 moonlight=4 dark=5", ext: "jpg" }
+        Place { id: "island_kitchen", look: "a bright modern kitchen with an island and stools", shots: "day=1 evening=2 night=3 dark=4", ext: "png" }
+        Place { id: "blackboard", look: "a classroom blackboard close up", shots: "any=1", ext: "png" }
+        Place { id: "living", look: "a family living and dining room with stairs and a blue sofa", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "karaoke", look: "a private karaoke room", shots: "any=1", ext: "png" }
+        Place { id: "apartment", look: "an old two-storey apartment block with outside stairs", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "basement_room", look: "a cellar of beams and old stone with shelves, a ladder and a lamp; suits a workshop, a store or a hiding place", shots: "lit=2 dark=3", ext: "jpg" }
+        Place { id: "house", look: "a modern family house from outside", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "tatami_tv", look: "a low table and a television in a tatami room", shots: "day=1 evening=2 night=3 screen=4 dark=5", ext: "jpg" }
+        Place { id: "attic_room", look: "a bare wooden attic, one small window", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "veranda_condominium", look: "the balcony of a flat, seen from outside", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "facility", look: "a modern museum or concert hall from outside", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "2nd_floor_hallway", look: "the upstairs landing of a family house", shots: "day=1 evening=2 night=3 moonlight=4 dark=5", ext: "jpg" }
+        Place { id: "tatami_pc", look: "a computer on a low desk in a tatami room", shots: "lit=1 dark=2 screen=3", ext: "jpg" }
+        Place { id: "archive_room", look: "an archive, a table between shelves of files", shots: "lit=1 dark=2", ext: "jpg" }
+        Place { id: "storeroom", look: "a dim storeroom of shelves and boxes", shots: "lit=1 dark=2", ext: "jpg" }
+        Place { id: "bar", look: "a bar in red and amber light, bottles behind the counter", shots: "any=1", ext: "jpg" }
+        Place { id: "ryokan-room", look: "a tatami guest room in an inn, a low table and cushions", shots: "day=1 evening=2 night=3 moonlight=4 dark=5", ext: "jpg", file: "ryokan_room" }
+        Place { id: "double_room", look: "a bright bedroom with two beds", shots: "day=1 evening=2 night=3 moonlight=4 lamp=5 dark=6", ext: "jpg" }
+        Place { id: "ryokan-reception", look: "the reception hall of a Japanese inn", shots: "any=1 night=2 dark=3", ext: "jpg", file: "ryokan_reception" }
+        Place { id: "stalls", look: "a lane of food stalls at a shrine festival", shots: "day=1 evening=2 night=3", ext: "jpg" }
+        Place { id: "campus", look: "a university campus between modern buildings", shots: "day=1 evening=2 night=3 dark=4", ext: "jpg" }
+        Place { id: "art-museum", look: "a gallery of framed pictures", shots: "any=1 dark=2", ext: "jpg", file: "art_museum" }
+        Place { id: "counter", look: "a row of service windows and chairs; suits a town hall, a bank or anywhere papers are signed", shots: "any=1", ext: "jpg" }
+        Place { id: "office", look: "a director's office, a big dark desk and blue sofas", shots: "any=1 dark=2", ext: "jpg" }
+        Place { id: "mall", look: "the inside of a shopping mall with an escalator", shots: "any=1 dark=3", ext: "jpg" }
+    ]
+}
+
+/// The lights `p` was drawn in, in the artist's order. Empty when there is only one.
+pub fn Place.lights(p: Place) -> Vec<str> {
+    let out: Vec<str> = []
+    for shot in p.shots.split(" ") {
+        let parts = shot.split("=")
+        if parts[0] != "any" { out.push(parts[0].clone()) }
+    }
+    out
+}
+
+/// One background: a place in one light.
+@derive(Eq, Show)
+pub struct Shot {
+    /// The address of the picture.
+    pub url: str
+    /// The page it is offered on, with the light after a "#": the lights of a place share a page.
+    pub page: str
+}
+
+/// The background a story names as "living2:night", or as "bar" when a place has one light or
+/// any will do.
+pub fn find(name: str) -> Option<Shot> {
+    if name.is_empty() { return .None }
+    let words = name.split(":")
+    if words.len() > 2 { return .None }
+    let known = all()
+    for p in move known {
+        if p.id != words[0] { continue }
+        let file: str = if p.file.is_empty() { p.id.clone() } else { p.file.clone() }
+        for shot in p.shots.split(" ") {
+            let parts = shot.split("=")
+            if words.len() == 1 || parts[0] == words[1] {
+                return .Some(Shot { url: "${SITE}mc/materials/background-c/$file/${file}_${parts[1]}.${p.ext}", page: "${SITE}fm/bg_c/${p.id}/#${parts[0]}" })
+            }
+        }
+    }
+    .None
+}

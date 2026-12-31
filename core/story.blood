@@ -70,6 +70,10 @@ pub struct Asset {
     /// What the file should show or sound like, when it is still to be found or made: "a hangar
     /// at night".
     pub wanted: str = ""
+    /// The hand-drawn background it is, in `vn.places`: "living2:night". "" to have it drawn
+    /// from `wanted`.
+    @std.Json(omit_empty: true)
+    pub place: str = ""
     /// Two to four plain words to look for it by in a library of free pictures or sounds:
     /// "aircraft hangar night".
     @std.Json(omit_empty: true)

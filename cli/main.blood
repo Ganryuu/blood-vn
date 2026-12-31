@@ -254,7 +254,7 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.S
         lines: number_flag(args, "--lines", 60)?
         vocab: words_flag(args)
         rounds: number_flag(args, "--rounds", 3)?
-        figures: true
+        hand_drawn: true
     }
     let timeout = number_flag(args, "--timeout", 900)?
     std.sys.Fs.make_dir_all(folder)?

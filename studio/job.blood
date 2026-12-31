@@ -97,7 +97,7 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
             return
         }
     }
-    let session = vn.gen.Session.begin(vn.gen.Request { figures: s.prefs.figures, ..s.form.request() })
+    let session = vn.gen.Session.begin(vn.gen.Request { hand_drawn: s.prefs.hand_drawn, ..s.form.request() })
     // With reading up on, the writer is first asked what in the request should be looked up;
     // it knows what the words mean. The story is asked for once that has been read.
     let stage: Stage = if s.prefs.read_up { Stage.Planning } else { Stage.Drafting }
@@ -233,7 +233,7 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
         let folder = job.folder.clone()
         // The story names the pictures and sounds it wants; they are made and found before it opens.
         let wanted = match try read_story(folder) {
-            .Ok(story) => (lacking(story, folder) > 0 && (s.prefs.draw || s.prefs.find_online)) || (s.prefs.figures && !paint.uncast(story, folder).is_empty())
+            .Ok(story) => (lacking(story, folder) > 0 && (s.prefs.draw || s.prefs.find_online)) || (s.prefs.hand_drawn && hand_drawn_lacking(story, folder) > 0)
             .Err(_) => false
         }
         if wanted && begin_finding_after_writing(mut s, mut running, folder) {
@@ -383,8 +383,8 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
             s.prefs.draw = !s.prefs.draw
             let _ = save_prefs(s.prefs_file, s.prefs)
         }
-        .ToggleFigures => {
-            s.prefs.figures = !s.prefs.figures
+        .ToggleHandDrawn => {
+            s.prefs.hand_drawn = !s.prefs.hand_drawn
             let _ = save_prefs(s.prefs_file, s.prefs)
         }
         .ToggleFindOnline => {
@@ -448,8 +448,9 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
 
 /// Runs a script of key presses, for screenshots and tests. On the home screen: `g` writes the
 /// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf, `h` fills
-/// in the hardest saved words, `m` opens the saved words, `c` opens the settings, `r` turns
-/// them to the page about reading up and `u` to the one about agents. In a story:
+/// in the hardest saved words, `y` opens the list of agents, `m` opens the saved words, `c` opens
+/// the settings, `d` turns them to the page about pictures, `r` to the one about reading up and
+/// `u` to the one about models. In a story:
 /// `s` and a digit begins
 /// that start, `a` advances, `x` advances to the next choice or the end, `p` and a digit picks
 /// that option, `e` toggles English, `f` cycles readings, `n` gets the story's pictures and
@@ -475,8 +476,10 @@ pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) 
         if c == 'h' { handle(mut s, Msg.UseHardest, mut running) }
         if c == 'm' { handle(mut s, Msg.ShowWords, mut running) }
         if c == 'c' { handle(mut s, Msg.ShowSettings, mut running) }
-        if c == 'r' { handle(mut s, Msg.SettingsPage(1), mut running) }
-        if c == 'u' { handle(mut s, Msg.SettingsPage(2), mut running) }
+        if c == 'y' { handle(mut s, Msg.ChooseWriter, mut running) }
+        if c == 'd' { handle(mut s, Msg.SettingsPage(PAGE_PICTURES), mut running) }
+        if c == 'r' { handle(mut s, Msg.SettingsPage(PAGE_READING), mut running) }
+        if c == 'u' { handle(mut s, Msg.SettingsPage(PAGE_MODELS), mut running) }
         if c == 'k' { handle(mut s, Msg.Keep, mut running) }
         if c == 't' { handle(mut s, Msg.Tap, mut running) }
         if c == 'i' {

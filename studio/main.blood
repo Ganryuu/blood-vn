@@ -28,6 +28,7 @@ FOLDER is a story to open, or a folder of stories to use as the library.
                    and {dir} become the request and the story's folder; it must print the story
   --start ID       begin FOLDER's story at this start
   --script KEYS    press these keys before the window opens (g write, w wait, o0 open, ...)
+  --size WxH       how large the window opens, in points (default: 1280x720)
   --live-input     with --headless-render, act on the test input the window host sends
 
   --settings FILE  the file the settings are kept in (default: ~/.config/blood-vn/settings.json)
@@ -48,7 +49,7 @@ no title bar; BLOOD_VN_WINDOW=x11 opens it through X11 on any Wayland desktop.
 
 /// Flags whose next argument is their value, ours and the window host's.
 priv fn takes_value(arg: str) -> bool {
-    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--artist", "--read-up", "--plan", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
+    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--artist", "--read-up", "--plan", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--size", "--headless-render", "--frames"] {
         if arg == f { return true }
     }
     false
@@ -170,6 +171,32 @@ priv fn load_portraits(mut sh: ui.Window, story: vn.story.Story, folder: str, mu
         }
     }
     out
+}
+
+/// Puts together and uploads the cover of one story on the shelf.
+priv fn load_cover(mut sh: ui.Window, mut s: App, e: Entry) needs { ui.WindowHost, std.sys.Fs } {
+    let made: Option<ui.ImageId> = match compose_cover(e.cover_place, e.cover_figure) {
+        .Some(c) => .Some(sh.upload_image(c.pixels, c.w.to_u64(), c.h.to_u64()))
+        .None => .None
+    }
+    s.covers.insert(e.cover_key(), made)
+}
+
+/// The size a `--size` value names, or the usual one.
+priv fn window_size(text: str) -> (f32, f32) {
+    let sides: Vec<u64> = []
+    for p in text.split("x") {
+        sides.push(std.num.parse_u64(p) catch {
+            std.Malformed { .. } => 0
+            std.Overflow { .. } => 0
+        })
+    }
+    if sides.len() == 2 {
+        let w = sides[0]
+        let h = sides[1]
+        if w >= 640 && h >= 400 && w <= 7680 && h <= 4320 { return (w.to_f32(), h.to_f32()) }
+    }
+    (WIDTH, HEIGHT)
 }
 
 /// Uploads every background and sprite of `story` that can be read.
@@ -299,11 +326,12 @@ pub fn main() -> u8
         let held: Vec<ui.ImageId> = []
         let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
         let opened_window = false
+        let (width, height) = window_size(flag_value(args, "--size") ?? "")
         loop {
             let more = r.next(
                 mut app,
                 { s, mut sh =>
-                    sh.window(ui.app.MAIN, "blood-vn", WIDTH, HEIGHT)
+                    sh.window(ui.app.MAIN, "blood-vn", width, height)
                     // While a story is being written or a dictionary added, look at the program
                     // doing it four times a second.
                     if (s.screen == Screen.Writing || s.importing.is_some() || s.finding.is_some()) && !s.frozen { sh.every("agent", std.time.millis(250), Msg.Tick) }
@@ -327,6 +355,11 @@ pub fn main() -> u8
             }
             if app.new_pictures {
                 let _ = r.with_window(ui.app.MAIN) { mut w => refresh_pictures(mut w, mut app, mut held) }
+                r.invalidate(ui.app.MAIN)
+            }
+            // One cover a turn, so that a long shelf fills in while the window stays alive.
+            if app.next_cover() is .Some(e) {
+                let _ = r.with_window(ui.app.MAIN) { mut w => load_cover(mut w, mut app, e) }
                 r.invalidate(ui.app.MAIN)
             }
             if !more { break 0 }

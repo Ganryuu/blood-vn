@@ -18,7 +18,7 @@ pub fn pause_before(url: str) -> i64 {
     if url.starts_with("https://commons.wikimedia.org/w/rest.php/") { return 2000 }
     if url.starts_with("https://freesound.org/apiv2/") || url.starts_with("https://api.openverse.org/") { return 1100 }
     // One person's site, given freely: no faster than someone clicking through it.
-    if url.starts_with(vn.figures.SITE) { return 1000 }
+    if url.starts_with(vn.figures.SITE) || url.starts_with(vn.places.SITE) { return 1000 }
     350
 }
 
@@ -52,7 +52,12 @@ priv fn unheard(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } 
 
 /// How many pictures are still to be drawn or fetched and sounds still to be found for `story`.
 pub fn lacking(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } {
-    paint.uncast(story, folder).len() + paint.todo(story, folder).len() + unheard(story, folder)
+    hand_drawn_lacking(story, folder) + paint.todo(story, folder).len() + unheard(story, folder)
+}
+
+/// How many of the figures and places chosen for `story` are still to be fetched.
+pub fn hand_drawn_lacking(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } {
+    paint.uncast(story, folder).len() + paint.unplaced(story, folder).len()
 }
 
 /// Notes in the file `progress` that the work is on number `at` of `of`, for the window to read.
@@ -100,22 +105,29 @@ priv fn fetch_slowly(url: str, limit: u64, trace: bool) -> stock.Reply
     stock.Reply { status: page.status, body: page.body.clone(), error: page.error.clone() }
 }
 
-/// Fetches the figures of the characters `cast` for the story in `folder`, and says how it went.
-/// `get` fetches an address; `tell` hears of each character as their turn comes.
-pub fn fetch_figures(folder: str, cast: Vec<str>, get: (str, u64) -> stock.Reply, tell: (u64, str) -> ()) -> str needs { std.sys.Fs } {
+/// Fetches the figures of the characters `cast` and the backgrounds `places` for the story in
+/// `folder`, and says how it went. `get` fetches an address; `tell` hears of each in its turn.
+priv fn fetch_hand_drawn(folder: str, cast: Vec<str>, places: Vec<str>, get: (str, u64) -> stock.Reply, tell: (u64, str) -> ()) -> str needs { std.sys.Fs } {
+    let of = cast.len() + places.len()
     let done: u64 = 0
     let trouble: str = ""
-    for i in 0..cast.len() {
-        tell(i + 1, cast[i])
+    for i in 0..of {
         try {
-            paint.cast_figure(folder, cast[i], get)?
+            if i < cast.len() {
+                tell(i + 1, cast[i])
+                paint.cast_figure(folder, cast[i], get)?
+            } else {
+                let id = places[i - cast.len()].clone()
+                tell(i + 1, id)
+                paint.place_background(folder, id, get)?
+            }
             done += 1
         } catch {
             paint.Spoiled { why } => if trouble.is_empty() { trouble = why }
         }
     }
-    let said: str = "Fetched $done of ${cast.len()} characters."
-    if !trouble.is_empty() { said.push(" The rest could not be had from wataokiba.net: ${scout.one_line(trouble, 240)}") }
+    let said: str = "Fetched $done of $of hand-drawn characters and places."
+    if !trouble.is_empty() { said.push(" The rest could not be had: ${scout.one_line(trouble, 240)}") }
     said.push("\n")
     said
 }
@@ -135,18 +147,20 @@ pub fn find_assets(folder: str, prefs: Prefs, artist: Option<agents.Artist>) -> 
     let progress = progress_file(folder)
     let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
     let cast = paint.uncast(story, folder)
+    let places = paint.unplaced(story, folder)
     let jobs = paint.todo(story, folder)
     let sounds = unheard(story, folder)
     let to_draw: u64 = if prefs.draw { jobs.len() } else { 0 }
     let to_find: u64 = if prefs.find_online { sounds } else { 0 }
-    let to_cast: u64 = if prefs.figures { cast.len() } else { 0 }
-    let of = to_cast + to_draw + to_find
-    let drew: str = if to_cast > 0 {
-        fetch_figures(folder, cast, { url, limit => fetch_slowly(url, limit, trace) }, { at, id => mark(progress, at, of, id) })
+    let chosen = cast.len() + places.len()
+    let to_fetch: u64 = if prefs.hand_drawn { chosen } else { 0 }
+    let of = to_fetch + to_draw + to_find
+    let drew: str = if to_fetch > 0 {
+        fetch_hand_drawn(folder, cast, places, { url, limit => fetch_slowly(url, limit, trace) }, { at, id => mark(progress, at, of, id) })
     } else { "" }
-    if to_draw > 0 { drew.push(draw_pictures(folder, jobs, artist, prefs.artist, { ended, id => mark(progress, std.num.min<u64>(to_cast + ended + 1, of), of, id) })) }
-    if cast.is_empty() && jobs.is_empty() && sounds == 0 { drew = "The story has every picture and sound it needs.\n" }
-    if !prefs.figures && cast.len() > 0 { drew.push("Hand-drawn characters are turned off in Settings.\n") }
+    if to_draw > 0 { drew.push(draw_pictures(folder, jobs, artist, prefs.artist, { ended, id => mark(progress, std.num.min<u64>(to_fetch + ended + 1, of), of, id) })) }
+    if chosen == 0 && jobs.is_empty() && sounds == 0 { drew = "The story has every picture and sound it needs.\n" }
+    if !prefs.hand_drawn && chosen > 0 { drew.push("Hand-drawn art is turned off in Settings.\n") }
     if !prefs.draw && jobs.len() > 0 { drew.push("Drawing is turned off in Settings.\n") }
     if !prefs.find_online && sounds > 0 { drew.push("Looking for sounds is turned off in Settings.\n") }
     let code: u8 = if to_find == 0 {
@@ -157,7 +171,7 @@ pub fn find_assets(folder: str, prefs: Prefs, artist: Option<agents.Artist>) -> 
             // Photographs are never used: beside drawn characters they are another world.
             stock.Sources { freesound_key: prefs.freesound_key.clone(), pictures: false },
             { url, limit => fetch_slowly(url, limit, trace) },
-            { p => mark(progress, to_cast + to_draw + p.at, of, p.id) },
+            { p => mark(progress, to_fetch + to_draw + p.at, of, p.id) },
         )
         match done {
             .Ok(out) => {

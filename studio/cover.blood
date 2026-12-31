@@ -1,0 +1,64 @@
+/// The picture on a story's card in the library: its first place with one of its cast in front.
+/// It is put together from the story's own files once, at the size it is shown, so the library
+/// never holds a whole background for each story.
+namespace studio
+
+pub const COVER_W: u32 = 760
+pub const COVER_H: u32 = 340
+/// How wide the character is on it, and how far down it begins. The rest of them is below the edge.
+priv const COVER_FIGURE_W: u32 = 330
+priv const COVER_FIGURE_TOP: u64 = 26
+/// From the character's left edge to the cover's.
+priv const COVER_FIGURE_LEFT: u64 = 400
+
+priv fn picture_at(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    match try image.decode(bytes, image.Caps.default()) {
+        .Ok(picture) => .Some(picture)
+        .Err(_) => .None
+    }
+}
+
+priv fn at_size(picture: image.Image, w: u32, h: u32) -> Option<image.Image> {
+    match try image.resize(picture, w, h) {
+        .Ok(out) => .Some(out)
+        .Err(_) => .None
+    }
+}
+
+/// The middle of the picture in the file `place`, with the clear-backed one in `figure` over it.
+/// None when there is no such place. With no such figure it is the place alone.
+pub fn compose_cover(place: str, figure: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let .Some(back) = picture_at(place) else { return .None }
+    let full_h = std.num.max<u32>(COVER_H, back.h * COVER_W / std.num.max<u32>(1, back.w))
+    let .Some(sized) = at_size(back, COVER_W, full_h) else { return .None }
+    let w = COVER_W.to_u64()
+    let h = COVER_H.to_u64()
+    let skip = (full_h.to_u64() - h) / 2 * w * 4
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for i in 0..(w * h * 4) { px.push(sized.pixels[skip + i]) }
+
+    if picture_at(figure) is .Some(who) {
+        let fh = who.h * COVER_FIGURE_W / std.num.max<u32>(1, who.w)
+        if at_size(who, COVER_FIGURE_W, std.num.max<u32>(1, fh)) is .Some(small) {
+            let fw = small.w.to_u64()
+            let rows = std.num.min<u64>(small.h.to_u64(), h - COVER_FIGURE_TOP)
+            for y in 0..rows {
+                for x in 0..fw {
+                    let from = (y * fw + x) * 4
+                    let to = ((y + COVER_FIGURE_TOP) * w + COVER_FIGURE_LEFT + x) * 4
+                    let a = small.pixels[from + 3].to_u32()
+                    if a == 0 { continue }
+                    for c in 0..3u64 {
+                        let mixed = (small.pixels[from + c].to_u32() * a + px[to + c].to_u32() * (255 - a) + 127) / 255
+                        px[to + c] = (mixed & 255).to_u8()
+                    }
+                }
+            }
+        }
+    }
+    .Some(image.Image { w: COVER_W, h: COVER_H, pixels: move px })
+}

@@ -47,8 +47,7 @@ pub fn muted_style(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { color: .Some(palette().muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
 }
 
-/// The quietest text: an example under a field, a key hint. Set in the Japanese face because
-/// the examples hold Japanese.
+/// The quietest text. Set in the Japanese face because it can hold Japanese.
 pub fn hint_style(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { color: .Some(palette().subtle), font: jp(12.0) })
 }
@@ -92,22 +91,6 @@ pub fn clickable() -> ui.Style {
         radius: ui.tokens.RADIUS_LG
         pad: ui.Insets.all(CARD_PAD)
     }
-}
-
-/// The chrome of `ui.kit.field`, for `v.field`: the kit's own field keeps a `ui.TextField` in
-/// the app's state, where this app keeps the typed text.
-pub fn field_spec(mut v: ui.View<Msg>, size: f32) -> ui.FieldSpec {
-    let t = palette()
-    let style = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 6.0)
-        radius: ui.tokens.RADIUS_MD
-        bg: .Some(t.bg)
-        color: .Some(t.text)
-        border_w: ui.tokens.BORDER_HAIRLINE
-        border: .Some(t.border)
-        font: jp(size)
-    })
-    ui.FieldSpec { h: .Fixed(size + 22.0), font: .Some(jp(size)), style }
 }
 
 /// A key and what it does, as the kit draws shortcuts: a `kbd` chip and a quiet label.
@@ -180,4 +163,206 @@ pub fn busy_dots(mut v: ui.View<Msg>, key: str, since_ns: u64) {
             v.rect("d$i", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(fill), corners: .Capsule }) })
         }
     }
+}
+
+// ---- The grid every page of the app shares -------------------------------------------------
+//
+// A bar across the top, and under it a side column of a fixed width and a main column that takes
+// the rest, both as far as the bottom. The two edges of the page, the gap between the columns and
+// the height of the line above each column are the same on every page, so nothing moves when the
+// reader goes from one to another.
+
+/// No page is wider than this; on a wider window it stands in the middle.
+priv const PAGE_MAX: f32 = 1440.0
+/// The widest and the narrowest the side column gets.
+priv const SIDE_MAX: f32 = 400.0
+priv const SIDE_MIN: f32 = 290.0
+/// Between the two columns.
+priv const GUTTER: f32 = GAP_XL
+/// The height of the bar, and of the line over a column.
+priv const BAR_H: f32 = 56.0
+priv const HEAD_H: f32 = 28.0
+/// The height of everything the reader fills in: a field, a picker, a list to choose from.
+pub const CONTROL_H: f32 = 34.0
+
+/// How wide a page is in a window `w` wide.
+pub fn page_width(w: f32) -> f32 {
+    std.num.min<f32>(w - 2.0 * EDGE, PAGE_MAX)
+}
+
+/// How wide its side column is: narrower in a small window, so that the main one keeps its room.
+pub fn side_width(w: f32) -> f32 {
+    std.num.max<f32>(SIDE_MIN, std.num.min<f32>(SIDE_MAX, page_width(w) * 0.35))
+}
+
+/// How wide its main column is.
+pub fn main_width(w: f32) -> f32 {
+    page_width(w) - side_width(w) - GUTTER
+}
+
+/// The bar's three pages, in order.
+priv const PAGES: [str; 3] = ["Stories", "Words", "Settings"]
+
+priv fn page_message(at: u64, i: u64) -> Msg {
+    if i == at { return Msg.Stay }
+    if i == 1 { return Msg.ShowWords }
+    if i == 2 { return Msg.ShowSettings }
+    Msg.Back
+}
+
+/// A page: the bar with page `at` lit, what went wrong when `trouble` says something, and the two
+/// columns.
+@inline
+pub fn page(mut v: ui.View<Msg>, at: u64, trouble: str, w: f32, side: |mut ui.View<Msg>| -> (), rest: |mut ui.View<Msg>| -> ()) {
+    let t = palette()
+    let wide = page_width(w)
+    v.col("page", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(BAR_H), align: .Center }) { mut v =>
+            v.text("name", "blood-vn", title_style(mut v))
+            v.space()
+            v.row("pages", ui.Box { w: .Hug }) { mut v =>
+                ui.kit.tabs(mut v, "tabs", PAGES, at, .Pill, KIT, { i => page_message(at, i) })
+            }
+        }
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.border) }) })
+        v.col("body", ui.Box { w: .Fixed(wide), h: .Fill, gap: GAP_LG, pad: ui.Insets { top: GAP_XL, bottom: GAP_XL } }) { mut v =>
+            if !trouble.is_empty() { notice(mut v, "notice", .Warn, trouble, wide) }
+            v.row("columns", ui.Box { h: .Fill, gap: GUTTER }) { mut v =>
+                v.col("side", ui.Box { w: .Fixed(side_width(w)), h: .Fill, gap: GAP_MD }) { mut v => side(mut v) }
+                v.col("main", ui.Box { w: .Fixed(main_width(w)), h: .Fill, gap: GAP_MD }) { mut v => rest(mut v) }
+            }
+        }
+    }
+}
+
+/// The line over a column: what is in it, and how many when `count` is not 0.
+pub fn column_head(mut v: ui.View<Msg>, title: str, count: u64) {
+    v.row("head", ui.Box { h: .Fixed(HEAD_H), gap: GAP_SM, align: .Center }) { mut v =>
+        v.text("title", title, v.style(ui.Style { color: .Some(palette().text), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }))
+        if count > 0 { ui.kit.badge(mut v, "count", "$count", .Neutral, KIT) }
+    }
+}
+
+/// The surface things stand on, with no padding of its own.
+pub fn plate() -> ui.Style {
+    let t = palette()
+    ui.Style {
+        bg: .Some(t.surface)
+        border: .Some(t.subtle.with_alpha(0.22))
+        border_w: ui.tokens.BORDER_HAIRLINE
+        radius: ui.tokens.RADIUS_LG
+    }
+}
+
+/// Where a list will be, while there is nothing in it.
+pub fn nothing_yet(mut v: ui.View<Msg>, title: str, detail: str, wide: f32) {
+    let t = palette()
+    v.col("none", ui.Box { h: .Fixed(260.0), justify: .Center, align: .Center, gap: GAP_SM, style: v.style(plate()) }) { mut v =>
+        v.text("title", title, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }))
+        v.text_box("detail", detail, .Fixed(std.num.min<f32>(380.0, wide - 2.0 * CARD_PAD)), .Hug, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR), text_align: .Some(.Center) }))
+    }
+}
+
+/// Something to fill in, under its name. Every one in a form is as wide as the form.
+@inline
+pub fn labelled(mut v: ui.View<Msg>, key: str, label: str, control: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: GAP_SM }) { mut v =>
+        ui.kit.section_heading(mut v, "label", label, KIT)
+        control(mut v)
+    }
+}
+
+/// A field `h` high that shows `hint` until something is typed.
+@inline
+pub fn entry_field(mut v: ui.View<Msg>, key: str, hint: str, value: str, h: f32, send: |move str| -> Msg) {
+    let t = palette()
+    v.stack(key, ui.Box { h: .Fixed(h) }) { mut v =>
+        let style = v.style(ui.Style {
+            pad: ui.Insets.xy(10.0, (h - 20.0) * 0.5)
+            radius: ui.tokens.RADIUS_MD
+            bg: .Some(t.bg)
+            color: .Some(t.text)
+            border_w: ui.tokens.BORDER_HAIRLINE
+            border: .Some(t.subtle.with_alpha(0.35))
+            font: jp(14.0)
+        })
+        // An empty label: the toolkit draws a field's label inside it as bright as typed text.
+        v.field("field", "", value, ui.FieldSpec { h: .Fixed(h), font: .Some(jp(14.0)), style }, send)
+        if value.is_empty() {
+            v.row("hint", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                v.decorative()
+                v.text("text", hint, v.style(ui.Style { color: .Some(t.subtle), font: jp(13.0) }))
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// One of a few, side by side in a frame `wide` across and as high as a field.
+@inline
+pub fn picker(mut v: ui.View<Msg>, key: str, names: [str], at: u64, wide: f32, pick: |u64| -> Msg) {
+    let t = palette()
+    let frame = v.style(ui.Style {
+        bg: .Some(t.bg), border: .Some(t.subtle.with_alpha(0.35)), border_w: ui.tokens.BORDER_HAIRLINE
+        radius: ui.tokens.RADIUS_MD, pad: ui.Insets.all(2.0)
+    })
+    v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(CONTROL_H), style: frame }) { mut v =>
+        ui.kit.segments(mut v, "of", names, at, wide - 4.0, KIT, pick)
+    }
+}
+
+/// The button a form or a row ends in. Red once there is something for it to do, and plain until
+/// then, so that red always means it can be pressed.
+priv fn main_button(size: ui.kit.ButtonSize, ready: bool, fill: bool) -> ui.kit.ButtonStyle {
+    ui.kit.ButtonStyle { kind: if ready { .Primary } else { .Secondary }, size, disabled: !ready, fill }
+}
+
+/// The longest start of `text` that fits in `wide` with an ellipsis after it.
+priv fn cut_to(mut v: ui.View<Msg>, text: str, font: ui.Font, wide: f32) -> str {
+    let n = vn.jp.char_count(text)
+    while n > 0 {
+        n -= 1
+        let end = words.char_offset(text, n)
+        let shorter = "${text[0..end].trim()}…"
+        if v.measure_text(shorter, font) <= wide { return shorter }
+    }
+    "…"
+}
+
+/// `text` as it is when it fits on `lines` lines `wide` across, else as many whole words of it as
+/// do. Lines break at spaces, as the toolkit breaks them.
+pub fn fitted(mut v: ui.View<Msg>, text: str, font: ui.Font, wide: f32, lines: u64) -> str {
+    let gap = v.measure_text(" ", font)
+    let out: str = ""
+    let line: str = ""
+    let used: f32 = 0.0
+    let at: u64 = 1
+    for word in text.split(" ") {
+        let need = v.measure_text(word, font)
+        let after: f32 = if line.is_empty() { need } else { used + gap + need }
+        if after <= wide {
+            if !line.is_empty() { line.push(" ") }
+            line.push(word)
+            used = after
+            continue
+        }
+        if at == lines {
+            // Whole words go until the ellipsis fits. A word on its own that is too long, as a
+            // Japanese title is, is cut inside.
+            if line.is_empty() { return "$out${cut_to(mut v, word, font, wide)}" }
+            let kept: Vec<str> = []
+            for part in line.split(" ") { kept.push(part.clone()) }
+            while kept.len() > 1 && v.measure_text("${std.text.join(kept, " ")}…", font) > wide { kept.truncate(kept.len() - 1) }
+            return "$out${std.text.join(kept, " ")}…"
+        }
+        if !line.is_empty() {
+            out.push(line)
+            out.push(" ")
+        }
+        at += 1
+        line = word.clone()
+        used = need
+    }
+    out.push(line)
+    out
 }

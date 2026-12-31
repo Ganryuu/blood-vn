@@ -54,6 +54,41 @@ test "a character with a figure gets it in every expression, credited, and is no
     }
 }
 
+test "a background that is a place from the list is fetched, credited, and never drawn" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        seed(folder)?
+        // The photograph is to be the living room at night; the missing platform is still drawn.
+        std.sys.write_text(std.path.join(folder, "story.json"), STORY.replace("\"wanted\": \"a small station at night\"", "\"wanted\": \"a room\", \"place\": \"living2:night\""))?
+        let story = stock.load_story(folder)?
+        assert unplaced(story, folder) == ["bg_found"]
+        let drawn_ids: Vec<str> = []
+        for j in todo(story, folder) { drawn_ids.push(j.id.clone()) }
+        assert !drawn_ids.contains("bg_found") && drawn_ids.contains("bg_gone")
+
+        let gone = try place_background(folder, "bg_found", { _url, _limit => stock.Reply { status: 404 } })
+        assert gone == .Err(Spoiled { why: "https://min-chi.material.jp/ answered 404" })
+        assert std.sys.Fs.read_text(std.path.join(folder, "assets/bg/bg_found.jpg"))? == "a photograph"
+
+        let picture = drawn(1920, 1080, (90, 120, 200), 100, 300, 40)?
+        let asked: str = ""
+        place_background(folder, "bg_found", { url, _limit =>
+            asked = url.clone()
+            stock.Reply { status: 200, body: picture.clone() }
+        })?
+        assert asked == "https://min-chi.material.jp/mc/materials/background-c/living2/living2_3.jpg"
+        let now = stock.load_story(folder)?
+        assert unplaced(now, folder).is_empty()
+        assert now.assets[0].author == vn.places.ARTIST && now.assets[0].title == ""
+        assert std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?.contains("https://min-chi.material.jp/fm/bg_c/living2/#night")
+        // Another light is another picture.
+        now.assets[0].place = "living2:day"
+        assert unplaced(now, folder) == ["bg_found"]
+    }
+}
+
 test "a figure that stops coming half way is asked for again, from where it stopped" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let tmp = std.test.TempDir.new()?

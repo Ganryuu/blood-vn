@@ -1,9 +1,7 @@
-/// The settings screen, in three pages: sound, and how a story gets its pictures and sounds,
-/// with the reader's Freesound key; reading up before writing, with their X token; and the
-/// agents: who draws, and the model each one uses.
+/// The settings: what they are about in the side column, and the page chosen there in the main
+/// one. Every setting is a row with its name and what it does on the left and its control against
+/// the right edge.
 namespace studio
-
-priv const SETTINGS_W: f32 = 580.0
 
 pub const VOLUME_NAMES: [str; 4] = ["Quiet", "Medium", "Loud", "Full"]
 /// The loudness each name stands for, 0 to 100.
@@ -23,107 +21,110 @@ pub fn volume_step(volume: u64) -> u64 {
     best
 }
 
-priv fn sound_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "sound", "Sound", "The music and sounds of the story you are reading.", .Default, KIT) { mut v =>
-        ui.kit.switch(mut v, "on", "Play music and sounds", s.prefs.sound, Msg.ToggleSound, KIT)
-        v.col("vol_col", ui.Box { w: .Hug, gap: GAP_SM }) { mut v =>
-            ui.kit.section_heading(mut v, "vol", "Volume", KIT)
-            ui.kit.segments(mut v, "volume", VOLUME_NAMES, volume_step(s.prefs.volume), 320.0, KIT, { i => Msg.Volume(VOLUMES[i]) })
-        }
-        if !s.sound_note.is_empty() { notice(mut v, "note", .Warn, s.sound_note, inner) }
-        v.row("hint", ui.Box { w: .Hug, gap: GAP_SM, align: .Center }) { mut v =>
-            key_hint(mut v, "m", "M", "turns sound on and off while you read")
-        }
+/// What each page of `SETTINGS_PAGES` is about.
+priv const ABOUT: [str; 4] = [
+    "Volume, and where a story's music comes from",
+    "The characters and places of a new story",
+    "What is looked up before a story is written",
+    "Which model each agent uses",
+]
+
+/// Text that explains is no wider than this, however wide the row is.
+priv const TEXT_MAX: f32 = 640.0
+/// The height of a field or picker beside a button of the kit's usual size.
+priv const ROW_CONTROL_H: f32 = 32.0
+
+/// Rows that belong together, on one surface.
+@inline
+priv fn group(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: GAP_SM }) { mut v =>
+        if !title.is_empty() { ui.kit.section_heading(mut v, "title", title, KIT) }
+        v.col("rows", ui.Box { style: v.style(plate()) }) { mut v => body(mut v) }
     }
 }
 
-priv fn online_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "net", "A new story's pictures and sounds", "Got when it has been written. CREDITS.md in its folder says who made each.", .Default, KIT) { mut v =>
-        ui.kit.switch(mut v, "figures", "Use hand-drawn characters", s.prefs.figures, Msg.ToggleFigures, KIT)
-        v.text_box("whose", "Free figures by the artist Wataobi, from wataokiba.net.", .Fixed(inner), .Hug, muted_style(mut v))
-        ui.kit.switch(mut v, "draw", "Have an agent draw the rest", s.prefs.draw, Msg.ToggleDraw, KIT)
-        v.text_box("drawn", "${s.artist_name()} draws the places, on your plan.", .Fixed(inner), .Hug, muted_style(mut v))
-        ui.kit.switch(mut v, "find", "Look for its music and sounds online", s.prefs.find_online, Msg.ToggleFindOnline, KIT)
-        v.text_box("how", "Missing music plays locally. To find recordings, we send a few words like “rain window” to Freesound with your key, or to Openverse (about ten searches a day).", .Fixed(inner), .Hug, muted_style(mut v))
+/// The line between two rows.
+priv fn between(mut v: ui.View<Msg>, key: str) {
+    ui.kit.divider_h(mut v, key, KIT)
+}
+
+/// Something that is on or off. The kit's switch is 42 points high, keeps `CARD_PAD` clear at both
+/// ends and takes a click anywhere on it; what it does is told under its name.
+priv fn switch_row(mut v: ui.View<Msg>, key: str, name: str, about: str, on: bool, wide: f32, move msg: Msg) {
+    v.stack(key, ui.Box {}) { mut v =>
+        v.col("text", ui.Box { pad: ui.Insets { left: CARD_PAD, top: 34.0, right: CARD_PAD, bottom: GAP_MD } }) { mut v =>
+            v.text_box("about", about, .Fixed(std.num.min<f32>(TEXT_MAX, wide - 2.0 * CARD_PAD - 80.0)), .Hug, muted_style(mut v))
+        }
+        ui.kit.switch(mut v, "switch", name, on, move msg, KIT)
     }
 }
 
-priv fn key_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "key", "Freesound key", "For sound effects and music from freesound.org.", .Default, KIT) { mut v =>
-        if s.prefs.freesound_key.is_empty() {
-            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-                ui.kit.badge(mut v, "none", "No key yet", .Neutral, KIT)
-                v.text("why", "Without one, only about ten sounds a day can be found.", muted_style(mut v))
-            }
-        } else {
-            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-                ui.kit.badge(mut v, "kept", "Key kept", .Ok, KIT)
-                v.text("masked", masked_key(s.prefs.freesound_key), jp_muted(mut v, 13.0))
-                v.space()
-                ui.kit.button(mut v, "forget", "Forget key", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, KIT, Msg.ForgetKey)
-            }
+/// A name and what it means on the left, and `control` against the right edge, `control_w` across.
+@inline
+priv fn control_row(mut v: ui.View<Msg>, key: str, name: str, about: str, wide: f32, control_w: f32, control: |mut ui.View<Msg>| -> ()) {
+    let text_w = std.num.min<f32>(TEXT_MAX, wide - 2.0 * CARD_PAD - control_w - GAP_XL)
+    v.row(key, ui.Box { gap: GAP_XL, align: .Center, pad: ui.Insets.xy(CARD_PAD, GAP_MD) }) { mut v =>
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("name", name, body_style(mut v))
+            v.text_box("about", about, .Fixed(text_w), .Hug, v.style(ui.Style { color: .Some(palette().muted), font: jp(13.0) }))
         }
-
-        ui.kit.divider_h(mut v, "rule", KIT)
-        ui.kit.section_heading(mut v, "paste", "Paste your key", KIT)
-        // An empty label: the toolkit draws a field's label inside it as bright as typed text.
-        v.field("field", "", s.key_draft, field_spec(mut v, 14.0), { move text => Msg.Key(text) })
-        v.row("go", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-            let ready = !s.key_draft.trim().is_empty()
-            ui.kit.button(mut v, "keep", "Keep key", ui.kit.ButtonStyle { kind: .Primary, disabled: !ready }, KIT, Msg.SaveKey)
-            if ready { key_hint(mut v, "enter", "Enter", "keeps it too") }
-        }
-        if !s.settings_note.is_empty() { notice(mut v, "note", .Info, s.settings_note, inner) }
-        v.text_box("get", "A key is free. Sign in at freesound.org, open freesound.org/apiv2/apply, name an application (any name will do) and copy what it shows as “Client secret/Api key”.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("kept", "It is kept in ${s.prefs_file}, which only you can read, and is sent to freesound.org and nowhere else.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.row("control", ui.Box { w: .Fixed(control_w), justify: .End, align: .Center }) { mut v => control(mut v) }
     }
 }
 
-priv fn reading_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "read", "Reading up before writing", "What you ask about is looked up first, so the story gets it right.", .Default, KIT) { mut v =>
-        ui.kit.switch(mut v, "read_up", "Read up on what a new story is about", s.prefs.read_up, Msg.ToggleReadUp, KIT)
-        v.text_box("how", "The writer first names up to three things in your request that need looking up. Each is read about on Wikipedia in English and in Japanese, and among recent posts: on Mastodon, and on X when you add your token.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("links", "A link in your request is read too: a web page, or one post on X. X shows the rest of itself only to people who are signed in.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("sent", "All that is sent is the name of each thing, such as “Gundam”: nothing about you, and not your request.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("kept", "What was read is listed in SOURCES.md in the story's folder, with a link to each.", .Fixed(inner), .Hug, muted_style(mut v))
+/// A row that only says something.
+priv fn text_row(mut v: ui.View<Msg>, key: str, text: str, wide: f32) {
+    v.col(key, ui.Box { pad: ui.Insets.xy(CARD_PAD, GAP_MD) }) { mut v =>
+        v.text_box("text", text, .Fixed(std.num.min<f32>(TEXT_MAX, wide - 2.0 * CARD_PAD)), .Hug, muted_style(mut v))
     }
 }
 
-priv fn x_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "x", "X token", "For this week's posts about what you asked for.", .Default, KIT) { mut v =>
-        if s.prefs.x_token.is_empty() {
-            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-                ui.kit.badge(mut v, "none", "No token yet", .Neutral, KIT)
-                v.text("why", "Without one, only a post you link is read from X.", muted_style(mut v))
-            }
-        } else {
-            v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-                ui.kit.badge(mut v, "kept", "Token kept", .Ok, KIT)
-                v.text("masked", masked_key(s.prefs.x_token), jp_muted(mut v, 13.0))
-                v.space()
-                ui.kit.button(mut v, "forget", "Forget token", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, KIT, Msg.ForgetXToken)
-            }
-        }
+/// A field to the row's end with the button that takes what is typed in it.
+@inline
+priv fn entry_row(mut v: ui.View<Msg>, hint: str, value: str, action: str, send: |move str| -> Msg, move msg: Msg) {
+    v.row("entry_row", ui.Box { gap: GAP_SM, align: .Center, pad: ui.Insets { left: CARD_PAD, right: CARD_PAD, bottom: CARD_PAD } }) { mut v =>
+        entry_field(mut v, "entry", hint, value, ROW_CONTROL_H, send)
+        ui.kit.button(mut v, "take", action, main_button(.Md, !value.trim().is_empty(), false), KIT, move msg)
+    }
+}
 
-        ui.kit.divider_h(mut v, "rule", KIT)
-        ui.kit.section_heading(mut v, "paste", "Paste your token", KIT)
-        v.field("field", "", s.x_draft, field_spec(mut v, 14.0), { move text => Msg.XToken(text) })
-        v.row("go", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-            let ready = !s.x_draft.trim().is_empty()
-            ui.kit.button(mut v, "keep", "Keep token", ui.kit.ButtonStyle { kind: .Primary, disabled: !ready }, KIT, Msg.SaveXToken)
-            if ready { key_hint(mut v, "enter", "Enter", "keeps it too") }
+/// What came of the last thing done in a group, when there is something to say.
+priv fn outcome(mut v: ui.View<Msg>, key: str, tone: ui.kit.FeedbackTone, text: str, wide: f32) {
+    if text.is_empty() { return }
+    v.col(key, ui.Box { pad: ui.Insets { left: CARD_PAD, right: CARD_PAD, bottom: GAP_MD } }) { mut v =>
+        notice(mut v, "text", tone, text, wide - 2.0 * CARD_PAD)
+    }
+}
+
+priv fn sound_page(mut v: ui.View<Msg>, s: App, wide: f32) {
+    group(mut v, "playing", "While you read") { mut v =>
+        switch_row(mut v, "on", "Play music and sounds", "The M key does the same while you read.", s.prefs.sound, wide, Msg.ToggleSound)
+        between(mut v, "d1")
+        let loud_w = std.num.min<f32>(320.0, wide * 0.56)
+        control_row(mut v, "volume", "Volume", "How loud music and sounds are.", wide, loud_w) { mut v =>
+            picker(mut v, "pick", VOLUME_NAMES, volume_step(s.prefs.volume), loud_w, { i => Msg.Volume(VOLUMES[i]) })
         }
-        if !s.x_note.is_empty() { notice(mut v, "note", .Info, s.x_note, inner) }
-        v.text_box("cost", "X charges for searching: half a US cent for each post read, in December 2026. A story reads at most ${scout.X_SEARCHES * scout.X_PAGE} posts, so about ten cents.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("get", "Sign in at console.x.com, make an app, buy credit for it, and copy the app's “Bearer Token”.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("kept", "It is kept in ${s.prefs_file}, which only you can read, and is sent to api.x.com and nowhere else.", .Fixed(inner), .Hug, muted_style(mut v))
+        outcome(mut v, "note", .Warn, s.sound_note, wide)
+    }
+    group(mut v, "finding", "Recordings for new stories") { mut v =>
+        switch_row(mut v, "find", "Look for music and sounds online", "A few words such as “rain window” are sent to Freesound, or to Openverse when there is no key. What is not found, the app plays itself.", s.prefs.find_online, wide, Msg.ToggleFindOnline)
+        between(mut v, "d1")
+        let kept = !s.prefs.freesound_key.is_empty()
+        let state: str = if kept { "Kept: ${masked_key(s.prefs.freesound_key)}" } else { "None yet. Without one, only about ten sounds a day can be found." }
+        control_row(mut v, "key", "Freesound key", state, wide, 110.0) { mut v =>
+            if kept { ui.kit.button(mut v, "forget", "Forget key", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, KIT, Msg.ForgetKey) }
+        }
+        entry_row(mut v, "Paste your key", s.key_draft, "Keep key", { move text => Msg.Key(text) }, Msg.SaveKey)
+        outcome(mut v, "note", .Info, s.settings_note, wide)
+        between(mut v, "d2")
+        text_row(mut v, "get", "A key is free: sign in at freesound.org, open freesound.org/apiv2/apply, name an application and copy its “Client secret/Api key”. It is kept in ${s.prefs_file}, which only you can read, and sent to freesound.org and nowhere else.", wide)
     }
 }
 
 /// What the reader should know of whoever draws, or of nobody being able to.
 priv fn artist_text(s: App) -> str {
     if s.prefs.artist.is_empty() {
-        return "The first of these you have: Codex, Antigravity, Claude Code, OpenCode. The first two paint with an image tool. The others draw by hand, in shapes, which comes out simpler."
+        return "The first of these you have: Codex, Antigravity, Claude Code, OpenCode. The first two paint with an image tool. The others draw in shapes, which comes out simpler."
     }
     match agents.find_artist(s.prefs.artist) {
         .Some(a) => a.note.clone()
@@ -131,10 +132,15 @@ priv fn artist_text(s: App) -> str {
     }
 }
 
-priv fn artist_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "artist", "Who draws", "The places and characters of your stories.", .Default, KIT) { mut v =>
+priv fn pictures_page(mut v: ui.View<Msg>, s: App, wide: f32) {
+    group(mut v, "art", "") { mut v =>
+        switch_row(mut v, "hand_drawn", "Use hand-drawn characters and places", "Free art by Wataobi (wataokiba.net) and Minchiri (min-chi.material.jp). CREDITS.md in a story's folder says who made what.", s.prefs.hand_drawn, wide, Msg.ToggleHandDrawn)
+        between(mut v, "d1")
+        switch_row(mut v, "draw", "Have an agent draw the rest", "${s.artist_name()} draws what they have no picture for, on your plan.", s.prefs.draw, wide, Msg.ToggleDraw)
+    }
+    group(mut v, "artist", "Who draws") { mut v =>
         if s.artists.is_empty() {
-            ui.kit.callout(mut v, "none", .Warn, "No agent that can draw was found", "Install and sign in to Codex, Antigravity, Claude Code or OpenCode, then open this again.", KIT)
+            text_row(mut v, "none", "No agent that can draw was found. Install and sign in to Codex, Antigravity, Claude Code or OpenCode, then open this again.", wide)
             return
         }
         let names: Vec<str> = ["Automatic"]
@@ -143,85 +149,101 @@ priv fn artist_card(mut v: ui.View<Msg>, s: App, inner: f32) {
             names.push(s.artists[i].agent.name.clone())
             if s.artists[i].agent.id == s.prefs.artist { at = i + 1 }
         }
-        ui.kit.segments(mut v, "who", names, at, inner, KIT, { i => Msg.Artist(i) })
-        v.text_box("about", artist_text(s), .Fixed(inner), .Hug, muted_style(mut v))
+        v.col("who", ui.Box { pad: ui.Insets { left: CARD_PAD, top: CARD_PAD, right: CARD_PAD, bottom: GAP_XS } }) { mut v =>
+            picker(mut v, "pick", names, at, wide - 2.0 * CARD_PAD, { i => Msg.Artist(i) })
+        }
+        text_row(mut v, "about", artist_text(s), wide)
         if agents.choose_artist(s.artists, s.prefs.artist).is_none() {
-            notice(mut v, "gone", .Warn, "The one you chose is not installed here any more. Choose another.", inner)
+            outcome(mut v, "gone", .Warn, "The one you chose is not installed here any more. Choose another.", wide)
         }
-        v.text_box("same", "All of them are asked for the same anime style. A story looks best when one of them draws all of it: a change here is for pictures that are still to be drawn.", .Fixed(inner), .Hug, muted_style(mut v))
     }
 }
 
-priv fn model_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "model", "Models", "Which model each agent writes and draws with.", .Default, KIT) { mut v =>
-        if s.model_for >= s.writers.len() {
-            v.text_box("none", "No agent was found on this machine.", .Fixed(inner), .Hug, muted_style(mut v))
-            return
+priv fn reading_page(mut v: ui.View<Msg>, s: App, wide: f32) {
+    group(mut v, "read", "") { mut v =>
+        switch_row(mut v, "read_up", "Read up on what a new story is about", "Up to three things in your request are looked up on Wikipedia and in recent posts, and any link in it is read. SOURCES.md in the story's folder lists what was read.", s.prefs.read_up, wide, Msg.ToggleReadUp)
+        between(mut v, "d1")
+        text_row(mut v, "sent", "All that is sent is the name of each thing, such as “Gundam”: nothing about you, and not your request.", wide)
+    }
+    group(mut v, "x", "Posts on X") { mut v =>
+        let kept = !s.prefs.x_token.is_empty()
+        let state: str = if kept { "Kept: ${masked_key(s.prefs.x_token)}" } else { "None yet. Without one, only a post you link is read from X." }
+        control_row(mut v, "token", "X token", state, wide, 120.0) { mut v =>
+            if kept { ui.kit.button(mut v, "forget", "Forget token", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, KIT, Msg.ForgetXToken) }
         }
-        let names: Vec<str> = []
-        for a in s.writers { names.push(a.name.clone()) }
-        let who = s.writers[s.model_for].clone()
-        ui.kit.segments(mut v, "whose", names, s.model_for, inner, KIT, { i => Msg.ModelFor(i) })
-        v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-            if who.model.is_empty() {
-                ui.kit.badge(mut v, "own", "Its own choice", .Neutral, KIT)
-            } else {
-                ui.kit.badge(mut v, "kept", who.model, .Ok, KIT)
-                v.space()
-                ui.kit.button(mut v, "forget", "Use its own", ui.kit.ButtonStyle { size: .Sm }, KIT, Msg.ForgetModel)
-            }
-        }
-        ui.kit.divider_h(mut v, "rule", KIT)
-        ui.kit.section_heading(mut v, "name", "Use another model", KIT)
-        v.field("field", "", s.model_draft, field_spec(mut v, 14.0), { move text => Msg.Model(text) })
-        v.row("go", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-            let ready = !s.model_draft.trim().is_empty()
-            ui.kit.button(mut v, "keep", "Use this model", ui.kit.ButtonStyle { kind: .Primary, disabled: !ready }, KIT, Msg.SaveModel)
-            if ready { key_hint(mut v, "enter", "Enter", "keeps it too") }
-        }
-        if !s.model_note.is_empty() { notice(mut v, "note", .Info, s.model_note, inner) }
-        v.text_box("help", who.model_help, .Fixed(inner), .Hug, muted_style(mut v))
+        entry_row(mut v, "Paste your token", s.x_draft, "Keep token", { move text => Msg.XToken(text) }, Msg.SaveXToken)
+        outcome(mut v, "note", .Info, s.x_note, wide)
+        between(mut v, "d1")
+        text_row(mut v, "cost", "X charges for searching: half a US cent for each post read, in December 2026. A story reads at most ${scout.X_SEARCHES * scout.X_PAGE} posts, so about ten cents.", wide)
+        between(mut v, "d2")
+        text_row(mut v, "get", "Sign in at console.x.com, make an app, buy credit for it, and copy its “Bearer Token”. It is kept in ${s.prefs_file}, which only you can read, and sent to api.x.com and nowhere else.", wide)
     }
 }
 
-priv fn settings_screen(mut v: ui.View<Msg>, s: App) {
-    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
-    if s.settings_page == 0 && !s.key_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveKey) }
-    if s.settings_page == 1 && !s.x_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveXToken) }
-    if s.settings_page == 2 && !s.model_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveModel) }
-    let inner = SETTINGS_W - 2.0 * CARD_PAD
-    v.col("settings", ui.Box { h: .Fill, gap: GAP_XL, pad: ui.Insets.all(EDGE) }) { mut v =>
-        v.row("head", ui.Box { gap: GAP_XL, align: .Center }) { mut v =>
-            v.text("name", "Settings", title_style(mut v))
-            ui.kit.segments(mut v, "pages", SETTINGS_PAGES, s.settings_page, 510.0, KIT, { i => Msg.SettingsPage(i) })
-            v.space()
-            ui.kit.button(mut v, "back", "Back to stories", ui.kit.ButtonStyle {}, KIT, Msg.Back)
-            ui.kit.kbd(mut v, "esc", "Esc", KIT)
+priv fn models_page(mut v: ui.View<Msg>, s: App, wide: f32) {
+    if s.model_for >= s.writers.len() {
+        nothing_yet(mut v, "No agent was found", "Install and sign in to Claude Code, OpenCode, Codex, Antigravity or Hermes Agent, then open this again.", wide)
+        return
+    }
+    let names: Vec<str> = []
+    for a in s.writers { names.push(a.name.clone()) }
+    let who = s.writers[s.model_for].clone()
+    group(mut v, "model", "") { mut v =>
+        v.col("whose", ui.Box { pad: ui.Insets { left: CARD_PAD, top: CARD_PAD, right: CARD_PAD, bottom: GAP_XS } }) { mut v =>
+            picker(mut v, "pick", names, s.model_for, wide - 2.0 * CARD_PAD, { i => Msg.ModelFor(i) })
         }
-        v.row("body", ui.Box { h: .Fill, gap: GAP_XL }) { mut v =>
-            if s.settings_page == 1 {
-                v.col("left", ui.Box { w: .Fixed(SETTINGS_W), gap: GAP_XL }) { mut v =>
-                    reading_card(mut v, s, inner)
-                }
-                v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
-                    x_card(mut v, s, inner)
-                }
-            } else if s.settings_page == 2 {
-                v.col("left", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
-                    artist_card(mut v, s, inner)
-                }
-                v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
-                    model_card(mut v, s, inner)
-                }
-            } else {
-                v.col("left", ui.Box { w: .Fixed(SETTINGS_W), gap: GAP_XL }) { mut v =>
-                    sound_card(mut v, s, inner)
-                    online_card(mut v, s, inner)
-                }
-                v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
-                    key_card(mut v, s, inner)
-                }
+        let own = who.model.is_empty()
+        control_row(mut v, "state", "Model", if own { "${who.name} chooses its own." } else { who.model.clone() }, wide, 110.0) { mut v =>
+            if !own { ui.kit.button(mut v, "forget", "Use its own", ui.kit.ButtonStyle { size: .Sm }, KIT, Msg.ForgetModel) }
+        }
+        entry_row(mut v, "The name of another model", s.model_draft, "Use this model", { move text => Msg.Model(text) }, Msg.SaveModel)
+        outcome(mut v, "note", .Info, s.model_note, wide)
+        between(mut v, "d1")
+        text_row(mut v, "help", who.model_help, wide)
+    }
+}
+
+/// The pages, one under the other, with the one that is showing lit.
+priv fn settings_list(mut v: ui.View<Msg>, at: u64) {
+    let t = palette()
+    column_head(mut v, "Settings", 0)
+    v.col("list", ui.Box { gap: GAP_XS, style: v.style(ui.Style { pad: ui.Insets.all(GAP_XS), ..plate() }) }) { mut v =>
+        for i in 0..SETTINGS_PAGES.len() {
+            let row = v.style(ui.Style {
+                bg: .Some(if i == at { t.border } else { ui.Color.clear() })
+                hover_bg: .Some(t.border), pressed_bg: .Some(t.border)
+                radius: ui.tokens.RADIUS_MD, pad: ui.Insets.xy(GAP_MD, GAP_MD)
+            })
+            v.col_ix(i, ui.Box { gap: 2.0, style: row }) { mut v =>
+                v.on_click(Msg.SettingsPage(i))
+                v.text("name", SETTINGS_PAGES[i], v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }))
+                v.text("about", ABOUT[i], muted_style(mut v))
             }
         }
     }
+}
+
+priv fn settings_screen(mut v: ui.View<Msg>, s: App, w: f32) {
+    let none = ui.Mods {}
+    v.key(ui.KeyIn.Escape, none, Msg.Back)
+    let at = s.settings_page
+    if at == PAGE_SOUND && !s.key_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, none, Msg.SaveKey) }
+    if at == PAGE_READING && !s.x_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, none, Msg.SaveXToken) }
+    if at == PAGE_MODELS && !s.model_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, none, Msg.SaveModel) }
+    let wide = main_width(w)
+    page(mut v, 2, "", w, { mut v => settings_list(mut v, at) }, { mut v =>
+        column_head(mut v, SETTINGS_PAGES[at], 0)
+        // Each page scrolls on its own, from its top.
+        v.scroll("page$at", ui.Box { h: .Fill, gap: GAP_XL }) { mut v =>
+            if at == PAGE_PICTURES {
+                pictures_page(mut v, s, wide)
+            } else if at == PAGE_READING {
+                reading_page(mut v, s, wide)
+            } else if at == PAGE_MODELS {
+                models_page(mut v, s, wide)
+            } else {
+                sound_page(mut v, s, wide)
+            }
+        }
+    })
 }

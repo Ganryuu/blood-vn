@@ -88,6 +88,14 @@ priv fn ruby_text(mut v: ui.View<Msg>, key: str, s: Book, text: str, size: f32, 
     }
 }
 
+/// The column everything in a story is set in: how far it is from either side of the window, and
+/// how wide it is. The line, the options, the looked-up word, the history and the title page all
+/// share its edges.
+priv fn text_column(w: f32) -> (f32, f32) {
+    let inner = std.num.min<f32>(w - 2.0 * EDGE, std.num.max<f32>(std.num.min<f32>(w * 0.83, 1120.0), 560.0))
+    ((w - inner) * 0.5, inner)
+}
+
 /// The art fills the window; leave the writer's asset prompts out of the scene.
 priv fn backdrop(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
     if s.pictures.lookup_str(s.player.bg) is .Some(id) {
@@ -191,69 +199,78 @@ priv fn actors(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
     }
 }
 
-priv fn controls(mut v: ui.View<Msg>, app: App, s: Book, w: f32) {
-    let t = palette()
-    let capsule = v.style(ui.Style { bg: .Some(t.bg.with_alpha(0.80)), radius: ui.tokens.RADIUS_LG, pad: ui.Insets.all(GAP_XS) })
+/// The text inside one of the kit's small buttons starts this far in.
+priv const TOOL_PAD: f32 = 8.0
+
+/// Under the line, as a visual novel has it: what can be done besides reading on, and the sign
+/// that there is more to read. Labels that change length come last, so the others stay put.
+priv fn controls(mut v: ui.View<Msg>, app: App, s: Book, inner: f32) {
     let tool = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
-    v.row("hints", ui.Box { align: .Center, gap: GAP_MD, pad: ui.Insets.xy(GAP_LG, GAP_MD) }) { mut v =>
+    v.row("controls", ui.Box { h: .Fixed(28.0), align: .Center, gap: GAP_XS }) { mut v =>
+        ui.kit.button(mut v, "title", "Title", tool, KIT, Msg.Back)
+        ui.kit.button(mut v, "log", "History", tool, KIT, Msg.History)
+        ui.kit.button(mut v, "en", if s.show_en { "English: on" } else { "English: off" }, tool, KIT, Msg.ToggleEnglish)
+        let audio: str = if !app.prefs.sound || app.prefs.volume == 0 { "Sound: off" } else if !app.sound_note.is_empty() { "Sound: ${app.sound_note}" } else { "Sound: on" }
+        ui.kit.button(mut v, "sound", audio, tool, KIT, Msg.ToggleSound)
+        if inner > 640.0 { ui.kit.button(mut v, "rd", s.readings.label(), tool, KIT, Msg.CycleReadings) }
         v.space()
-        v.row("controls", ui.Box { w: .Hug, align: .Center, gap: GAP_XS, style: capsule }) { mut v =>
-            if w > 780.0 {
-                ui.kit.button(mut v, "en", if s.show_en { "Hide English" } else { "English" }, tool, KIT, Msg.ToggleEnglish)
-                ui.kit.button(mut v, "rd", s.readings.label(), tool, KIT, Msg.CycleReadings)
-            }
-            ui.kit.button(mut v, "log", "History", tool, KIT, Msg.History)
-            let audio = if !app.prefs.sound || app.prefs.volume == 0 { "Muted" } else if !app.sound_note.is_empty() { app.sound_note.clone() } else if app.sounding { "Sound on" } else { "Sound" }
-            ui.kit.button(mut v, "sound", audio, tool, KIT, Msg.ToggleSound)
-            if s.lookup.is_none() { ui.kit.button(mut v, "title", "Title", tool, KIT, Msg.Back) }
+        if s.player.phase == vn.play.Phase.Line && s.lookup.is_none() {
+            v.text("more", "▼", jp_muted(mut v, 14.0))
+            v.decorative()
         }
     }
 }
 
 /// A continuous fade from the artwork into the dialogue, with a tinted speaker rule.
-priv fn dialogue(mut v: ui.View<Msg>, s: Book, w: f32) {
+priv fn dialogue(mut v: ui.View<Msg>, app: App, s: Book, w: f32) {
+    let (margin, inner) = text_column(w)
     let t = palette()
-    let margin = std.num.max<f32>(w * 0.085, (w - 1120.0) * 0.5)
-    let inner = w - 2.0 * margin
-    let english = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(t.text, t.muted, 0.4)), font: ui.Font.sized(17.0, ui.FACE_REGULAR) })
     v.rect("fade", ui.Box { h: .Fixed(80.0), style: v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: t.bg.with_alpha(0.0), to: t.bg.with_alpha(0.87), vertical: true })
+        gradient: .Some(ui.Gradient { from: t.bg.with_alpha(0.0), to: t.bg.with_alpha(0.94), vertical: true })
     }) })
     let panel = v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: t.bg.with_alpha(0.87), to: t.bg, vertical: true })
-        pad: ui.Insets { left: margin, right: margin, bottom: GAP_XL }
+        gradient: .Some(ui.Gradient { from: t.bg.with_alpha(0.94), to: t.bg, vertical: true })
+        pad: ui.Insets { bottom: GAP_MD }
     })
-    v.col("panel", ui.Box { gap: GAP_SM, min_h: 156.0, style: panel }) { mut v =>
-        if s.player.phase == vn.play.Phase.Choice && !s.player.prompt.is_empty() {
-            ruby_text(mut v, "prompt", s, s.player.prompt, 26.0, t.text, inner, true)
-            if s.show_en && !s.player.prompt_en.is_empty() { v.text_box("prompt_en", s.player.prompt_en, .Fixed(inner), .Hug, english) }
-            return
-        }
-        let .Some(line) = s.player.line else { return }
-        if !line.who.is_empty() {
-            let tint = ui.Color.mix_srgb(character_color(s, line.who), t.text, 0.26)
-            v.row("plate", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-                v.text("who", vn.jp.strip(character_name(s, line.who)), v.style(ui.Style { color: .Some(tint), font: jp(21.0) }))
-                if s.show_en && s.story.character(line.who) is .Some(c) && !c.name_en.is_empty() {
-                    v.text("name", c.name_en, muted_style(mut v))
-                }
-                v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style {
-                    gradient: .Some(ui.Gradient { from: tint.with_alpha(0.68), to: tint.with_alpha(0.0) })
-                }) })
+    v.col("panel", ui.Box { gap: GAP_SM, style: panel }) { mut v =>
+        v.col("said", ui.Box { gap: GAP_SM, min_h: 156.0, pad: ui.Insets.xy(margin, 0.0) }) { mut v => spoken(mut v, s, inner) }
+        v.col("tools", ui.Box { pad: ui.Insets { left: margin - TOOL_PAD, right: margin } }) { mut v => controls(mut v, app, s, inner) }
+    }
+}
+
+/// The line being said, or what is asked at a choice.
+priv fn spoken(mut v: ui.View<Msg>, s: Book, inner: f32) {
+    let t = palette()
+    let english = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(t.text, t.muted, 0.4)), font: ui.Font.sized(17.0, ui.FACE_REGULAR) })
+    if s.player.phase == vn.play.Phase.Choice && !s.player.prompt.is_empty() {
+        ruby_text(mut v, "prompt", s, s.player.prompt, 26.0, t.text, inner, true)
+        if s.show_en && !s.player.prompt_en.is_empty() { v.text_box("prompt_en", s.player.prompt_en, .Fixed(inner), .Hug, english) }
+        return
+    }
+    let .Some(line) = s.player.line else { return }
+    if !line.who.is_empty() {
+        let tint = ui.Color.mix_srgb(character_color(s, line.who), t.text, 0.26)
+        v.row("plate", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+            v.text("who", vn.jp.strip(character_name(s, line.who)), v.style(ui.Style { color: .Some(tint), font: jp(21.0) }))
+            if s.show_en && s.story.character(line.who) is .Some(c) && !c.name_en.is_empty() {
+                v.text("name", c.name_en, muted_style(mut v))
             }
+            v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style {
+                gradient: .Some(ui.Gradient { from: tint.with_alpha(0.68), to: tint.with_alpha(0.0) })
+            }) })
         }
-        // Narration is a step quieter than speech.
-        let said = if line.who.is_empty() { ui.Color.mix_srgb(t.text, t.muted, 0.35) } else { t.text }
-        ruby_text(mut v, "line", s, line.text, 30.0, said, inner, true)
-        if s.show_en && !line.en.is_empty() { v.text_box("en", line.en, .Fixed(inner), .Hug, english) }
-        if line.notes.len() > 0 {
-            let note = v.style(ui.Style { color: .Some(ink(.Link)), font: jp(15.0) })
-            v.row("notes", ui.Box { gap: GAP_XL }) { mut v =>
-                for i in 0..line.notes.len() {
-                    let n = line.notes[i]
-                    let reading: str = if n.reading.is_empty() { "" } else { "（${n.reading}）" }
-                    v.text("n$i", "${n.word}$reading ${n.meaning}", note)
-                }
+    }
+    // Narration is a step quieter than speech.
+    let said = if line.who.is_empty() { ui.Color.mix_srgb(t.text, t.muted, 0.35) } else { t.text }
+    ruby_text(mut v, "line", s, line.text, 30.0, said, inner, true)
+    if s.show_en && !line.en.is_empty() { v.text_box("en", line.en, .Fixed(inner), .Hug, english) }
+    if line.notes.len() > 0 {
+        let note = v.style(ui.Style { color: .Some(ink(.Link)), font: jp(15.0) })
+        v.row("notes", ui.Box { gap: GAP_XL }) { mut v =>
+            for i in 0..line.notes.len() {
+                let n = line.notes[i]
+                let reading: str = if n.reading.is_empty() { "" } else { "（${n.reading}）" }
+                v.text("n$i", "${n.word}$reading ${n.meaning}", note)
             }
         }
     }
@@ -261,14 +278,14 @@ priv fn dialogue(mut v: ui.View<Msg>, s: Book, w: f32) {
 
 priv fn choices(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
     // A looked-up word takes the right of the stage; the options move over beside it.
-    let taken: f32 = if s.lookup.is_some() { LOOKUP_W + 56.0 } else { 0.0 }
-    let room = w - taken
-    let wide = std.num.min<f32>(660.0, room * 0.56)
+    let (margin, inner) = text_column(w)
+    let taken: f32 = if s.lookup.is_some() { LOOKUP_W + GAP_XL } else { 0.0 }
+    let wide = std.num.min<f32>(600.0, (inner - taken) * 0.58)
     let t = palette()
     // Solid, so the characters standing behind the options do not show through them.
     let option = v.style(ui.Style { pad: ui.Insets.xy(GAP_XL, GAP_MD), radius: ui.tokens.RADIUS_XL, fade_enter: true, ..clickable() })
     let english = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
-    v.col("choices", ui.Box { h: .Fill, justify: .Center, align: .End, gap: GAP_MD, pad: ui.Insets { bottom: h * 0.18, right: taken + room * 0.06 } }) { mut v =>
+    v.col("choices", ui.Box { h: .Fill, justify: .Center, align: .End, gap: GAP_MD, pad: ui.Insets { bottom: h * 0.24, right: margin + taken } }) { mut v =>
         for i in 0..s.player.picks.len() {
             v.row_ix(i, ui.Box { w: .Fixed(wide), gap: GAP_LG, align: .Center, style: option }) { mut v =>
                 v.on_click(Msg.Pick(i))
@@ -305,9 +322,12 @@ priv fn ending(mut v: ui.View<Msg>, s: Book, w: f32) {
 
 /// Newest first so the last line is always at hand, even on a long route.
 priv fn history_panel(mut v: ui.View<Msg>, s: Book, w: f32) {
-    let inset = w * 0.12
-    let style = v.style(ui.Style { bg: .Some(palette().bg.with_alpha(0.93)), fade_enter: true })
-    v.col("history", ui.Box { h: .Fill, gap: GAP_XL, pad: ui.Insets.xy(inset, EDGE), style }) { mut v =>
+    let (margin, inner) = text_column(w)
+    // Who speaks has a column of its own, so that every line starts at the same place.
+    let who_w: f32 = 150.0
+    let line_w = inner - who_w - GAP_LG
+    let style = v.style(ui.Style { bg: .Some(palette().bg.with_alpha(SHADE)), fade_enter: true })
+    v.col("history", ui.Box { h: .Fill, gap: GAP_XL, pad: ui.Insets.xy(margin, EDGE), style }) { mut v =>
         v.row("top", ui.Box { align: .Center, gap: GAP_MD }) { mut v =>
             v.text("title", "History", title_style(mut v))
             v.space()
@@ -317,12 +337,13 @@ priv fn history_panel(mut v: ui.View<Msg>, s: Book, w: f32) {
         v.scroll("lines", ui.Box { h: .Fill, gap: GAP_LG }) { mut v =>
             for i in 0..s.player.log.len() {
                 let line = s.player.log[s.player.log.len() - 1 - i]
-                v.col_ix(i, ui.Box { gap: GAP_XS }) { mut v =>
-                    if !line.who.is_empty() {
-                        v.text("who", vn.jp.strip(character_name(s, line.who)), v.style(ui.Style { color: .Some(character_color(s, line.who)), font: jp(15.0) }))
+                v.row_ix(i, ui.Box { gap: GAP_LG }) { mut v =>
+                    let name: str = if line.who.is_empty() { "" } else { vn.jp.strip(character_name(s, line.who)) }
+                    v.text_box("who", name, .Fixed(who_w), .Hug, v.style(ui.Style { color: .Some(character_color(s, line.who)), font: jp(19.0) }))
+                    v.col("said", ui.Box { gap: GAP_XS }) { mut v =>
+                        v.text_box("jp", vn.jp.strip(line.text), .Fixed(line_w), .Hug, jp_style(mut v, 19.0))
+                        if s.show_en && !line.en.is_empty() { v.text_box("en", line.en, .Fixed(line_w), .Hug, muted_style(mut v)) }
                     }
-                    v.text_box("jp", vn.jp.strip(line.text), .Fixed(w - inset * 2.0), .Hug, jp_style(mut v, 21.0))
-                    if s.show_en && !line.en.is_empty() { v.text_box("en", line.en, .Fixed(w - inset * 2.0), .Hug, muted_style(mut v)) }
                 }
             }
         }
@@ -338,23 +359,17 @@ priv fn reading_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32, h: f32) {
     }
     v.col("hud", ui.Box { h: .Fill }) { mut v =>
         v.on_click(Msg.Tap)
-        controls(mut v, app, s, w)
         if s.lookup is .Some(found) {
-            // Between the hints and the dialogue, on the right, as tall as the room there is.
-            v.row("mid", ui.Box { h: .Fill, pad: ui.Insets { top: GAP_XS, bottom: GAP_MD, right: 40.0 } }) { mut v =>
+            // Against the right edge of the text column, from the top of the window to the line.
+            let (margin, _) = text_column(w)
+            v.row("mid", ui.Box { h: .Fill, pad: ui.Insets { top: EDGE, right: margin } }) { mut v =>
                 v.space()
                 lookup_panel(mut v, found)
             }
         } else {
             v.space()
         }
-        if s.player.phase != vn.play.Phase.Ended { dialogue(mut v, s, w) }
-    }
-    if s.player.phase == vn.play.Phase.Line && s.lookup.is_none() {
-        v.col("more", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.xy(EDGE, GAP_LG) }) { mut v =>
-            v.decorative()
-            v.text("next", "▼", jp_muted(mut v, 15.0))
-        }
+        if s.player.phase != vn.play.Phase.Ended { dialogue(mut v, app, s, w) }
     }
     if s.player.phase == vn.play.Phase.Choice { choices(mut v, s, w, h) }
     if s.player.phase == vn.play.Phase.Ended { ending(mut v, s, w) }
@@ -381,39 +396,71 @@ priv fn assets_row(mut v: ui.View<Msg>, s: Book, app: App, wide: f32) {
     if !app.sound_note.is_empty() { notice(mut v, "sound_note", .Warn, app.sound_note, wide) }
 }
 
-priv fn title_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32) {
-    let wide: f32 = if w < 900.0 { w - 120.0 } else { 640.0 }
+/// How dark a shade over a picture is for small grey text to be read on it. The window mixes light,
+/// not colour values, so even 0.90 leaves a white wall mid-grey.
+priv const SHADE: f32 = 0.98
+
+/// The people of the story, standing on the right of its title page.
+priv fn title_cast(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
+    let shown: Vec<(str, ui.ImageId)> = []
+    for c in s.story.cast {
+        if shown.len() == (if w < 1100.0 { 1 } else { 2 }) { break }
+        if sprite_of(s, c.id, "neutral") is .Some(id) { shown.push((c.id.clone(), id)) }
+    }
+    // The first of them in front.
+    for back in 0..shown.len() {
+        let i = shown.len() - 1 - back
+        let x: f32 = if shown.len() == 1 { 0.80 } else if i == 0 { 0.69 } else { 0.87 }
+        figure(mut v, shown[i].0, shown[i].1, w * x, if i == 0 { 1.12 } else { 1.0 }, w, h)
+    }
+}
+
+/// A story's title page: what it is and where it begins in one column on the left, on a shade that
+/// keeps it readable over any picture, and its place and people on the right.
+priv fn title_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32, h: f32) {
     let t = palette()
-    let english = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(20.0, ui.FACE_REGULAR) })
-    let body = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(14.0, ui.FACE_REGULAR), text_align: .Some(.Center) })
+    let (margin, inner) = text_column(w)
+    let wide = std.num.min<f32>(500.0, inner)
     let start = v.style(ui.Style { pad: ui.Insets.xy(GAP_LG, GAP_MD), ..clickable() })
-    backdrop(mut v, s, w, v.height())
-    v.col("title", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: GAP_LG, style: v.style(ui.Style { bg: .Some(t.bg.with_alpha(0.80)) }) }) { mut v =>
-        v.row("what", ui.Box { w: .Hug, gap: GAP_SM, align: .Center }) { mut v =>
-            ui.kit.badge(mut v, "level", "JLPT ${s.level.name()}", .Accent, KIT)
-            ui.kit.badge(mut v, "scenes", "${s.story.scenes.len()} scenes", .Neutral, KIT)
-            ui.kit.badge(mut v, "endings", "${s.story.endings.len()} endings", .Neutral, KIT)
+    backdrop(mut v, s, w, h)
+    title_cast(mut v, s, w, h)
+    v.row("shade", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        v.rect("dark", ui.Box { w: .Fixed(margin + wide), h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg.with_alpha(SHADE)) }) })
+        // In steps that look even: one straight fade would show an edge where it begins.
+        let steps: [f32; 4] = [SHADE, 0.91, 0.60, 0.0]
+        for i in 0..3u64 {
+            v.rect("fade$i", ui.Box { w: .Fixed(wide * 0.2), h: .Fill, style: v.style(ui.Style {
+                gradient: .Some(ui.Gradient { from: t.bg.with_alpha(steps[i]), to: t.bg.with_alpha(steps[i + 1]) })
+            }) })
         }
-        ruby_text(mut v, "name", s, s.story.title, 60.0, t.text, w - 160.0, false)
-        if !s.story.title_en.is_empty() { v.text("name_en", s.story.title_en, english) }
-        if !s.story.synopsis.is_empty() { v.text_box("synopsis", s.story.synopsis, .Fixed(wide), .Hug, body) }
-        v.spacer("gap", .Fixed(1.0), .Fixed(GAP_SM))
-        for i in 0..s.story.starts.len() {
-            v.row_ix(i, ui.Box { w: .Fixed(420.0), gap: GAP_LG, align: .Center, style: start }) { mut v =>
-                v.on_click(Msg.Begin(i))
-                ui.kit.kbd(mut v, "n", "${i + 1}", KIT)
-                let label: str = if s.story.starts[i].title.is_empty() { s.story.starts[i].id.clone() } else { s.story.starts[i].title.clone() }
-                ruby_text(mut v, "label", s, label, 24.0, t.text, 320.0, false)
+    }
+    v.col("title", ui.Box { h: .Fill, justify: .Center, gap: GAP_LG, pad: ui.Insets { left: margin } }) { mut v =>
+        v.col("name", ui.Box { w: .Fixed(wide), gap: GAP_SM }) { mut v =>
+            v.row("what", ui.Box { gap: GAP_SM, align: .Center }) { mut v =>
+                ui.kit.badge(mut v, "level", "JLPT ${s.level.name()}", .Accent, KIT)
+                v.text("size", "${s.story.scenes.len()} scenes  ·  ${s.story.endings.len()} endings", muted_style(mut v))
+            }
+            ruby_text(mut v, "jp", s, s.story.title, 42.0, t.text, wide, false)
+            if !s.story.title_en.is_empty() { v.text_box("en", s.story.title_en, .Fixed(wide), .Hug, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(18.0, ui.FACE_MEDIUM) })) }
+        }
+        if !s.story.synopsis.is_empty() { v.text_box("synopsis", s.story.synopsis, .Fixed(wide), .Hug, v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })) }
+        v.col("starts", ui.Box { w: .Fixed(wide), gap: GAP_SM }) { mut v =>
+            for i in 0..s.story.starts.len() {
+                v.row_ix(i, ui.Box { gap: GAP_LG, align: .Center, style: start }) { mut v =>
+                    v.on_click(Msg.Begin(i))
+                    ui.kit.kbd(mut v, "n", "${i + 1}", KIT)
+                    let label: str = if s.story.starts[i].title.is_empty() { s.story.starts[i].id.clone() } else { s.story.starts[i].title.clone() }
+                    ruby_text(mut v, "label", s, label, 21.0, t.text, wide - 80.0, false)
+                }
             }
         }
-        v.spacer("gap2", .Fixed(1.0), .Fixed(GAP_XS))
-        assets_row(mut v, s, app, wide)
+        v.col("assets", ui.Box { w: .Fixed(wide), gap: GAP_SM }) { mut v => assets_row(mut v, s, app, wide) }
         v.row("hint", ui.Box { w: .Hug, gap: GAP_LG, align: .Center }) { mut v =>
-            v.text("begin", "Press a number to begin", muted_style(mut v))
+            key_hint(mut v, "esc", "Esc", "Library")
+            key_hint(mut v, "snd", "M", if app.prefs.sound { "Sound: on" } else { "Sound: off" })
             key_hint(mut v, "rd", "F", s.readings.label())
-            key_hint(mut v, "snd", "M", if app.prefs.sound { "sound on" } else { "sound off" })
-            key_hint(mut v, "esc", "Esc", "library")
-            key_hint(mut v, "quit", "Q", "quit")
+            key_hint(mut v, "quit", "Q", "Quit")
         }
     }
 }
@@ -446,7 +493,7 @@ priv fn story_keys(mut v: ui.View<Msg>, s: Book) {
 
 priv fn story_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32, h: f32) {
     story_keys(mut v, s)
-    if s.page == Page.Title { title_screen(mut v, s, app, w) } else { reading_screen(mut v, s, app, w, h) }
+    if s.page == Page.Title { title_screen(mut v, s, app, w, h) } else { reading_screen(mut v, s, app, w, h) }
     // Something that went wrong, across the top.
     if !s.problem.is_empty() {
         v.col("problem", ui.Box { pad: ui.Insets.all(GAP_MD) }) { mut v =>
@@ -466,7 +513,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
         } else if s.screen == Screen.Words {
             words_screen(mut v, s, w)
         } else if s.screen == Screen.Settings {
-            settings_screen(mut v, s)
+            settings_screen(mut v, s, w)
         } else {
             home_screen(mut v, s, w)
         }

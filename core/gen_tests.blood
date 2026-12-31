@@ -131,7 +131,7 @@ test "a character who comes on stage with nothing to be drawn from is sent back,
 }
 
 test "with figures on, the writer is shown them, and a cast without one each is sent back" {
-    let req = Request { figures: true, ..request() }
+    let req = Request { hand_drawn: true, ..request() }
     assert brief(req).contains("  black-hoodie: ") && !brief(request()).contains("black-hoodie")
     let plain = vn.story.from_json(vn.story.tiny_json())?
     let said = shortfalls(req, plain)
@@ -147,6 +147,30 @@ test "with figures on, the writer is shown them, and a cast without one each is 
     cast.cast[1].figure = "black-hoodie"
     cast.scenes[0].beats.push(vn.story.Beat.Enter { who: "kai", at: "right", mood: "" })
     assert shortfalls(req, cast).contains("error[shared_figure] character kai")
+}
+
+test "with hand-drawn places on, a background naming one there is not is sent back, and one naming none is drawn" {
+    let req = Request { hand_drawn: true, ..request() }
+    assert brief(req).contains("  bar: ") && brief(req).contains(" [day, evening, night, dark]") && !brief(request()).contains("LOCATIONS")
+    let s = vn.story.from_json(vn.story.tiny_json())?
+    assert !shortfalls(req, s).contains("unknown_place")
+    s.assets[0].place = "bar:day"
+    assert shortfalls(req, s).contains("error[unknown_place] asset hangar")
+    s.assets[0].place = "living2:night"
+    assert !shortfalls(req, s).contains("unknown_place")
+}
+
+test "every place has its own name and an address on the artist's site for each of its lights" {
+    let ids: Set<str> = Set.new()
+    let known = vn.places.all()
+    assert known.len() == 132
+    for p in known {
+        assert ids.insert(p.id.clone()) && !p.look.is_empty()
+        let any = vn.places.find(p.id) ?? fail std.NotFound {}
+        assert any.url.starts_with("https://min-chi.material.jp/mc/materials/background-c/")
+        for light in p.lights() { assert vn.places.find("${p.id}:$light").is_some() }
+    }
+    assert vn.places.find("") == .None && vn.places.find("living2:noon") == .None && vn.places.find("living2:day:x") == .None
 }
 
 test "every figure has its own name and an address on the artist's site for each expression" {

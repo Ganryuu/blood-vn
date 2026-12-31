@@ -23,9 +23,9 @@ pub fn Readings.next(r: Readings) -> Readings {
 
 pub fn Readings.label(r: Readings) -> str {
     match r {
-        .Hard => "readings: above my level"
-        .All => "readings: all"
-        .Hidden => "readings: off"
+        .Hard => "Readings: above my level"
+        .All => "Readings: all"
+        .Hidden => "Readings: off"
     }
 }
 

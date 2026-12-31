@@ -23,9 +23,9 @@ pub struct Request {
     /// What was read on the internet about the request before writing: other people's words,
     /// already cut to size. "" when nothing was read.
     pub context: str = ""
-    /// Whether the cast is played by the hand-drawn figures in `vn.figures`. Without it, each
-    /// character is described for an artist to draw.
-    pub figures: bool = false
+    /// Whether the story is told with the hand-drawn figures and places in `vn.figures` and
+    /// `vn.places`. Without it, each is described for an artist to draw.
+    pub hand_drawn: bool = false
 }
 
 /// The story format, as told to the agent.
@@ -161,7 +161,7 @@ DIRECTING THE STAGE
 
 /// The figures a writer may cast, and how. "" when the cast is to be drawn.
 priv fn casting(req: Request) -> str {
-    if !req.figures { return "" }
+    if !req.hand_drawn { return "" }
     let out: str = "\nCASTING\n\n"
     out.push("The characters are not drawn from a description: each is played by a finished figure from the\n")
     out.push("list below, all by one artist. In \"cast\", give everyone who comes on stage \"figure\", the id of\n")
@@ -175,6 +175,29 @@ priv fn casting(req: Request) -> str {
     out.push("- Someone only heard or only told about needs no figure, and never gets an \"enter\".\n\n")
     let known = vn.figures.all()
     for f in known { out.push("  ${f.id}: ${f.look}\n") }
+    out.push(locations())
+    out
+}
+
+/// The places a writer may set scenes in, and how.
+priv fn locations() -> str {
+    let out: str = "\nLOCATIONS\n\n"
+    out.push("The backgrounds are finished pictures too, all by one artist. Give each background asset\n")
+    out.push("\"place\": an id from the list below, a colon and one of its lights, such as \"living2:night\".\n")
+    out.push("An id with no lights stands alone: \"bar\".\n\n")
+    out.push("- Choose the places first and set the scenes in them. Bend a setting to what the list has: a\n")
+    out.push("  secret lab can be the machine room, a villain's tower the high-rise at night.\n")
+    out.push("- The same place in another light is another asset. Use that to show time passing.\n")
+    out.push("- Nothing in the text may contradict the picture. A light called \"dark\" has the lamps off.\n")
+    out.push("- Still give each one \"wanted\". Only when the story cannot be told without a place that\n")
+    out.push("  nothing here could be (a spaceship, a castle), leave \"place\" out and it is drawn from that.\n\n")
+    let known = vn.places.all()
+    for p in known {
+        let lights = p.lights()
+        out.push("  ${p.id}: ${p.look}")
+        if !lights.is_empty() { out.push(" [${std.text.join(lights, ", ")}]") }
+        out.push("\n")
+    }
     out
 }
 
@@ -318,6 +341,17 @@ priv fn staging(s: vn.story.Story) -> (u64, u64, u64) {
     (shown, played, heard)
 }
 
+/// The backgrounds that name a place there is not, one a line.
+priv fn misplaced(s: vn.story.Story) -> str {
+    let out: str = ""
+    for a in s.assets {
+        if a.kind == "background" && !a.place.is_empty() && vn.places.find(a.place).is_none() {
+            out.push("error[unknown_place] asset ${a.id}: there is no `${a.place}`; use an id from the list with one of its own lights\n")
+        }
+    }
+    out
+}
+
 /// What is wrong with who plays whom, one a line.
 priv fn miscast(s: vn.story.Story) -> str {
     let on_stage = s.on_stage()
@@ -379,8 +413,9 @@ pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
     if s.endings.len() < req.endings { out.push("error[endings] story: there are ${s.endings.len()} endings; write at least ${req.endings}\n") }
     let (shown, played, heard) = staging(s)
     if shown == 0 { out.push("error[no_backgrounds] story: no scene shows a background; add background assets and a \"bg\" beat for each place\n") }
-    if req.figures {
+    if req.hand_drawn {
         out.push(miscast(s))
+        out.push(misplaced(s))
     } else {
         for who in unseen(s) { out.push("error[no_look] character $who: they come on stage but have no \"look\" to be drawn from; add one\n") }
     }

@@ -259,6 +259,9 @@ priv fn check_assets(mut ck: Ck, s: Story) {
         if k != "background" && k != "sprite" && k != "music" && k != "sound" && k != "voice" {
             add(mut ck.issues, .Error, "bad_asset_kind", at.clone(), "`$k` is not an asset kind; use background, sprite, music, sound or voice")
         }
+        if !a.place.is_empty() && vn.places.find(a.place).is_none() {
+            add(mut ck.issues, .Warning, "unknown_place", at.clone(), "there is no place called `${a.place}`")
+        }
         if !safe_path(a.path) {
             add(mut ck.issues, .Error, "unsafe_path", at.clone(), "`${a.path}` must be a path inside the story folder, with no `..`")
         }

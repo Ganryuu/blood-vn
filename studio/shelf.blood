@@ -13,6 +13,47 @@ pub struct Entry {
     pub endings: u64 = 0
     /// Why the story cannot be opened. "" when it can.
     pub trouble: str = ""
+    /// The files its cover is made from: a place, and a character to stand in front. "" for one
+    /// it does not have.
+    pub cover_place: str = ""
+    pub cover_figure: str = ""
+}
+
+/// What tells this story's cover from every other. It changes when the pictures it is made from
+/// are replaced by others.
+pub fn Entry.cover_key(e: Entry) -> str {
+    "${e.cover_place}|${e.cover_figure}"
+}
+
+priv fn on_disk(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// The first of the story's places that has its picture.
+priv fn cover_place(s: vn.story.Story, folder: str) -> str needs { std.sys.Fs } {
+    for a in s.assets {
+        if a.kind != "background" { continue }
+        let path = std.path.join(folder, a.path)
+        if on_disk(path) { return path }
+    }
+    ""
+}
+
+/// The first of its cast who has one: the reader's or the artist's own drawing before the story's.
+priv fn cover_figure(s: vn.story.Story, folder: str) -> str needs { std.sys.Fs } {
+    for c in s.cast {
+        if paint.cast_path(c.id, "neutral") is .Some(key) {
+            let path = std.path.join(folder, key)
+            if on_disk(path) { return path }
+        }
+        if c.sprites.lookup_str("neutral") is .Some(id) && s.asset(id) is .Some(a) {
+            let path = std.path.join(folder, a.path)
+            if on_disk(path) { return path }
+        }
+    }
+    ""
 }
 
 /// Reads the story in `folder`. Fails with words for the reader when there is none to read.
@@ -42,6 +83,8 @@ priv fn entry(folder: str, name: str) -> Entry needs { std.sys.Fs } {
         scenes: story.scenes.len()
         endings: story.endings.len()
         trouble
+        cover_place: cover_place(story, folder)
+        cover_figure: cover_figure(story, folder)
     }
 }
 

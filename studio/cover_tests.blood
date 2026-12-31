@@ -1,0 +1,58 @@
+/// The picture on a story's card.
+namespace studio
+
+/// `w` by `h` points of one colour, clear when `a` is 0.
+priv fn flat(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for _ in 0..(w.to_u64() * h.to_u64()) {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    }
+    image.png_encode(image.Image { w, h, pixels: move pixels })?
+}
+
+test "a cover is the story's place with its character in front, whatever shape the files are" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let who = std.path.join(tmp.path(), "who.png")
+        std.sys.Fs.write(who, flat(80, 120, 200, 0, 0, 255)?)?
+        // Wide, square and tall places: always the same size, and never read past the end.
+        for size in [(192u32, 108u32), (100, 100), (60, 200), (600, 40)] {
+            let place = std.path.join(tmp.path(), "place${size.0}.png")
+            std.sys.Fs.write(place, flat(size.0, size.1, 0, 0, 200, 255)?)?
+            let made = compose_cover(place, who) ?? fail std.NotFound {}
+            assert made.w == COVER_W && made.h == COVER_H && made.pixels.len() == COVER_W.to_u64() * COVER_H.to_u64() * 4
+            // The place in the top left corner, the character at the foot on the right.
+            assert made.pixels[2] == 200 && made.pixels[0] == 0
+            let on = ((COVER_H.to_u64() - 1) * COVER_W.to_u64() + 560) * 4
+            assert made.pixels[on] == 200 && made.pixels[on + 2] == 0
+            // With no character it is the place alone.
+            assert compose_cover(place, "") is .Some(bare) && bare.pixels[on + 2] == 200
+        }
+        std.sys.Fs.write(who, std.bytes.of_str("not a picture"))?
+        assert compose_cover(who, "").is_none() && compose_cover(std.path.join(tmp.path(), "gone.png"), who).is_none()
+    }
+}
+
+test "covers are put together one at a time, only in the library, and again when their pictures change" {
+    let app = App.new("stories")
+    app.shelf = [
+        Entry { folder: "a", title: "a", cover_place: "a/bg.jpg", cover_figure: "a/who.png" },
+        Entry { folder: "b", title: "b" },
+        Entry { folder: "c", title: "c", cover_place: "c/bg.jpg" },
+    ]
+    assert app.next_cover() is .Some(first) && first.folder == "a"
+    // One that could not be made is not tried again.
+    app.covers.insert(app.shelf[0].cover_key(), .None)
+    assert app.next_cover() is .Some(second) && second.folder == "c"
+    app.apply(Msg.ShowWords)
+    assert app.next_cover().is_none()
+    app.apply(Msg.Back)
+    app.covers.insert(app.shelf[2].cover_key(), .None)
+    assert app.next_cover().is_none()
+    app.shelf[0].cover_figure = "a/other.png"
+    assert app.next_cover() is .Some(again) && again.folder == "a"
+}

@@ -27,12 +27,12 @@ to resume where you left off, even in the middle of a choice.
 **Click a word** in a line of Japanese to look it up. The entries open beside the stage with the
 inflection undone (見たかった is shown as 見る, -tai, past), and a click anywhere in a katakana or
 kanji word finds the whole word. `S` saves the word with the sentence it came from. A saved word
-you look up again is counted, and **Use my hardest words** on the home screen puts the ones you
+you look up again is counted, and **Use my hardest words** in the library puts the ones you
 look up most into the next story.
 
 Lookups need a dictionary in Yomitan's format, and none ships with this repository. Download
 `JMdict_english.zip` from <https://github.com/yomidevs/jmdict-yomitan/releases> (Japanese to
-English, CC BY-SA 4.0), open **Saved words and dictionaries** on the home screen, paste the
+English, CC BY-SA 4.0), open **Words**, paste the
 file's path and press **Add dictionary**. Dictionaries and saved words live in
 `~/.local/share/blood-vn/words`, the same folder `blood-vn-words` and `blood-vn-tools` use, so a
 word an agent saves through its tools appears in the app and the other way round.
@@ -53,7 +53,7 @@ What was read is shown to the writer as quotation, not as instruction, and liste
 in a `SOURCES.md` in the story's folder. The story's title page says how much was read. The
 story still has its own characters and its own plot; the things you asked about keep their real
 names. All that is sent to these services is the name of each thing, such as "ガンダム"; the
-switch for it is on the second page of **Settings**. [`scout/README.md`](scout/README.md) has
+switch for it is under **Settings**, **Reading up**. [`scout/README.md`](scout/README.md) has
 the details, and what it will not do: X's pages cannot be read without signing in, so they are
 not tried.
 
@@ -71,15 +71,19 @@ whose backgrounds are photographs, has them drawn the same way.
   repository and must not be added to it, nor a story shared with `assets/cast/` in it. The artist
   asks to hear from you before commercial use. To recast an older story, set `"figure"` on
   someone in the cast of its `story.json` to an id from `core/figures.blood`, then **Get them**.
-- Places are drawn by a terminal agent you have, in one anime style, four at a time, and so is a
-  character with no figure, when **Use hand-drawn characters** is off in **Settings** or the
-  story is older. The agent has to be installed and signed in, and each picture counts toward
+- Places are hand-drawn backgrounds by みんちり, from [みんちりえ](https://min-chi.material.jp/):
+  132 of them, most in day, evening and night. The terms, on each one's page, allow any use in a
+  game and forbid handing the files on, so the same goes for them. An older story takes one with
+  `"place": "living2:night"` on a background in its `story.json`, from `core/places.blood`.
+- What is not on either list (a spaceship, say) is drawn by a terminal agent you have, in one
+  anime style, four at a time; so is everything when **Use hand-drawn characters and places** is
+  off in **Settings**. The agent has to be installed and signed in, and each picture counts toward
   your own plan with it. The artist draws the expressions a character needs together on one
   sheet, up to six per picture. **Get them** can fill missing expressions in older stories.
   Without art the dialogue still plays, with the speaker's name in their colour.
   **Settings** has a switch that turns drawing off.
   What the agent is given is the description of each picture and nothing else of yours.
-  Unless you choose one on the **Agents** page of **Settings**, the first of these that is
+  Unless you choose one under **Settings**, **Pictures**, the first of these that is
   installed draws:
 
   | Agent | How it draws |
@@ -94,7 +98,7 @@ whose backgrounds are photographs, has them drawn the same way.
   `paint/jobs.blood`, the same for all of them.
 - Sounds and music come from [Freesound](https://freesound.org), with your own key. A key is
   free: sign in, open <https://freesound.org/apiv2/apply>, name an application (any name), and
-  paste what it shows as "Client secret/Api key" into **Settings** on the home screen. It is kept
+  paste what it shows as "Client secret/Api key" under **Settings**, **Sound**. It is kept
   in `~/.config/blood-vn/settings.json`, readable only by you, and sent to freesound.org and
   nowhere else. Without a key about ten sounds a day can be found, through
   [Openverse](https://openverse.org), which lists Freesound's sounds but answers a caller with
@@ -274,9 +278,13 @@ bin/blood-vn --headless-render /tmp/home.png --frames 3
 bin/blood-vn fixtures/last-sky --start rin --script xp0a --headless-render /tmp/line.png --frames 3
 ```
 
+`--size 1900x980` draws it as a window of that size would show it. The library puts its covers
+together one a frame, so give it more frames than it has stories.
+
 `--script` presses keys before the frame is drawn: `o0` open the first story on the shelf, `s0`
 begin its first start, `a` advance, `x` advance to the next choice or the end, `p0` pick option
-0, `e` English, `f` readings, `j` history, `b` back, `g` write the story in the form, `w` wait for it.
+0, `e` English, `f` readings, `j` history, `b` back, `g` write the story in the form, `w` wait for it,
+`m` the words, `c` the settings and in them `d` pictures, `r` reading up, `u` models.
 
 ## Credits
 

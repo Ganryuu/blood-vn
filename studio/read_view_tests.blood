@@ -15,15 +15,16 @@ priv fn at_stage(stage: Stage) -> Probe {
 }
 
 @tag("screen")
-test "the settings have a second page, which turns reading up on and off and keeps or forgets an X token only when there is one" {
+test "the settings have a page about reading up, which turns reading up on and off and keeps or forgets an X token only when there is one" {
     let p = at_settings()
     let w = shown(p)
-    // The head of the first page leads to the second.
-    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 80.0)
-    assert p.got.contains(Msg.SettingsPage(1)) && p.got.contains(Msg.Back)
+    // The list beside the first page leads to every other.
+    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 420.0)
+    for i in 0..SETTINGS_PAGES.len() { assert p.got.contains(Msg.SettingsPage(i)) }
+    assert p.got.contains(Msg.Back) && p.got.contains(Msg.ShowWords)
 
-    p.app.apply(Msg.SettingsPage(1))
-    assert p.app.settings_page == 1
+    p.app.apply(Msg.SettingsPage(PAGE_READING))
+    assert p.app.settings_page == PAGE_READING
     p.got.clear()
     w = shown(p)
     sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
@@ -37,7 +38,7 @@ test "the settings have a second page, which turns reading up on and off and kee
     p.app.prefs.x_token = "AAAAkept%2Btoken"
     p.got.clear()
     w = shown(p)
-    sweep(mut w, mut p, 640.0, 60.0, 1260.0, 700.0)
+    sweep(mut w, mut p, 460.0, 60.0, 1260.0, 700.0)
     assert p.got.contains(Msg.SaveXToken) && p.got.contains(Msg.ForgetXToken)
 
     // Enter keeps what is typed on the page that is showing, and only that.
@@ -49,7 +50,7 @@ test "the settings have a second page, which turns reading up on and off and kee
 
     // A page that does not exist is not turned to, and the settings open on the first.
     p.app.apply(Msg.SettingsPage(7))
-    assert p.app.settings_page == 1
+    assert p.app.settings_page == PAGE_READING
     p.app.apply(Msg.Back)
     p.app.apply(Msg.ShowSettings)
     assert p.app.settings_page == 0 && p.app.x_draft == ""
@@ -85,7 +86,7 @@ test "the writing screen says which step it is on, and can be cancelled at each"
 @tag("screen")
 test "the toolkit's layout checker finds nothing wrong on the screens about reading up" {
     let settings = at_settings()
-    settings.app.apply(Msg.SettingsPage(1))
+    settings.app.apply(Msg.SettingsPage(PAGE_READING))
     std.test.assert_msg(layout_findings(settings) == "", "reading up, as found:\n${layout_findings(settings)}")
     settings.app.prefs.x_token = "AAAAkept%2Btoken%3D${"x".repeat(90)}"
     settings.app.x_draft = "AAAAabc%2B123%3D"
