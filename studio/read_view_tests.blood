@@ -4,7 +4,7 @@ namespace studio
 /// The writing screen for a story asked for a while ago, at `stage`.
 priv fn at_stage(stage: Stage) -> Probe {
     let p = at_home()
-    p.app.form.prompt = "a sad story about giant robots"
+    p.app.form.prompt = Passage.of("a sad story about giant robots")
     p.app.writing = .Some(Writing {
         folder: "stories/new", writer: p.app.writers[0].clone(),
         session: vn.gen.Session.begin(p.app.form.request()),

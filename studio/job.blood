@@ -90,7 +90,7 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
         return
     }
     let writer = s.writers[s.form.writer].clone()
-    let folder = new_folder(s.library, s.form.prompt)
+    let folder = new_folder(s.library, s.form.prompt.text)
     std.sys.Fs.make_dir_all(folder) catch {
         std.sys.IoError { .. } => {
             s.notice = "The folder $folder could not be made."
@@ -244,7 +244,7 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
         s.writing = .None
         s.screen = Screen.Home
         s.shelf = scan(s.library)
-        s.form.prompt = ""
+        s.form.prompt = Passage {}
         open_story(mut s, folder)
         if s.book.is_some() { s.story_note = job.read_note.clone() }
         return

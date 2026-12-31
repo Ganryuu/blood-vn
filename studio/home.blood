@@ -4,44 +4,67 @@ namespace studio
 
 /// The narrowest a story's card gets before the shelf has one column fewer.
 priv const CARD_MIN: f32 = 310.0
+/// Between the parts of the form, and how high the button at its end is.
+priv const FIELD_GAP: f32 = GAP_XL - 4.0
+priv const MAIN_BUTTON_H: f32 = 40.0
 
 /// The form for a new story. Everything in it is as wide as the form.
 priv fn form(mut v: ui.View<Msg>, s: App, wide: f32) {
     let inner = wide - 2.0 * CARD_PAD
     column_head(mut v, "New story", 0)
     v.scroll("form", ui.Box { h: .Fill }) { mut v =>
-        v.col("card", ui.Box { gap: GAP_XL - 4.0, style: v.style(ui.Style { pad: ui.Insets.all(CARD_PAD), ..plate() }) }) { mut v =>
-            labelled(mut v, "ask", "What do you want to read?") { mut v =>
-                entry_field(mut v, "prompt", "A sad story about giant robots", s.form.prompt, CONTROL_H, { move text => Msg.Prompt(text) })
-            }
-            labelled(mut v, "level", "Your JLPT level") { mut v =>
-                picker(mut v, "pick", LEVELS, s.form.level, inner, { i => Msg.Level(i) })
-            }
-            labelled(mut v, "length", "Length") { mut v =>
-                picker(mut v, "pick", LENGTHS, s.form.length, inner, { i => Msg.Length(i) })
-            }
-            v.col("practise", ui.Box { gap: GAP_SM }) { mut v =>
-                labelled(mut v, "words", "Words to practise (optional)") { mut v =>
-                    entry_field(mut v, "field", "約束, 守る", s.form.words, CONTROL_H, { move text => Msg.Words(text) })
-                }
-                if s.saved.len() > 0 {
-                    ui.kit.button(mut v, "mine", "Use my hardest words", ui.kit.ButtonStyle { size: .Sm, fill: true }, KIT, Msg.UseHardest)
-                }
-            }
-            if s.writers.len() == 0 {
-                ui.kit.callout(mut v, "none", .Warn, "No agent was found", "Install and sign in to Claude Code, OpenCode, Codex, Antigravity or Hermes Agent, then open this again.", KIT)
-            } else {
-                labelled(mut v, "by", "Written by") { mut v =>
-                    let names: Vec<str> = []
-                    for a in s.writers { names.push(a.name.clone()) }
-                    // The list opens over what is under it: its frame stays as high as a field.
-                    v.col("frame", ui.Box { h: .Fixed(CONTROL_H) }) { mut v =>
-                        ui.kit.select(mut v, "writer", "Choose an agent", names, .Some(s.form.writer), s.choosing_writer, KIT, Msg.ChooseWriter, { i => Msg.Writer(i) })
+        v.col("card", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(CARD_PAD), ..plate() }) }) { mut v =>
+            v.stack("in", ui.Box { h: .Hug }) { mut v =>
+                v.col("fields", ui.Box { gap: FIELD_GAP }) { mut v => fields(mut v, s, inner) }
+                if s.choosing_writer {
+                    // The list opens upwards: under the field is the end of the form, and often
+                    // the end of the window.
+                    let under = MAIN_BUTTON_H + FIELD_GAP + CONTROL_H + GAP_XS
+                    v.col("above", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: under } }) { mut v =>
+                        ui.kit.menu(mut v, "writers", writer_names(s), KIT, { i => Msg.Writer(i) })
                     }
                 }
             }
-            ui.kit.button(mut v, "write", "Write my story", main_button(.Lg, s.can_write(), true), KIT, Msg.Write)
         }
+    }
+}
+
+priv fn writer_names(s: App) -> Vec<str> {
+    let names: Vec<str> = []
+    for a in s.writers { names.push(a.name.clone()) }
+    names
+}
+
+priv fn fields(mut v: ui.View<Msg>, s: App, inner: f32) {
+    labelled(mut v, "ask", "What do you want to read?") { mut v =>
+        passage_box(mut v, "prompt", "A sad story about giant robots, with some action in the middle", s.form.prompt, inner, { move edit, place => Msg.Prompt { edit, place } })
+        // Enter begins a new line in the box, so there it takes Control as well to write. It is
+        // ignored while there is nothing to write.
+        v.on_key(ui.KeyIn.Enter, ui.Mods { cmd: true }, Msg.Write)
+    }
+    labelled(mut v, "level", "Your JLPT level") { mut v =>
+        picker(mut v, "pick", LEVELS, s.form.level, inner, { i => Msg.Level(i) })
+    }
+    labelled(mut v, "length", "Length") { mut v =>
+        picker(mut v, "pick", LENGTHS, s.form.length, inner, { i => Msg.Length(i) })
+    }
+    v.col("practise", ui.Box { gap: GAP_SM }) { mut v =>
+        labelled(mut v, "words", "Words to practise (optional)") { mut v =>
+            entry_field(mut v, "field", "約束, 守る", s.form.words, CONTROL_H, { move text => Msg.Words(text) })
+        }
+        if s.saved.len() > 0 {
+            ui.kit.button(mut v, "mine", "Use my hardest words", ui.kit.ButtonStyle { size: .Sm, fill: true }, KIT, Msg.UseHardest)
+        }
+    }
+    if s.writers.len() == 0 {
+        ui.kit.callout(mut v, "none", .Warn, "No agent was found", "Install and sign in to Claude Code, OpenCode, Codex, Antigravity or Hermes Agent, then open this again.", KIT)
+    } else {
+        labelled(mut v, "by", "Written by") { mut v =>
+            ui.kit.select(mut v, "writer", "Choose an agent", writer_names(s), .Some(s.form.writer), false, KIT, Msg.ChooseWriter, { i => Msg.Writer(i) })
+        }
+    }
+    v.col("end", ui.Box { h: .Fixed(MAIN_BUTTON_H) }) { mut v =>
+        ui.kit.button(mut v, "write", "Write my story", main_button(.Lg, s.can_write(), true), KIT, Msg.Write)
     }
 }
 
@@ -124,7 +147,8 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
                     ui.kit.badge(mut v, "level", "JLPT ${job.session.req.level}", .Accent, KIT)
                     ui.kit.badge(mut v, "lines", "about ${job.session.req.lines} lines", .Neutral, KIT)
                 }
-                v.text_box("ask", "“${job.session.req.prompt}”", .Fixed(inner), .Hug, jp_style(mut v, 15.0))
+                let asked = scout.one_line(job.session.req.prompt, 600)
+                v.text_box("ask", fitted(mut v, "“$asked”", jp(15.0), inner, 3), .Fixed(inner), .Hug, jp_style(mut v, 15.0))
 
                 ui.kit.divider_h(mut v, "d1", KIT)
                 if finding is .Some(f) {

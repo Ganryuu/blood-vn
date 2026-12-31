@@ -19,6 +19,9 @@ length and which agent writes, and press **Write my story**; the agent's draft i
 your level, sent back with its problems if it fails, and opened when it passes. On the right are
 the stories you have written; it is empty until the first one. Click a story to read it.
 
+The request can be several lines long, up to 4,000 characters: Enter begins a new line in its
+box, and Ctrl+Enter writes the story. The box grows to six lines and then scrolls.
+
 In a story: a number begins a route or picks an option, Space or a click moves on, `E` toggles
 English, `F` cycles readings (above my level, all, off), `H` opens the conversation history,
 Esc steps back, `Q` quits. History starts at the most recent line; close it with `H` or Esc

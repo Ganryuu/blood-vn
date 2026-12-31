@@ -298,7 +298,7 @@ priv fn finish_finding(mut s: App, job: Finding, note: str) needs { std.sys.Fs }
         s.writing = .None
         s.screen = Screen.Home
         s.shelf = scan(s.library)
-        s.form.prompt = ""
+        s.form.prompt = Passage {}
         open_story(mut s, job.folder)
         s.story_note = if read.is_empty() { note.clone() } else { "$read $note" }
         return

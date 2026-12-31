@@ -134,7 +134,7 @@ test "the toolkit's layout checker finds nothing wrong on any screen" {
     let home = at_home()
     std.test.assert_msg(layout_findings(home) == "", "home:\n${layout_findings(home)}")
 
-    home.app.form.prompt = "a sad story about giant robots"
+    home.app.form.prompt = Passage.of("a sad story about giant robots")
     home.app.notice = "最後の空 has 2 problems; the checker lists them"
     std.test.assert_msg(layout_findings(home) == "", "home, form filled:\n${layout_findings(home)}")
 
@@ -148,7 +148,7 @@ test "the toolkit's layout checker finds nothing wrong on any screen" {
     std.test.assert_msg(layout_findings(words_page) == "", "words:\n${layout_findings(words_page)}")
 
     let writing = at_home()
-    writing.app.form.prompt = "a sad story about giant robots"
+    writing.app.form.prompt = Passage.of("a sad story about giant robots")
     writing.app.writing = .Some(Writing {
         folder: "stories/new", writer: writing.app.writers[0].clone(),
         session: vn.gen.Session.begin(writing.app.form.request()),
@@ -187,21 +187,11 @@ test "the home screen's controls send what they say: a level, an agent, the word
     // Nothing is asked for yet, so the button is the kit's disabled one and sends nothing.
     assert !p.got.contains(Msg.Write)
 
-    p.app.form.prompt = "a sad story about giant robots"
+    p.app.form.prompt = Passage.of("a sad story about giant robots")
     p.got.clear()
     w = shown(p)
     sweep(mut w, mut p, 20.0, 300.0, 600.0, 700.0)
     assert p.got.contains(Msg.Write)
-}
-
-@tag("screen")
-test "a field takes what is typed after a click on its example, and the example is gone once something is there" {
-    let p = at_home()
-    let w = shown(p)
-    // On the words "A sad story", inside the first field.
-    click(mut w, mut p, 100.0, 175.0)
-    w.input_with(mut p, .Key { key: .Char { ch: 'x' } }, probe_draw, probe_on)
-    std.test.assert_msg(p.got == [Msg.Prompt("x")], "sent ${p.got}")
 }
 
 @tag("screen")
@@ -212,8 +202,14 @@ test "the list of agents opens over the form, takes a choice, and closes on anyt
     assert p.app.choosing_writer
     std.test.assert_msg(layout_findings(p) == "", "list open:\n${layout_findings(p)}")
     let w = shown(p)
-    sweep(mut w, mut p, 40.0, 400.0, 420.0, 700.0)
+    sweep(mut w, mut p, 40.0, 300.0, 420.0, 700.0)
     for i in 0..5u64 { std.test.assert_msg(p.got.contains(Msg.Writer(i)), "no click chooses agent $i") }
+    // All of it is in the window with the longest request in the form too.
+    p.app.form.prompt = Passage.of("1\n2\n3\n4\n5\n6\n7\n8\n9\n10")
+    p.got.clear()
+    let tall = shown(p)
+    sweep(mut tall, mut p, 40.0, 300.0, 420.0, 700.0)
+    for i in 0..5u64 { std.test.assert_msg(p.got.contains(Msg.Writer(i)), "under a long request no click chooses agent $i") }
     assert pressed(mut p, .Escape) == [Msg.ChooseWriter]
 
     p.app.apply(Msg.Tick)
@@ -410,7 +406,7 @@ test "the keys do what the hints beside them say, on every screen" {
 
     let home = at_home()
     assert pressed(mut home, .Enter) == []
-    home.app.form.prompt = "a sad story about giant robots"
+    home.app.form.prompt = Passage.of("a sad story about giant robots")
     assert pressed(mut home, .Enter) == [Msg.Write]
 
     let settings = at_settings()
@@ -481,7 +477,7 @@ test "the toolkit's layout checker finds nothing wrong on the settings, the sear
     std.test.assert_msg(layout_findings(settings) == "", "settings, key kept and notes shown:\n${layout_findings(settings)}")
 
     let writing = at_home()
-    writing.app.form.prompt = "a sad story about giant robots"
+    writing.app.form.prompt = Passage.of("a sad story about giant robots")
     writing.app.writing = .Some(Writing {
         folder: "stories/new", writer: writing.app.writers[0].clone(),
         session: vn.gen.Session.begin(writing.app.form.request()),

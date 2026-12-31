@@ -1,0 +1,237 @@
+/// The box a request is typed in, driven by clicks and keys through the real screen.
+namespace studio
+
+priv struct Desk {
+    app: App
+    wrote: u64 = 0
+}
+
+priv fn desk_draw(d: Desk, mut v: ui.View<Msg>) { draw(d.app, mut v) }
+
+priv fn desk_on(mut d: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg == Msg.Write { d.wrote += 1 }
+    d.app.apply(msg)
+    cmds
+}
+
+priv fn send(mut w: ui.Scene<Msg>, mut d: Desk, input: ui.Input) {
+    w.input_with(mut d, input, desk_draw, desk_on)
+}
+
+priv fn key(mut w: ui.Scene<Msg>, mut d: Desk, k: ui.KeyIn) { send(mut w, mut d, .Key { key: k }) }
+priv fn chord(mut w: ui.Scene<Msg>, mut d: Desk, k: ui.KeyIn, mods: ui.Mods) { send(mut w, mut d, .Key { key: k, mods }) }
+
+/// Types `text` as a keyboard does: a letter at a time, with the keys that have names as keys.
+priv fn keyed(mut w: ui.Scene<Msg>, mut d: Desk, text: str) {
+    for c: u32 in text.chars() {
+        if c == '\n' {
+            key(mut w, mut d, .Enter)
+        } else if c == ' ' {
+            key(mut w, mut d, .Space)
+        } else {
+            send(mut w, mut d, .Commit { text: std.text.from_scalar(c) })
+        }
+    }
+}
+
+/// Clicks `x`, `y` points into the text of the box.
+priv fn tap(mut w: ui.Scene<Msg>, mut d: Desk, x: f32, y: f32) {
+    let at = d.app.form.prompt.place
+    send(mut w, mut d, .Down { x: at.x + 10.0 + x, y: at.y + 7.0 + y })
+    send(mut w, mut d, .Up { x: at.x + 10.0 + x, y: at.y + 7.0 + y })
+}
+
+/// The home screen after a click in the box, which has `text` in it.
+priv fn at_box(text: str) -> (ui.Scene<Msg>, Desk) {
+    let app = App.new("stories")
+    app.writers = [agents.Agent { id: "sh", name: "Shell", program: "/bin/sh", args: [], basis: "checked" }]
+    app.form.prompt = Passage.of(text)
+    let d = Desk { app }
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 720.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, desk_draw)
+    // The first field of the form, wherever its label leaves it.
+    send(mut w, mut d, .Down { x: 200.0, y: 200.0 })
+    send(mut w, mut d, .Up { x: 200.0, y: 200.0 })
+    d.app.form.prompt.apply(Edit.Place { anchor: d.app.form.prompt.text.len(), caret: d.app.form.prompt.text.len(), goal: -1.0 })
+    (move w, move d)
+}
+
+priv const HELD: ui.Mods = ui.Mods { cmd: true }
+priv const SHIFT: ui.Mods = ui.Mods { shift: true }
+
+@tag("screen")
+test "a request is typed over several lines, and Control with Enter writes the story" {
+    let (w, d) = at_box("")
+    assert d.app.form.prompt.focused
+    keyed(mut w, mut d, "robots\nat sea")
+    std.test.assert_msg(d.app.form.prompt.text == "robots\nat sea", "typed ${d.app.form.prompt.text}")
+    assert d.wrote == 0
+    chord(mut w, mut d, .Enter, HELD)
+    assert d.wrote == 1 && d.app.form.request().prompt == "robots\nat sea"
+    // Tab leaves the box for the next field, and is not typed.
+    key(mut w, mut d, .Tab)
+    assert !d.app.form.prompt.focused && d.app.form.prompt.text == "robots\nat sea"
+}
+
+@tag("screen")
+test "the caret goes up and down between lines and keeps how far across it was" {
+    let (w, d) = at_box("abcdef\nab\nabcdef")
+    key(mut w, mut d, .Up)
+    assert d.app.form.prompt.caret == 9
+    key(mut w, mut d, .Up)
+    std.test.assert_msg(d.app.form.prompt.caret == 6, "at ${d.app.form.prompt.caret}")
+    // Above the first line is the start, below the last the end.
+    key(mut w, mut d, .Up)
+    assert d.app.form.prompt.caret == 0
+    chord(mut w, mut d, .End, SHIFT)
+    assert d.app.form.prompt.selected() == "abcdef"
+    chord(mut w, mut d, .Down, SHIFT)
+    assert d.app.form.prompt.selected() == "abcdef\nab"
+    chord(mut w, mut d, .End, HELD)
+    assert d.app.form.prompt.caret == 16
+    chord(mut w, mut d, .Home, HELD)
+    assert d.app.form.prompt.caret == 0
+    // Left with something selected goes to its start, not one letter back.
+    chord(mut w, mut d, .Char { ch: 'a' }, HELD)
+    key(mut w, mut d, .Right)
+    assert d.app.form.prompt.caret == 16 && d.app.form.prompt.selected() == ""
+}
+
+@tag("screen")
+test "a click puts the caret on the line it lands on, two select a word, and a drag selects across lines" {
+    let (w, d) = at_box("one two\nthree\n\nfour")
+    tap(mut w, mut d, 300.0, 33.0)
+    std.test.assert_msg(d.app.form.prompt.caret == 13, "at ${d.app.form.prompt.caret}")
+    // An empty line, and the space under the last one.
+    tap(mut w, mut d, 40.0, 55.0)
+    assert d.app.form.prompt.caret == 14
+    tap(mut w, mut d, 0.0, 77.0)
+    assert d.app.form.prompt.caret == 15
+    let at = d.app.form.prompt.place
+    send(mut w, mut d, .Down { x: at.x + 10.0, y: at.y + 17.0 })
+    send(mut w, mut d, .Move { x: at.x + 300.0, y: at.y + 40.0 })
+    assert d.app.form.prompt.selected() == "one two\nthree"
+    send(mut w, mut d, .Up { x: at.x + 300.0, y: at.y + 40.0 })
+    // Once let go, moving on selects nothing more.
+    send(mut w, mut d, .Move { x: at.x + 10.0, y: at.y + 17.0 })
+    assert d.app.form.prompt.selected() == "one two\nthree"
+    key(mut w, mut d, .Backspace)
+    assert d.app.form.prompt.text == "\n\nfour"
+}
+
+@tag("screen")
+test "a long request is broken into lines at spaces, inside a word too long for one, and between kanji" {
+    for text in [
+        "a sad story about giant robots with some action in the middle and a quiet ending by the sea",
+        "https://example.com/a/very/long/address/that/has/no/spaces/in/it/and/goes/on/past/the/end/of/the/line",
+        "夜の工場で、二人の整備士が最後の飛行機を直している。明日は海へ行くと約束したが、朝になると一人しかいなかった。",
+        "robots ロボット and 海の約束 together, one after another, 二人の整備士 until the line is full 夜。",
+    ] {
+        let (w, d) = at_box(text)
+        // Every line's start is reached by Home, and going down from the first passes them all.
+        chord(mut w, mut d, .Home, HELD)
+        let starts: Vec<u64> = [0]
+        for _ in 0..12u64 {
+            let was = d.app.form.prompt.caret
+            key(mut w, mut d, .Down)
+            if d.app.form.prompt.caret == text.len() || d.app.form.prompt.caret == was { break }
+            key(mut w, mut d, .Home)
+            starts.push(d.app.form.prompt.caret)
+        }
+        std.test.assert_msg(starts.len() >= 2, "one line: $text")
+        for i in 1..starts.len() {
+            assert starts[i] > starts[i - 1]
+            let c = std.text.decode_char(text, starts[i]).c
+            std.test.assert_msg(c != ' ' && c != 0x3002 && c != 0x3001, "a line of $text begins with a mark")
+        }
+        // Typing at the start of a line changes nothing else.
+        send(mut w, mut d, .Commit { text: "X" })
+        assert d.app.form.prompt.text.len() == text.len() + 1
+        assert layout_problems(d) == ""
+    }
+}
+
+priv fn layout_problems(d: Desk) -> str {
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 720.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, desk_draw)
+    let out: str = ""
+    for f in ui.lint_layout(w, ui.LayoutLintConfig {}) { out.push("${f.rule.slug()}: ${f.detail}\n") }
+    out
+}
+
+@tag("screen")
+test "a request longer than the box scrolls in it, with the caret in sight, and the wheel looks around" {
+    let text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12"
+    let (w, d) = at_box(text)
+    std.test.assert_msg(layout_problems(d) == "", layout_problems(d))
+    // The last line is the lowest of the six in sight.
+    tap(mut w, mut d, 200.0, 5.0 * 22.0 + 5.0)
+    assert d.app.form.prompt.caret == text.len()
+    let at = d.app.form.prompt.place
+    send(mut w, mut d, .Wheel { x: at.x + 50.0, y: at.y + 50.0, dy: -1000.0 })
+    assert d.app.form.prompt.caret == text.len()
+    tap(mut w, mut d, 200.0, 5.0)
+    assert d.app.form.prompt.caret == 1
+    chord(mut w, mut d, .Home, HELD)
+    keyed(mut w, mut d, "0")
+    assert d.app.form.prompt.text.starts_with("01\n2")
+}
+
+@tag("screen")
+test "what an input method puts together shows in the box and is only kept once it is done" {
+    let (w, d) = at_box("海へ")
+    send(mut w, mut d, .Preedit { text: "いく", cursor_start: 0, cursor_end: 6 })
+    assert d.app.form.prompt.text == "海へ"
+    assert layout_problems(d) == ""
+    send(mut w, mut d, .Commit { text: "行く", composed: true })
+    assert d.app.form.prompt.text == "海へ行く"
+    // One letter at a time, however many bytes it is.
+    key(mut w, mut d, .Backspace)
+    assert d.app.form.prompt.text == "海へ行"
+}
+
+@tag("screen")
+test "the list of agents still opens with a click while the request is being typed" {
+    let (w, d) = at_box("robots")
+    d.app.apply(Msg.ChooseWriter)
+    d.app.apply(Msg.Prompt { edit: Edit.Focused(false), place: Spot {} })
+    assert d.app.choosing_writer
+    keyed(mut w, mut d, "x")
+    assert !d.app.choosing_writer
+}
+
+test "undo takes back a word at a time and redo puts it back" {
+    let p = Passage {}
+    for c in ["o", "n", "e", " ", "t", "w", "o"] { p.apply(Edit.Put { text: c.clone() }) }
+    p.apply(Edit.Put { text: "\npasted\r\nlines\t!" })
+    assert p.text == "one two\npasted\nlines !"
+    p.apply(Edit.Undo)
+    assert p.text == "one two"
+    p.apply(Edit.Undo)
+    assert p.text == "one "
+    p.apply(Edit.Redo)
+    assert p.text == "one two" && p.caret == 7
+    // Something new after an undo: what was undone cannot come back.
+    p.apply(Edit.Undo)
+    p.apply(Edit.Put { text: "more" })
+    p.apply(Edit.Redo)
+    assert p.text == "one more"
+    for _ in 0..9u64 { p.apply(Edit.Undo) }
+    assert p.text == ""
+}
+
+test "a passage never holds more than it may, and what replaces a selection may be as long as it was" {
+    let long: str = ""
+    for _ in 0..(PASSAGE_MOST + 50) { long.push("海") }
+    let p = Passage.of(long)
+    assert vn.jp.char_count(p.text) == PASSAGE_MOST
+    p.apply(Edit.Put { text: "x" })
+    assert vn.jp.char_count(p.text) == PASSAGE_MOST && !p.text.contains("x")
+    p.apply(Edit.Place { anchor: 0, caret: 6, goal: -1.0 })
+    p.apply(Edit.Put { text: "abcd" })
+    assert p.text.starts_with("ab海") && vn.jp.char_count(p.text) == PASSAGE_MOST
+}

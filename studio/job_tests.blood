@@ -17,7 +17,7 @@ priv fn found_nothing() -> Vec<str> {
 priv fn asking(library: str, move writer: agents.Agent) -> App {
     let app = App.new(library)
     app.writers = [writer]
-    app.form.prompt = "A quiet night, in a hangar!"
+    app.form.prompt = Passage.of("A quiet night, in a hangar!")
     // The app always knows where its settings are; the search is told.
     app.prefs_file = std.path.join(library, "settings.json")
     // Nothing in these tests may reach the internet.
@@ -59,7 +59,7 @@ test "a story asked for on the home screen is written, saved, shelved and opened
         assert app.notice == ""
         assert app.book is .Some(b) && b.page == Page.Title && b.story.title_en == "The Last Sky"
         assert app.new_pictures
-        assert app.form.prompt == ""
+        assert app.form.prompt.text == ""
         assert app.shelf.len() == 1 && app.shelf[0].trouble == "" && app.shelf[0].endings == 3
         assert std.sys.Fs.exists(std.path.join(library, "a-quiet-night-in-a-hangar/story.json"))?
     }
@@ -117,7 +117,7 @@ test "an agent that fails is reported, and cancelling stops it and leaves nothin
 test "the form makes the request, and cannot be sent empty or with no agent" {
     let app = App.new("stories")
     assert !app.can_write()
-    app.apply(Msg.Prompt("  robots  "))
+    app.form.prompt = Passage.of("  robots  ")
     assert !app.can_write()
     app.writers = [shell("true")]
     assert app.can_write()

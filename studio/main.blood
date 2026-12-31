@@ -129,7 +129,7 @@ priv fn prefill(mut s: App, args: Vec<str>) {
         s.form.writer = 0
     }
     if flag_value(args, "--dict") is .Some(path) { s.dict_path = path }
-    if flag_value(args, "--prompt") is .Some(text) { s.form.prompt = text }
+    if flag_value(args, "--prompt") is .Some(text) { s.form.prompt = Passage.of(text) }
     if flag_value(args, "--words") is .Some(text) { s.form.words = text }
     if flag_value(args, "--level") is .Some(name) && index_of(LEVELS, name) is .Some(i) { s.form.level = i }
     if flag_value(args, "--length") is .Some(name) && index_of(LENGTHS, name) is .Some(i) { s.form.length = i }
@@ -326,6 +326,7 @@ pub fn main() -> u8
         let held: Vec<ui.ImageId> = []
         let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
         let opened_window = false
+        let composed = false
         let (width, height) = window_size(flag_value(args, "--size") ?? "")
         loop {
             let more = r.next(
@@ -356,6 +357,22 @@ pub fn main() -> u8
             if app.new_pictures {
                 let _ = r.with_window(ui.app.MAIN) { mut w => refresh_pictures(mut w, mut app, mut held) }
                 r.invalidate(ui.app.MAIN)
+            }
+            if app.clipboard.is_some() {
+                let _ = r.with_window(ui.app.MAIN) { mut w => serve_clipboard(mut app, w.host_handle()) }
+                r.invalidate(ui.app.MAIN)
+            }
+            // The toolkit turns input methods on for its own fields only, and off again when one
+            // is left. The request's box asks for them itself.
+            let composes = app.screen == Screen.Home && app.form.prompt.focused
+            if composes || composed {
+                let at = app.form.prompt.place
+                let cursor = if composes { ui.ImeCursor.at(ui.Rect.new(at.x, at.y, at.w, at.h), 0, 0) } else { ui.ImeCursor.inactive() }
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    // A window that takes no input methods says so, and there is nothing to do.
+                    let _ = w.set_ime_cursor(cursor)
+                }
+                composed = composes
             }
             // One cover a turn, so that a long shelf fills in while the window stays alive.
             if app.next_cover() is .Some(e) {

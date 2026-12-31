@@ -203,7 +203,7 @@ priv fn locations() -> str {
 
 /// What the story must be, apart from being well formed.
 priv fn assignment(req: Request) -> str {
-    let out: str = "THE LEARNER ASKED FOR\n\n  ${req.prompt}\n\n"
+    let out: str = "THE LEARNER ASKED FOR\n\n  ${std.text.join(req.prompt.split("\n"), "\n  ")}\n\n"
     out.push("WHAT TO WRITE\n\n")
     out.push("- A visual novel in Japanese for a learner at JLPT ${req.level}. Set \"level\" to \"${req.level}\".\n")
     out.push("- Use grammar and vocabulary a ${req.level} learner knows. Short sentences. Natural, spoken Japanese.\n")
