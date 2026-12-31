@@ -400,6 +400,38 @@ test "private addresses are refused unless they are asked for, and a bad seed is
     }
 }
 
+/// A resolver on a network with NAT64: this machine and a private one, each by the IPv6 address
+/// such a network makes up for an IPv4 host.
+priv layer Nat64Lookup: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        match host {
+            "here.example" => ["64:ff9b::7f00:1"]
+            "router.example" => ["64:ff9b::c0a8:101", "192.168.1.1"]
+            _ => fail http.FetchError.NoAddress { host: host.clone() }
+        }
+    }
+}
+
+test "a NAT64 address becomes the IPv4 address inside it, once, and others stay" {
+    assert without_nat64(["46.62.190.210", "64:ff9b::2e3e:bed2"]) == ["46.62.190.210"]
+    assert without_nat64(["64:ff9b::2e3e:bed2", "2a02:ec80:600:ed1a::1"]) == ["46.62.190.210", "2a02:ec80:600:ed1a::1"]
+    // Neighbours of the range are not in it: the one a network keeps for itself, and a longer prefix.
+    assert without_nat64(["64:ff9b:1::a00:1", "64:ff9b::1:a00:1"]) == ["64:ff9b:1::a00:1", "64:ff9b::1:a00:1"]
+    assert without_nat64([]).is_empty()
+}
+
+@tag("net")
+@timeout(ms: 20000)
+test "a host known by a NAT64 address is reached, unless that leads into this network" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, Nat64Lookup, std.tasks.PoolTasks } {
+        let asked = crawl_site({ port => Config { seeds: ["http://here.example:$port/a"], allow_private: true, delay_ms: 0, max_depth: 0 } }, 0)?
+        assert asked.hits("/a") == 1 && asked.pages[0].status == 200
+        let refused = crawl_site({ port => Config { seeds: ["http://here.example:$port/a", "http://router.example/"], delay_ms: 0, obey_robots: false, max_depth: 0 } }, 0)?
+        assert refused.hits("/a") == 0 && refused.pages.len() == 2 && refused.summary.dials == 0
+        for p in refused.pages { assert p.status == 0 && p.error.contains("private address") }
+    }
+}
+
 test "the thread count follows the concurrency and never passes the cores" {
     assert thread_count(Config { seeds: [] }, 16) == 1
     assert thread_count(Config { seeds: [], concurrency: 64 }, 16) == 2

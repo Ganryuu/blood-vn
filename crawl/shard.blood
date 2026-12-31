@@ -111,13 +111,31 @@ priv fn give_up(mut lane: Lane, desk: Mutex<Desk>, job: Job, status: u16, error:
     })
 }
 
+/// `found` with each NAT64 address (`64:ff9b::/96`, RFC 6052) replaced by the IPv4 address in its
+/// last 32 bits, and each address once. Some networks answer for a host that has only IPv4 with
+/// such an address beside the real one. The HTTP client refuses the whole range as private, and
+/// with it the host. The IPv4 address says the same place, and is itself checked: one inside
+/// this network is still refused.
+priv fn without_nat64(found: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in found {
+        let plain: str = match http.parse_ip(a) {
+            .Some(http.Ip.V6 { hi, lo }) if hi == 0x0064_ff9b_0000_0000 && (lo >> 32) == 0 =>
+                "${lo >> 24}.${(lo >> 16) & 255}.${(lo >> 8) & 255}.${lo & 255}"
+            _ => a.clone()
+        }
+        if !out.contains(plain) { out.push(plain) }
+    }
+    out
+}
+
 /// Where in `lane.dns` the addresses of the host of `url` are, looking them up on first use.
 /// The list is empty when the host has none.
 priv fn addresses(mut lane: Lane, url: str) -> u64 needs { http.HostLookup } {
     let host: view str = host_of(url)
     if lane.dns.index_of_str_opt(host) is .Some(at) { return at }
     let name = host.to_owned()
-    let found: Vec<str> = (try http.HostLookup.resolve(name)).ok() ?? []
+    let found = without_nat64((try http.HostLookup.resolve(name)).ok() ?? [])
     lane.dns.insert(name, found)
     lane.dns.len() - 1
 }

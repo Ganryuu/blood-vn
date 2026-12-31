@@ -81,7 +81,8 @@ not a 2xx or is longer than `--max-bytes` (64 MiB unless said).
 - Links whose extension says picture, sound, film, archive or document are reported and not
   fetched. A wiki's page about a file (`/wiki/File:Cat.jpg`) is a page and is fetched.
 - Private and loopback addresses are refused unless asked for, so a page on the internet cannot
-  send the crawler into the network it runs in.
+  send the crawler into the network it runs in. A NAT64 address (`64:ff9b::/96`), which some
+  networks give for a host that has only IPv4, is taken as the IPv4 address inside it.
 
 ## From Blood
 
@@ -230,11 +231,11 @@ second between them.
 
 ## Checked
 
-`blood test crawl` runs 94 tests: URL resolution against the examples of RFC 3986 section 5.4,
+`blood test crawl` runs 96 tests: URL resolution against the examples of RFC 3986 section 5.4,
 the scanner (and that it allocates nothing once warm), `robots.txt`, the frontier's rules with
 the clock passed in, the JSON, and whole crawls of a small site served on 127.0.0.1 from inside
 the test (redirects, a redirect loop, `robots.txt` obeyed, ignored and moved, gzip, depth and
-page limits, truncation, stopping, the delay, a dead host, a refused private address, `fetch`,
+page limits, truncation, stopping, the delay, a dead host, a refused private address, NAT64, `fetch`,
 and a header meant for one site going to that site and no other).
 None leaves the machine.
 

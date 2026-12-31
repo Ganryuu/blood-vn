@@ -44,7 +44,7 @@ change.
 
 - **Openverse** answers a caller with no key of its own **ten searches a day**
   (`x-ratelimit-limit-anon_search: 10/day`), then HTTP 429 for the rest of the day. It is asked
-  last, and is turned off for the run at the first 429.
+  last, and is turned off for the run at the first 429, which the reader is told.
 - **Wikimedia Commons' search** (`/w/rest.php/v1/search/page`) answered 429 to requests 0.35
   seconds apart and every request 2 seconds apart, so searches there are 2 seconds apart. Its
   older search (`action=query&list=search`) answered "too busy" to every request that day.
@@ -63,12 +63,12 @@ change.
 |---|---|---|
 | Five backgrounds for a ten-scene N4 story, from descriptions only | 5 of 5, from Commons | 22 s, at an earlier pace of 0.35 s between searches |
 | A story with six backgrounds and nine sounds, in the app after it was written | 6 of 6 pictures from Commons; 0 of 9 sounds | about 35 s (141 looks by the window, 0.25 s apart) |
+| Three tracks and six sounds for a thirteen-scene N4 story, without a key, on 2026-12-31 | 9 of 9, through Openverse, in 11 searches | 87 s, 60 of them for the three tracks |
 
-The sounds in that run found nothing because there was no Freesound key and the machine's ten
-Openverse searches for the day had been spent while this was being built. Earlier the same day
-Openverse did answer a sound search with Freesound previews, and one was downloaded and played.
+The sounds in the second run found nothing because there was no Freesound key and the machine's
+ten Openverse searches for the day had been spent while this was being built.
 
-Freesound itself has not been run against: this was written and tested without a key. Its
+Freesound's own search has not been run against: this was written and tested without a key. Its
 requests and the reading of its answers follow its documentation and the Freesound entries
 Openverse returns, and are tested against answers in that shape (`stock/find_tests.blood`,
 `stock/fill_tests.blood`).
