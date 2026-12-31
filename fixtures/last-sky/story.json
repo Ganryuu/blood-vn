@@ -5,9 +5,12 @@
   "synopsis": "The night before the enemy arrives, a pilot and her mechanic each keep something from the other. What they say that night decides who comes home.",
   "level": "N4",
   "cast": [
-    {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75"},
-    {"id": "kai", "name": "カイ", "name_en": "Kai", "color": "#61afef"},
-    {"id": "haru", "name": "ハル{隊長|たいちょう}", "name_en": "Captain Haru", "color": "#e5c07b"}
+    {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75",
+     "look": "a woman of about twenty, short black hair, steady grey eyes, an olive flight suit with a white scarf"},
+    {"id": "kai", "name": "カイ", "name_en": "Kai", "color": "#61afef",
+     "look": "a man of about twenty, messy brown hair, warm brown eyes, navy mechanic's overalls with rolled sleeves and an oil smudge on one cheek"},
+    {"id": "haru", "name": "ハル{隊長|たいちょう}", "name_en": "Captain Haru", "color": "#e5c07b",
+     "look": "a woman of about forty, long silver hair tied back, sharp amber eyes, a dark officer's coat with plain brass buttons"}
   ],
   "assets": [
     {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.jpg", "source": "generated for this story", "license": "CC0", "author": "blood-vn"},

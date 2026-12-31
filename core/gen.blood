@@ -33,10 +33,10 @@ A story is ONE JSON object with these keys:
   "format": 1
   "title": Japanese title, readings marked up        "title_en": English title
   "synopsis": one or two English sentences            "level": the reader's JLPT level, e.g. "N4"
-  "cast": [ {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75"} ]
+  "cast": [ {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75",
+             "look": "a woman of about twenty, short black hair, grey eyes, an olive flight suit, a white scarf"} ]
   "assets": [ {"id": "bg_hangar", "kind": "background", "path": "assets/bg/hangar.jpg",
-               "wanted": "a dark robot hangar at night, wide shot, no people",
-               "search": "aircraft hangar night"},
+               "wanted": "a dark robot hangar at night, one robot under a work lamp, rain at the open door"},
               {"id": "bgm_quiet", "kind": "music", "path": "assets/music/quiet.ogg",
                "wanted": "slow, sad piano for a quiet night", "search": "sad piano"},
               {"id": "sfx_alarm", "kind": "sound", "path": "assets/sound/alarm.ogg",
@@ -89,10 +89,15 @@ RULES THE CHECKER ENFORCES
 - "en" is the English translation. Every say, narrate and option needs one.
 - An asset "path" stays inside the story folder: no leading slash and no "..".
 - An asset "kind" is "background", "music" or "sound", and each is used by the beat of its
-  kind. "wanted" says in a sentence what the file should show or sound like. "search" is two
-  to four plain English words to look it up by in a library of free photographs and sounds:
-  real things such a library has ("aircraft hangar night", "rain window", "sad piano"), never
-  a name from the story. Put the thing itself first.
+  kind. "wanted" says in a sentence what the file should show or sound like.
+- A background is drawn from its "wanted", by an artist who has not read the story: say what
+  the place is, the time of day, the light and two or three things in it. No people in it.
+- Music and sounds are looked up: "search" is two to four plain English words to find one by in
+  a library of free sounds, real things such a library has ("rain window", "sad piano"), never
+  a name from the story. Put the thing itself first. A background has no "search".
+- "look" is what a character is drawn from, by the same artist: one English sentence with their
+  age, hair, eyes and clothes, and nothing about the plot. It is your own design. Never describe
+  a real person or a character from an existing work, whatever the character is called.
 - "kind" of an ending is "good", "bittersweet", "bad" or "true".
 "##
 
@@ -126,13 +131,17 @@ priv fn assignment(req: Request) -> str {
     out.push("  sport), written as Japanese writes it, so that the story is about what they asked for.\n")
     out.push("- Put the words a learner should take away in \"vocab\", and add \"notes\" to lines that use a\n")
     out.push("  word above ${req.level}.\n")
+    out.push("- Give everyone in the cast a \"look\". Bring a character on stage with an \"enter\" beat before they\n")
+    out.push("  first speak in a scene, and off with \"exit\" when they leave. No more than three at once, each at\n")
+    out.push("  their own place.\n")
     out.push("- For each place, add a background asset and show it with a \"bg\" beat when the story gets there.\n")
     out.push("- Add a music asset for each mood the story moves through, two to four in all, and start each\n")
     out.push("  with a \"music\" beat where its mood begins. The first scene of every start begins with one.\n")
     out.push("- Add a sound asset for each thing a reader should hear happen, three to eight in all (a door, an\n")
     out.push("  alarm, rain, an engine, footsteps), and put its \"sound\" beat just before the line it goes with.\n")
-    out.push("- Give every asset \"wanted\" and \"search\". Leave \"source\", \"license\" and \"author\" out: the\n")
-    out.push("  files are found afterwards, among freely licensed photographs and sounds.\n")
+    out.push("- Give every asset \"wanted\", and music and sounds \"search\" too. Leave \"source\", \"license\" and\n")
+    out.push("  \"author\" out: the pictures are drawn afterwards, in one anime style, and the sounds are found\n")
+    out.push("  among freely licensed ones.\n")
     if req.vocab.len() > 0 {
         out.push("\nWORDS THE STORY MUST USE\n\nUse each of these in the story text, written exactly like this, and list each in \"vocab\":\n\n")
         out.push(vocab_lines(req.vocab))
@@ -245,6 +254,16 @@ priv fn staging(s: vn.story.Story) -> (u64, u64, u64) {
     (shown, played, heard)
 }
 
+/// The characters who come on stage in `s` with no "look" to draw them from, in cast order.
+priv fn unseen(s: vn.story.Story) -> Vec<str> {
+    let on_stage = s.on_stage()
+    let out: Vec<str> = []
+    for c in s.cast {
+        if c.look.trim().is_empty() && on_stage.contains(c.id) { out.push(c.id.clone()) }
+    }
+    out
+}
+
 /// Ways the story falls short of the request, one a line. "" when it meets it.
 pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
     let out: str = ""
@@ -253,6 +272,7 @@ pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
     if s.endings.len() < req.endings { out.push("error[endings] story: there are ${s.endings.len()} endings; write at least ${req.endings}\n") }
     let (shown, played, heard) = staging(s)
     if shown == 0 { out.push("error[no_backgrounds] story: no scene shows a background; add background assets and a \"bg\" beat for each place\n") }
+    for who in unseen(s) { out.push("error[no_look] character $who: they come on stage but have no \"look\" to be drawn from; add one\n") }
     if played == 0 { out.push("error[no_music] story: nothing starts any music; add music assets and a \"music\" beat where each mood begins\n") }
     if heard == 0 { out.push("error[no_sounds] story: nothing is ever heard; add sound assets and a \"sound\" beat before the lines they go with\n") }
     for w in req.vocab {

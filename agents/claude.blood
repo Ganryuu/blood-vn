@@ -1,0 +1,31 @@
+/// Claude Code: how it is run to write, and to draw by hand, since it has no image tool.
+namespace agents
+
+priv fn claude() -> Agent {
+    Agent {
+        id: "claude"
+        name: "Claude Code"
+        program: "claude"
+        // No tools: neither a story nor a drawing needs one, and it keeps the run quick and
+        // contained.
+        args: ["-p", "{prompt}", "--output-format", "text", "--tools", "", "--no-session-persistence", "{model}"]
+        model_flag: "--model"
+        model_help: "Such as opus or sonnet, or a model's full name."
+        basis: "checked"
+    }
+}
+
+/// "medium" effort, whatever the reader's own setting: a drawing at a high one ran past five
+/// minutes, and at "low" the bodies were stiffer.
+priv fn claude_artist() -> Artist {
+    let base = claude()
+    base.args.push("--effort")
+    base.args.push("medium")
+    Artist {
+        agent: base
+        gives: .Svg
+        how: BY_HAND
+        last: BY_HAND_LAST
+        note: "It has no image tool, so it draws by hand, in shapes. That comes out simpler than a painted picture, and counts toward your Claude plan."
+    }
+}

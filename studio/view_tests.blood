@@ -237,6 +237,63 @@ test "the settings screen's controls turn sound and searching on and off, set th
     assert p.got.contains(Msg.SaveKey) && p.got.contains(Msg.ForgetKey)
 }
 
+/// The page of the settings about agents, with every one of them installed.
+priv fn at_agents() -> Probe {
+    let p = at_settings()
+    p.app.writers = agents.builtin()
+    p.app.artists = agents.artists()
+    p.app.apply(Msg.SettingsPage(2))
+    p
+}
+
+@tag("screen")
+test "the settings' page about agents chooses who draws and which model each agent uses" {
+    let p = at_agents()
+    assert layout_findings(p) == ""
+    let w = shown(p)
+    sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
+    for i in 0..5u64 { assert p.got.contains(Msg.Artist(i)) && p.got.contains(Msg.ModelFor(i)) }
+    assert !p.got.contains(Msg.SaveModel) && !p.got.contains(Msg.ForgetModel) && !p.got.contains(Msg.ToggleSound)
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        p.app.prefs_file = std.path.join(tmp.path(), "settings.json")
+        let running: Option<agents.Running> = .None
+        assert p.app.artist_name() == "Codex"
+        handle(mut p.app, Msg.Artist(2), mut running)
+        assert p.app.prefs.artist == "agy" && p.app.artist_name() == "Antigravity"
+        // OpenCode is second among the writers and last among the artists; both get the model.
+        handle(mut p.app, Msg.ModelFor(1), mut running)
+        handle(mut p.app, Msg.Model("two words"), mut running)
+        assert pressed(mut p, .Enter) == [Msg.SaveModel]
+        handle(mut p.app, Msg.SaveModel, mut running)
+        assert p.app.writers[1].model == "" && !p.app.model_note.is_empty()
+        assert layout_findings(p) == ""
+        handle(mut p.app, Msg.Model("opencode-go/kimi-k3.1-pro"), mut running)
+        handle(mut p.app, Msg.SaveModel, mut running)
+        assert p.app.writers[1].model == "opencode-go/kimi-k3.1-pro" && p.app.artists[3].agent.model == "opencode-go/kimi-k3.1-pro" && p.app.model_draft == ""
+        assert layout_findings(p) == ""
+        assert load_prefs(p.app.prefs_file) == p.app.prefs
+
+        w = shown(p)
+        p.got.clear()
+        sweep(mut w, mut p, 640.0, 60.0, 1260.0, 700.0)
+        assert p.got.contains(Msg.ForgetModel)
+        handle(mut p.app, Msg.ForgetModel, mut running)
+        handle(mut p.app, Msg.Artist(0), mut running)
+        assert p.app.writers[1].model == "" && p.app.artists[3].agent.model == "" && load_prefs(p.app.prefs_file) == Prefs {}
+        dismiss(move running)
+    }
+    // The one that was chosen has gone, or there is nobody at all: the page says so.
+    p.app.prefs.artist = "codex"
+    p.app.artists = [agents.artists()[1].clone()]
+    assert layout_findings(p) == ""
+    p.app.artists = []
+    p.app.writers = []
+    assert layout_findings(p) == "" && p.app.artist_name() == "An agent"
+}
+
 /// The messages one key press sends on the screen `p` shows.
 priv fn pressed(mut p: Probe, key: ui.KeyIn) -> Vec<Msg> {
     let w = shown(p)

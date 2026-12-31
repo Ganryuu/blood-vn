@@ -90,6 +90,15 @@ test "a story that falls short of the request is sent back, and the last draft i
     assert d.text.contains("\"scenes\"")
 }
 
+test "a character who comes on stage with nothing to be drawn from is sent back, and one only heard is not" {
+    let bare = vn.story.from_json(vn.story.tiny_json().replace("\"look\": \"a woman of twenty with short black hair and an olive flight suit\", ", ""))?
+    let said = shortfalls(request(), bare)
+    assert said.contains("error[no_look] character rin")
+    // Kai speaks but never enters, so there is nobody to draw.
+    assert !said.contains("character kai")
+    assert !shortfalls(request(), vn.story.from_json(vn.story.tiny_json())?).contains("no_look")
+}
+
 test "json that is not a story is explained" {
     let req = Request { prompt: "anything", starts: 1, endings: 2, vocab: [], rounds: 1 }
     let d = write(req, vn.jp.Kanji.standard()) { _ => "{\"title\": 5}" }

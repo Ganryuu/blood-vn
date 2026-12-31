@@ -1,11 +1,12 @@
-/// Finding a story's pictures and sounds on the internet. The searching and downloading is done
-/// by a second copy of this program (`blood-vn --find-assets FOLDER`), started the way an agent
-/// is and looked at on the same timer, so the window keeps drawing. The copy says how far it is
-/// in a small file in the story's folder.
+/// Getting a story's pictures and sounds: having its places and characters drawn (`draw.blood`)
+/// and finding its music and sounds on the internet. The work is done by a second copy of this
+/// program (`blood-vn --find-assets FOLDER`), started the way an agent is and looked at on the
+/// same timer, so the window keeps drawing. The copy says how far it is in a small file in the
+/// story's folder.
 namespace studio
 
-/// How long finding may take in all, in seconds.
-priv const FIND_TIMEOUT_S: u64 = 1200
+/// How long drawing and finding may take in all, in seconds.
+priv const FIND_TIMEOUT_S: u64 = 2400
 
 /// The name `blood-vn` gives itself to the services it asks. No address and no name of a person.
 priv const USER_AGENT: str = "blood-vn/0.1"
@@ -38,18 +39,78 @@ pub fn forget_progress(folder: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// What `blood-vn --find-assets FOLDER` does, with no window: fills the story's folder and
-/// prints how it went, a sentence first and then a line for each thing worth knowing.
-pub fn find_assets(folder: str, prefs: Prefs) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+/// How many pieces of music and sounds `story` asks for that are not in `folder`.
+priv fn unheard(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for a in story.assets {
+        if a.kind != "background" && stock.is_missing(a, folder) { n += 1 }
+    }
+    n
+}
+
+/// How many pictures are still to be drawn and sounds still to be found for `story`.
+pub fn lacking(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } {
+    paint.todo(story, folder).len() + unheard(story, folder)
+}
+
+/// Notes in the file `progress` that the work is on number `at` of `of`, for the window to read.
+priv fn mark(progress: str, at: u64, of: u64, id: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.write_text(progress, "$at $of $id\n") catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("blood-vn: $progress could not be written; the window will not see how far this is")
+    }
+}
+
+/// Has the pictures of the story in `folder` drawn, and says how it went. `tell` hears of each.
+/// `chosen` is the id of the artist the reader chose, "" for none in particular.
+priv fn draw_pictures(folder: str, jobs: Vec<paint.Job>, artist: Option<agents.Artist>, chosen: str, tell: (u64, str) -> ()) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock }
 {
+    let .Some(who) = artist else {
+        if agents.find_artist(chosen) is .Some(missing) {
+            return "The pictures were not drawn: ${missing.agent.name} is chosen to draw them and is not installed. Settings has the choice.\n"
+        }
+        return "The pictures were not drawn: that needs Codex, Antigravity, Claude Code or OpenCode, installed and signed in on this machine.\n"
+    }
+    tell(0, jobs[0].id)
+    let drawn = draw_all(folder, jobs, who, tell)
+    let said: str = "Drew ${drawn.done} of ${drawn.of} pictures."
+    if !drawn.trouble.is_empty() { said.push(" ${who.agent.name} could not make the rest: ${scout.one_line(drawn.trouble, 240)}") }
+    said.push("\n")
+    for note in drawn.notes { said.push("${scout.one_line(note, 400)}\n") }
+    said
+}
+
+/// What `blood-vn --find-assets FOLDER` does, with no window: fills the story's folder and
+/// prints how it went, a sentence or two first and then a line for each thing worth knowing.
+/// `artist` draws the pictures. The settings say which of the two halves to do.
+pub fn find_assets(folder: str, prefs: Prefs, artist: Option<agents.Artist>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let story = stock.load_story(folder) catch {
+        stock.Trouble { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
     let progress = progress_file(folder)
-    let code: u8 = {
+    let jobs = paint.todo(story, folder)
+    let sounds = unheard(story, folder)
+    let to_draw: u64 = if prefs.draw { jobs.len() } else { 0 }
+    let to_find: u64 = if prefs.find_online { sounds } else { 0 }
+    let of = to_draw + to_find
+    let drew: str = if to_draw > 0 { draw_pictures(folder, jobs, artist, prefs.artist, { ended, id => mark(progress, std.num.min<u64>(ended + 1, of), of, id) }) } else { "" }
+    if jobs.is_empty() && sounds == 0 { drew = "The story has every picture and sound it needs.\n" }
+    if !prefs.draw && jobs.len() > 0 { drew = "Drawing is turned off in Settings.\n" }
+    if !prefs.find_online && sounds > 0 { drew.push("Looking for sounds is turned off in Settings.\n") }
+    let code: u8 = if to_find == 0 {
+        if (try std.sys.Stdio.write_out(drew)).is_err() { 1 } else { 0 }
+    } else {
         let base = crawl.Config { seeds: [], obey_robots: false, timeout_ms: 60000, user_agent: USER_AGENT }
         let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
         let done = try stock.fill(
             folder,
-            stock.Sources { freesound_key: prefs.freesound_key.clone() },
+            // Photographs are never used: beside drawn characters they are another world.
+            stock.Sources { freesound_key: prefs.freesound_key.clone(), pictures: false },
             { url, limit =>
                 std.time.sleep(std.time.millis(pause_before(url)))
                 let page = crawl.fetch(url, crawl.Config { max_body: limit, ..base.clone() })
@@ -66,15 +127,11 @@ pub fn find_assets(folder: str, prefs: Prefs) -> u8
                     stock.Reply { status: page.status, body: page.body.clone(), error: page.error.clone() }
                 }
             },
-            { p =>
-                std.sys.write_text(progress, "${p.at} ${p.of} ${p.id}\n") catch {
-                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("blood-vn: $progress could not be written; the window will not see how far this is")
-                }
-            },
+            { p => mark(progress, to_draw + p.at, of, p.id) },
         )
         match done {
             .Ok(out) => {
-                let said: str = "${out.sentence()}\n"
+                let said: str = "${drew}Found ${out.found()} of ${out.looked.len()} sounds.\n"
                 for w in out.warnings { said.push("$w\n") }
                 for l in out.looked {
                     if !l.found { said.push("${l.id}: ${l.note}\n") }
@@ -156,7 +213,7 @@ priv fn start_finding(mut s: App, mut running: Option<agents.Running>, folder: s
     true
 }
 
-/// Starts finding the pictures and sounds the open story asks for and does not have.
+/// Starts getting the pictures and sounds the open story needs and does not have.
 pub fn begin_finding(mut s: App, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if s.screen != Screen.Story || s.finding.is_some() { return }
     let .Some(book) = s.book else { return }
@@ -170,19 +227,19 @@ pub fn begin_finding(mut s: App, mut running: Option<agents.Running>) needs { st
     }
 }
 
-/// Starts finding the pictures and sounds of the story that has just been written into `folder`.
+/// Starts getting the pictures and sounds of the story that has just been written into `folder`.
 /// False when it could not begin, in which case the story is simply opened as it is.
 pub fn begin_finding_after_writing(mut s: App, mut running: Option<agents.Running>, folder: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let why: str = ""
     start_finding(mut s, mut running, folder, true, mut why)
 }
 
-/// The assets of the story in `folder` as they now are on disk.
-priv fn fresh_assets(folder: str) -> Option<Vec<vn.story.Asset>> needs { std.sys.Fs } {
+/// The story in `folder` as it now is on disk.
+priv fn fresh_story(folder: str) -> Option<vn.story.Story> needs { std.sys.Fs } {
     let story = read_story(folder) catch {
         Trouble { .. } => return .None
     }
-    .Some(story.assets.clone())
+    .Some(story)
 }
 
 /// Shows what finding came to. After writing, the story is opened; a story that was already
@@ -204,9 +261,11 @@ priv fn finish_finding(mut s: App, job: Finding, note: str) needs { std.sys.Fs }
     }
     if s.book.take() is .Some(open) {
         let book = open
-        if book.folder == job.folder && fresh_assets(job.folder) is .Some(assets) {
-            book.story.assets = assets
-            book.missing = stock.missing(book.story, book.folder)
+        if book.folder == job.folder && fresh_story(job.folder) is .Some(now) {
+            // The files, and which of them shows which character. The rest is as it was.
+            book.story.assets = now.assets.clone()
+            book.story.cast = now.cast.clone()
+            book.missing = lacking(book.story, book.folder)
             s.new_pictures = true
         }
         s.book = .Some(book)
@@ -273,7 +332,7 @@ pub fn poll_finding(mut s: App, mut running: Option<agents.Running>) needs { std
     }
     let note: str = match try helper.reply() {
         .Ok(said) => finding_note(said)
-        .Err(agents.Failed { why, .. }) => "Pictures and sounds could not be looked for: ${find_trouble(why)}"
+        .Err(agents.Failed { why, .. }) => "Its pictures and sounds could not be got: ${find_trouble(why)}"
     }
     let _ = forget_progress(job.folder)
     finish_finding(mut s, job, note)

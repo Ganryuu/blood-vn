@@ -5,8 +5,8 @@ Package {
     version: "0.1.0"
     entry: "studio.main"
     // The network is used by two modes only, `blood-vn --find-assets` and `blood-vn --read-up`,
-    // which the window starts as second copies of itself: one fetches a story's pictures and
-    // sounds, the other reads up on what a request is about.
+    // which the window starts as second copies of itself: one has a story's pictures drawn and
+    // fetches its sounds, the other reads up on what a request is about.
     caps: [.Fs, .Stdio, .Env, .Process, .Clock, .Net, .Scheduler, .Random]
     deps: [
         Dep { name: "vn" }
@@ -15,6 +15,7 @@ Package {
         // writes files, and its command-line program is what uses the rest.
         Dep { name: "words", caps: [.Fs, .Stdio, .Env, .Clock] }
         Dep { name: "stock", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "paint", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
         Dep { name: "scout" }
         Dep { name: "crawl", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

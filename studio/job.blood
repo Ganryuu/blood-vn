@@ -12,7 +12,8 @@ priv const TIMEOUT_S: u64 = 900
 pub fn look_around(mut s: App) needs { std.sys.Fs, std.sys.Env } {
     s.shelf = scan(s.library)
     s.writers = []
-    for f in agents.installed() { s.writers.push(f.agent.clone()) }
+    for f in agents.installed() { s.writers.push(f.agent.using(s.prefs.models)) }
+    s.artists = agents.installed_artists(s.prefs.models)
     if s.form.writer >= s.writers.len() { s.form.writer = 0 }
 }
 
@@ -37,7 +38,7 @@ pub fn open_story(mut s: App, folder: str) needs { std.sys.Fs } {
         book.show_en = old.show_en
         book.readings = old.readings
     }
-    book.missing = stock.missing(book.story, book.folder)
+    book.missing = lacking(book.story, book.folder)
     s.show(move book)
 }
 
@@ -230,13 +231,13 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
             }
         }
         let folder = job.folder.clone()
-        // The story names the pictures and sounds it wants; they are found before it opens.
+        // The story names the pictures and sounds it wants; they are made and found before it opens.
         let wanted: u64 = match try read_story(folder) {
-            .Ok(story) => stock.missing(story, folder)
+            .Ok(story) => lacking(story, folder)
             .Err(_) => 0
         }
-        if wanted > 0 && s.prefs.find_online && begin_finding_after_writing(mut s, mut running, folder) {
-            job.note = "The story is written. Looking for its pictures and sounds."
+        if wanted > 0 && (s.prefs.draw || s.prefs.find_online) && begin_finding_after_writing(mut s, mut running, folder) {
+            job.note = "The story is written. Getting its pictures and sounds."
             s.writing = .Some(job)
             return
         }
@@ -323,6 +324,38 @@ priv fn keep_x_token(mut s: App) needs { std.sys.Fs } {
     s.x_note = "The token is kept. Recent posts on X are read for the next story."
 }
 
+/// Has the writer whose model the settings show use `name`, or its own choice when that is "".
+/// The artist of the same name is told too. False when it could not be written down.
+priv fn use_model(mut s: App, name: str) -> bool needs { std.sys.Fs } {
+    let id = s.writers[s.model_for].id.clone()
+    if name.is_empty() {
+        let _ = s.prefs.models.remove(id)
+    } else {
+        s.prefs.models.insert(id.clone(), name.clone())
+    }
+    s.writers[s.model_for].model = name.clone()
+    for i in 0..s.artists.len() {
+        if s.artists[i].agent.id == id { s.artists[i].agent.model = name.clone() }
+    }
+    save_prefs(s.prefs_file, s.prefs)
+}
+
+/// Keeps the model typed in the settings.
+priv fn keep_model(mut s: App) needs { std.sys.Fs } {
+    if s.screen != Screen.Settings || s.model_for >= s.writers.len() { return }
+    let name = agents.clean_model(s.model_draft)
+    if name.is_empty() {
+        s.model_note = "That does not look like a model's name: it is one word, such as provider/model."
+        return
+    }
+    if !use_model(mut s, name) {
+        s.model_note = "The settings could not be saved to ${s.prefs_file}."
+        return
+    }
+    s.model_draft = ""
+    s.model_note = "${s.writers[s.model_for].name} uses $name from now on."
+}
+
 /// Applies `msg`, doing whatever it needs of the machine. `Quit` is left to the window loop.
 pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     match msg {
@@ -341,10 +374,25 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
             s.prefs.sound = !s.prefs.sound
             let _ = save_prefs(s.prefs_file, s.prefs)
         }
+        .ToggleDraw => {
+            s.prefs.draw = !s.prefs.draw
+            let _ = save_prefs(s.prefs_file, s.prefs)
+        }
         .ToggleFindOnline => {
             s.prefs.find_online = !s.prefs.find_online
             let _ = save_prefs(s.prefs_file, s.prefs)
         }
+        .Artist(i) => {
+            if i > s.artists.len() { return }
+            s.prefs.artist = if i == 0 { "" } else { s.artists[i - 1].agent.id.clone() }
+            let _ = save_prefs(s.prefs_file, s.prefs)
+        }
+        .SaveModel => keep_model(mut s)
+        .ForgetModel => {
+            if s.model_for >= s.writers.len() { return }
+            s.model_note = if use_model(mut s, "") { "${s.writers[s.model_for].name} chooses its own model again." } else { "The settings could not be saved to ${s.prefs_file}." }
+        }
+
         .Volume(n) => {
             s.prefs.volume = if n > 100 { 100 } else { n }
             let _ = save_prefs(s.prefs_file, s.prefs)
@@ -391,11 +439,11 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
 
 /// Runs a script of key presses, for screenshots and tests. On the home screen: `g` writes the
 /// story in the form, `w` waits for it, `o` and a digit opens that story on the shelf, `h` fills
-/// in the hardest saved words, `m` opens the saved words, `c` opens the settings and `r` turns
-/// them to the page about reading up. In a story:
+/// in the hardest saved words, `m` opens the saved words, `c` opens the settings, `r` turns
+/// them to the page about reading up and `u` to the one about agents. In a story:
 /// `s` and a digit begins
 /// that start, `a` advances, `x` advances to the next choice or the end, `p` and a digit picks
-/// that option, `e` toggles English, `f` cycles readings, `n` finds the story's pictures and
+/// that option, `e` toggles English, `f` cycles readings, `n` gets the story's pictures and
 /// sounds and waits for them, `l` and a number looks up the word at
 /// that character of the line, `k` saves or forgets it, `t` is a click on the stage. On the
 /// words screen: `i` adds the dictionary at the typed path and waits for it. `b` steps back
@@ -419,6 +467,7 @@ pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) 
         if c == 'm' { handle(mut s, Msg.ShowWords, mut running) }
         if c == 'c' { handle(mut s, Msg.ShowSettings, mut running) }
         if c == 'r' { handle(mut s, Msg.SettingsPage(1), mut running) }
+        if c == 'u' { handle(mut s, Msg.SettingsPage(2), mut running) }
         if c == 'k' { handle(mut s, Msg.Keep, mut running) }
         if c == 't' { handle(mut s, Msg.Tap, mut running) }
         if c == 'i' {

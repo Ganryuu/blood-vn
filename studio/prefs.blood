@@ -8,8 +8,16 @@ pub struct Prefs {
     pub freesound_key: str = ""
     /// Whether music and sounds are played.
     pub sound: bool = true
-    /// Whether a new story's pictures and sounds are looked for on the internet. What is sent
-    /// is a few plain words for each, such as "aircraft hangar night".
+    /// Whether a new story's places and characters are drawn, by an artist the reader is signed
+    /// in to. Each picture counts toward their plan with it.
+    pub draw: bool = true
+    /// The id of the agent that draws them. "" for the first that is installed.
+    pub artist: str = ""
+    /// The model each agent uses, by the agent's id, for writing and for drawing. One that is not
+    /// here uses its own choice.
+    pub models: Map<str, str> = Map.new()
+    /// Whether a new story's music and sounds are looked for on the internet. What is sent is a
+    /// few plain words for each, such as "rain window".
     pub find_online: bool = true
     /// How loud, 0 to 100.
     pub volume: u64 = 70
@@ -42,6 +50,12 @@ pub fn load_prefs(file: str) -> Prefs needs { std.sys.Fs } {
     // A file edited by hand may hold anything; only a plain key is kept, shown or sent.
     prefs.freesound_key = clean_key(prefs.freesound_key)
     prefs.x_token = scout.clean_token(prefs.x_token)
+    if agents.find_artist(prefs.artist).is_none() { prefs.artist = "" }
+    let models: Map<str, str> = Map.new()
+    for a in agents.builtin() {
+        if prefs.models.lookup_str(a.id) is .Some(m) && !agents.clean_model(m).is_empty() { models.insert(a.id.clone(), agents.clean_model(m)) }
+    }
+    prefs.models = models
     prefs
 }
 

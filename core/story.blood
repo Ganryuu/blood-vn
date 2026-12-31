@@ -37,6 +37,10 @@ pub struct Character {
     pub name_en: str = ""
     /// Name plate colour, as "#rrggbb".
     pub color: str = ""
+    /// What they look like, in one English sentence, for whoever draws them: age, hair, eyes and
+    /// clothes.
+    @std.Json(omit_empty: true)
+    pub look: str = ""
     /// Voice for text-to-speech, in the form the voice provider uses.
     pub voice: str = ""
     /// Sprite asset for each mood, such as "neutral" -> "aki_neutral".
@@ -262,6 +266,17 @@ pub fn Story.character(s: Story, id: str) -> Option<view Character> {
         if s.cast[i].id == id { return s.cast.get_view(i) }
     }
     .None
+}
+
+/// The ids of the characters some scene brings on stage.
+pub fn Story.on_stage(s: Story) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for sc in s.scenes {
+        for b in sc.beats {
+            if b is .Enter { who, .. } { let _ = out.insert(who.clone()) }
+        }
+    }
+    out
 }
 
 pub fn Story.asset(s: Story, id: str) -> Option<view Asset> {

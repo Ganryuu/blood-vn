@@ -36,9 +36,21 @@ pub enum Msg {
     RemoveDict(u64)
 
     // An open story's pictures and sounds, and the settings.
-    /// Find the pictures and sounds the open story asks for and does not have.
+    /// Draw the pictures and find the sounds the open story asks for and does not have.
     FindAssets
-    /// Turn looking for a new story's pictures and sounds on the internet on or off.
+    /// Turn drawing a new story's places and characters on or off.
+    ToggleDraw
+    /// Who draws: 0 for the first that is installed, then the installed artists in order.
+    Artist(u64)
+    /// Show the model of the writer at this place in the list.
+    ModelFor(u64)
+    /// The name of a model as typed in the settings.
+    Model(str)
+    /// Have that writer use the typed model.
+    SaveModel
+    /// Leave the model to the writer again.
+    ForgetModel
+    /// Turn looking for a new story's music and sounds on the internet on or off.
     ToggleFindOnline
     /// Turn music and sounds on or off.
     ToggleSound
@@ -52,7 +64,7 @@ pub enum Msg {
     SaveKey
     /// Forget the kept key.
     ForgetKey
-    /// Show this page of the settings: 0 for sound and pictures, 1 for reading up.
+    /// Show this page of the settings: 0 for sound and pictures, 1 for reading up, 2 for agents.
     SettingsPage(u64)
     /// Turn reading up on a request's subject before the story is written on or off.
     ToggleReadUp
@@ -104,7 +116,7 @@ pub const LENGTHS: [str; 3] = ["Short", "Medium", "Long"]
 pub const LENGTH_LINES: [u64; 3] = [30, 60, 100]
 
 /// The pages of the settings screen.
-pub const SETTINGS_PAGES: [str; 2] = ["Sound and pictures", "Reading up"]
+pub const SETTINGS_PAGES: [str; 3] = ["Sound and pictures", "Reading up", "Agents"]
 
 /// What the reader has asked for on the home screen.
 pub struct Form {
@@ -204,7 +216,8 @@ pub fn Importing.seconds(i: Importing) -> u64 {
     if i.now_ns > i.began_ns { (i.now_ns - i.began_ns) / 1000000000 } else { 0 }
 }
 
-/// A story's pictures and sounds being found. The work is done by a second copy of this program.
+/// A story's pictures being drawn and its sounds found. The work is done by a second copy of
+/// this program.
 pub struct Finding {
     /// The story's folder.
     pub folder: str
@@ -222,8 +235,8 @@ pub struct Finding {
 /// How far it is, for the reader.
 pub fn Finding.sentence(f: Finding) -> str {
     let lead: str = if f.after_writing { "The story is written. " } else { "" }
-    if f.at == 0 { return "${lead}Looking for its pictures and sounds." }
-    "${lead}Finding its pictures and sounds: ${f.at} of ${f.of}."
+    if f.at == 0 { return "${lead}Getting its pictures and sounds." }
+    "${lead}Getting its pictures and sounds: ${f.at} of ${f.of}."
 }
 
 pub struct App {
@@ -254,6 +267,11 @@ pub struct App {
     /// about the token, such as that it was kept.
     pub x_draft: str = ""
     pub x_note: str = ""
+    /// Whose model the settings show, as an index into `writers`; what is typed for it; and
+    /// something the reader should know about it.
+    pub model_for: u64 = 0
+    pub model_draft: str = ""
+    pub model_note: str = ""
     /// The words that start reading up: this program itself unless a test names a stand-in,
     /// which is handed the same arguments after them.
     pub reader: Option<Vec<str>> = .None
@@ -271,6 +289,8 @@ pub struct App {
     pub shelf: Vec<Entry>
     /// The agents installed on this machine that can write a story.
     pub writers: Vec<agents.Agent>
+    /// The ones that can draw its pictures, in the order they are tried.
+    pub artists: Vec<agents.Artist>
     pub form: Form
     pub writing: Option<Writing>
     pub book: Option<Book>
@@ -283,7 +303,15 @@ pub struct App {
 }
 
 pub fn App.new(library: str) -> App {
-    App { library: library.clone(), shelf: [], writers: [], form: Form {}, writing: .None, book: .None }
+    App { library: library.clone(), shelf: [], writers: [], artists: [], form: Form {}, writing: .None, book: .None }
+}
+
+/// The name of whoever draws the next story's pictures, to begin a sentence with.
+pub fn App.artist_name(s: App) -> str {
+    match agents.choose_artist(s.artists, s.prefs.artist) {
+        .Some(a) => a.agent.name.clone()
+        .None => "An agent"
+    }
 }
 
 /// Whether the form can be sent: there is a request, something to write it, and no job running.
@@ -307,8 +335,9 @@ pub fn App.is_saved(s: App, word: str) -> bool {
 
 /// Applies the messages that change only what the app knows. The ones that need the machine
 /// (`Write`, `Open`, `Tick`, `Cancel`, `Lookup`, `Keep`, `Forget`, `Import`, `RemoveDict`,
-/// `FindAssets`, `ToggleSound`, `ToggleFindOnline`, `ToggleReadUp`, `Volume`, `SaveKey`, `ForgetKey`,
-/// `SaveXToken`, `ForgetXToken` and `Quit`) are left to the caller.
+/// `FindAssets`, `ToggleSound`, `ToggleDraw`, `ToggleFindOnline`, `ToggleReadUp`, `Volume`, `SaveKey`, `ForgetKey`,
+/// `SaveXToken`, `ForgetXToken`, `Artist`, `SaveModel`, `ForgetModel` and `Quit`) are left to the
+/// caller.
 pub fn App.apply(mut s: App, msg: Msg) {
     match msg {
         .Prompt(text) => s.form.prompt = text.clone()
@@ -331,7 +360,16 @@ pub fn App.apply(mut s: App, msg: Msg) {
             s.settings_note = ""
             s.x_draft = ""
             s.x_note = ""
+            s.model_draft = ""
+            s.model_note = ""
         }
+        .ModelFor(i) => {
+            if i >= s.writers.len() { return }
+            s.model_for = i
+            s.model_draft = ""
+            s.model_note = ""
+        }
+        .Model(text) => s.model_draft = text.clone()
         .SettingsPage(i) => if s.screen == Screen.Settings && i < SETTINGS_PAGES.len() { s.settings_page = i }
         .Key(text) => s.key_draft = text.clone()
         .XToken(text) => s.x_draft = text.clone()

@@ -401,6 +401,27 @@ pub fn commons_info_url(titles: Vec<str>) -> str {
     "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiurlwidth=1920&iiextmetadatafilter=LicenseShortName%7CArtist%7CObjectName&titles=${encode(std.text.join(titles, "|"))}"
 }
 
+/// The longest address Commons is asked with, in bytes: what the crawler that fetches for the
+/// app will send. Twelve long names, or a few in Chinese or Japanese, do not fit in one.
+priv const COMMONS_URL_MOST: u64 = 2048
+
+/// The addresses that ask Commons about all of `titles`, in order, each with as many as fit.
+pub fn commons_info_urls(titles: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let batch: Vec<str> = []
+    for t in titles {
+        let more = batch.clone()
+        more.push(t.clone())
+        if !batch.is_empty() && commons_info_url(more).len() > COMMONS_URL_MOST {
+            out.push(commons_info_url(batch))
+            more = [t.clone()]
+        }
+        batch = more
+    }
+    if !batch.is_empty() { out.push(commons_info_url(batch)) }
+    out
+}
+
 @derive(std.Json)
 priv struct CommonsValue {
     value: Option<str> = .None

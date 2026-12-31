@@ -1,0 +1,201 @@
+namespace paint
+
+/// A story with a photograph that was found, a background that was made for it, one that is
+/// missing, two characters who come on stage (one with no "look") and one who is only heard.
+priv const STORY: str = r#"{
+  "format": 1, "title": "{夜|よる}", "level": "N4", "synopsis": "Two friends wait for a train.",
+  "cast": [
+    {"id": "aki", "name": "アキ", "name_en": "Aki", "look": "a boy of seventeen with a red scarf"},
+    {"id": "koma", "name": "コマ", "name_en": "Koma"},
+    {"id": "voice", "name": "{声|こえ}", "name_en": "Voice"}
+  ],
+  "assets": [
+    {"id": "bg_found", "kind": "background", "path": "assets/bg/bg_found.jpg", "wanted": "a small station at night", "source": "https://commons.wikimedia.org/wiki/File:X.jpg", "license": "CC0 1.0", "author": "X", "title": "X"},
+    {"id": "bg_made", "kind": "background", "path": "assets/bg/bg_made.jpg", "source": "made for this story", "license": "CC0"},
+    {"id": "bg_gone", "kind": "background", "path": "assets/bg/bg_gone.jpg", "wanted": "a snowy platform"},
+    {"id": "bgm", "kind": "music", "path": "assets/music/bgm.ogg", "wanted": "calm piano", "search": "calm piano"}
+  ],
+  "starts": [{"id": "s", "scene": "one"}],
+  "scenes": [{"id": "one", "beats": [
+    {"do": "bg", "asset": "bg_found"},
+    {"do": "enter", "who": "aki", "at": "left"}, {"do": "enter", "who": "koma", "at": "right"},
+    {"do": "narrate", "text": "コマは{小|ちい}さい。", "en": "Koma is a small robot."},
+    {"do": "say", "who": "koma", "text": "まだ？", "en": "Not yet?"},
+    {"do": "say", "who": "voice", "text": "{電車|でんしゃ}が{来|き}ます。", "en": "The train is coming."}
+  ], "next": {"kind": "end", "ending": "e"}}],
+  "endings": [{"id": "e", "title": "{終|お}わり"}]
+}"#
+
+priv fn seed(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(folder, "assets/bg"))?
+    std.sys.write_text(std.path.join(folder, "story.json"), STORY)?
+    std.sys.write_text(std.path.join(folder, "assets/bg/bg_found.jpg"), "a photograph")?
+    std.sys.write_text(std.path.join(folder, "assets/bg/bg_made.jpg"), "made by hand")?
+}
+
+/// A `w` by `h` picture of `behind` with a red block in it, `left` to `right` across and from
+/// `top` to its foot. The block has a green hole in it, and a column at its left edge that is
+/// half red and half what is behind.
+priv fn drawn(w: u32, h: u32, behind: (u8, u8, u8), left: u32, right: u32, top: u32) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let inside = x >= left && x < right && y >= top
+            let hole = x >= left + 30 && x < left + 50 && y >= top + 60 && y < top + 90
+            let (r, g, b): (u8, u8, u8) = if inside && !hole { (200, 30, 40) } else { behind }
+            if inside && x == left {
+                pixels.push(((r.to_u32() + behind.0.to_u32()) / 2).to_u8())
+                pixels.push(142)
+                pixels.push(20)
+            } else {
+                pixels.push(r)
+                pixels.push(g)
+                pixels.push(b)
+            }
+            pixels.push(255)
+        }
+    }
+    image.png_encode(image.Image { w, h, pixels: move pixels })?
+}
+
+priv const GREEN: (u8, u8, u8) = (0, 255, 0)
+
+priv fn alpha_at(i: image.Image, x: u64, y: u64) -> u8 { i.pixels[(y * i.w.to_u64() + x) * 4 + 3] }
+
+test "a character is cut out of the green, holes and all, and stands on the foot of a figure's canvas" {
+    // 100 wide and 200 tall: scaled to 600 by 1200, 100 in from each side.
+    let png = cut_out(drawn(300, 300, GREEN, 100, 200, 100)?)?
+    let f = image.decode(png, image.Caps.default())?
+    assert f.w == FIGURE_W && f.h == FIGURE_H
+    assert alpha_at(f, 0, 0) == 0 && alpha_at(f, 799, 1199) == 0 && alpha_at(f, 50, 600) == 0
+    // The block reaches the top and the foot.
+    assert alpha_at(f, 600, 5) == 255 && alpha_at(f, 600, 1195) == 255
+    // Through the hole the place behind will show.
+    assert alpha_at(f, 340, 450) == 0
+    let at = (600 * 800 + 600) * 4
+    assert f.pixels[at] == 200 && f.pixels[at + 1] == 30 && f.pixels[at + 2] == 40
+    // No pixel that can be seen is green: the edge gave up the green that was mixed into it.
+    for i in 0..(800 * 1200u64) {
+        if f.pixels[i * 4 + 3] < 24 { continue }
+        assert f.pixels[i * 4 + 1] <= f.pixels[i * 4]
+    }
+}
+
+test "a picture that is not one character on green is refused, in words" {
+    assert (try cut_out(drawn(300, 300, (240, 240, 240), 100, 200, 100)?)) == .Err(Spoiled { why: "the character is not on the plain green that was asked for" })
+    assert (try cut_out(drawn(300, 300, GREEN, 0, 0, 300)?)) == .Err(Spoiled { why: "there is nobody in it" })
+    assert (try cut_out(std.bytes.of_str("not a picture"))) is .Err(_)
+}
+
+@tag("property")
+test "whatever an artist saved, cutting it out gives a figure or a reason" {
+    let good = drawn(96, 96, GREEN, 30, 70, 20)?
+    verify.property(name: "cut_out", trials: 60) { mut t =>
+        let bytes = good.clone()
+        for _ in 0..(1 + t.pick(4)) {
+            let at = t.pick(bytes.len())
+            bytes[at] = t.pick(256).to_u8()
+        }
+        if t.pick(4) == 0 { bytes.truncate(t.pick(bytes.len())) }
+        match try cut_out(bytes) {
+            .Ok(png) => (try image.decode(png, image.Caps.default())) is .Ok(f) && f.w == FIGURE_W && f.h == FIGURE_H
+            .Err(Spoiled { why }) => !why.is_empty()
+        }
+    }
+}
+
+test "what is drawn: missing places, photographs that were found, and whoever comes on stage" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let jobs = todo(vn.story.from_json(STORY)?, folder)
+        let ids: Vec<str> = []
+        for j in jobs { ids.push(j.id.clone()) }
+        // Not the one made for the story, not the music, and not the voice nobody sees.
+        assert ids == ["bg_found", "bg_gone", "sprite_aki", "sprite_koma"]
+        assert jobs[0].picture.contains("a small station at night") && jobs[2].picture.contains("a boy of seventeen with a red scarf")
+        // One with no look is drawn from what the story says of them.
+        assert jobs[3].picture.contains("Two friends wait for a train.") && jobs[3].picture.contains("Koma is a small robot.") && jobs[3].picture.contains("Koma: Not yet?")
+        // Every picture is asked for in the same style.
+        for j in jobs { assert j.picture.contains(STYLE) }
+    }
+}
+
+/// A figure as an agent with no image tool draws one, with words around it.
+priv const BY_HAND: str = r##"Here it is:
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c03040"/><stop offset="1" stop-color="#802030"/></linearGradient></defs>
+<path d="M300 1200 C300 700 250 300 400 200 C550 300 500 700 500 1200 Z" fill="url(#g)" stroke="#401018" stroke-width="4"/>
+</svg>
+```"##
+
+test "a figure drawn by hand is cut out like a painted one, on the green or on nothing" {
+    let on_green = BY_HAND.replace("<path", "<rect width=\"800\" height=\"1200\" fill=\"#00FF00\"/><path")
+    for reply in [BY_HAND.clone(), on_green] {
+        let f = image.decode(cut_out(from_svg(reply, .Person)?)?, image.Caps.default())?
+        assert f.w == FIGURE_W && f.h == FIGURE_H
+        // Clear beside the figure and solid in it, up to its head and down to its foot.
+        assert alpha_at(f, 20, 100) == 0 && alpha_at(f, 400, 600) == 255 && alpha_at(f, 400, 1195) == 255
+        let at = (600 * 800 + 400) * 4
+        assert f.pixels[at] > 120 && f.pixels[at + 1] < 60
+    }
+    // A place fills the stage's shape, and can be kept as one.
+    let (_, w, h) = stock.backdrop(from_svg(BY_HAND, .Place)?)?
+    assert w == 1600 && h == 900
+}
+
+test "a reply with no whole drawing in it is refused, in words" {
+    assert (try from_svg("I cannot draw.", .Place)) == .Err(Spoiled { why: "it answered without a drawing" })
+    assert (try from_svg("<svg viewBox=\"0 0 1600 900\"><path d=\"M0 0", .Place)) == .Err(Spoiled { why: "its drawing stops half way" })
+    assert (try from_svg("</svg> <svg>", .Place)) == .Err(Spoiled { why: "its drawing stops half way" })
+    assert (try from_svg("<svg viewBox=\"0 0 1600 900\"></svg>", .Place)) == .Err(Spoiled { why: "there is nothing in its drawing" })
+}
+
+@tag("property")
+test "whatever an agent replies, it is a picture or a reason" {
+    verify.property(name: "from_svg", trials: 60) { mut t =>
+        let reply: Vec<u8> = []
+        for i in 0..BY_HAND.len() { reply.push(BY_HAND.byte(i)) }
+        for _ in 0..(1 + t.pick(6)) {
+            let at = t.pick(reply.len())
+            reply[at] = (32 + t.pick(95)).to_u8()
+        }
+        let text = std.text.from_utf8(reply) ?? ""
+        match try from_svg(text, .Person) {
+            .Ok(png) => (try image.decode(png, image.Caps.default())) is .Ok(f) && f.w == FIGURE_W && f.h == FIGURE_H
+            .Err(Spoiled { why }) => !why.is_empty()
+        }
+    }
+}
+
+test "a picture that is kept joins the story, and what was said of the old one goes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let jobs = todo(vn.story.from_json(STORY)?, folder)
+        keep(folder, jobs[0], drawn(1600, 900, (20, 30, 60), 700, 900, 300)?, "Codex")?
+        keep(folder, jobs[2], drawn(300, 300, GREEN, 100, 200, 100)?, "Codex")?
+        // One that will not do changes nothing.
+        assert (try keep(folder, jobs[3], drawn(300, 300, (9, 9, 9), 100, 200, 100)?, "Codex")) is .Err(_)
+
+        let s = stock.load_story(folder)?
+        let bg = s.asset("bg_found") ?? fail std.NotFound {}
+        assert bg.path == "assets/bg/bg_found.jpg" && bg.source == SOURCE && bg.author == "Codex" && bg.license == "" && bg.title == ""
+        assert image.decode(std.sys.Fs.read(std.path.join(folder, bg.path))?, image.Caps.default())?.w == 1600
+        let aki = s.character("aki") ?? fail std.NotFound {}
+        assert aki.sprites.lookup_str("neutral") == .Some("sprite_aki")
+        let figure = s.asset("sprite_aki") ?? fail std.NotFound {}
+        assert figure.kind == "sprite" && figure.path == "assets/sprite/sprite_aki.png"
+        assert vn.story.check(s, vn.jp.Kanji.standard()).ok
+        assert std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?.contains("- bg_found by Codex, drawn for this story")
+
+        // What is left to draw is what was not kept.
+        let left = todo(s, folder)
+        assert left.len() == 2 && left[0].id == "bg_gone" && left[1].id == "sprite_koma"
+    }
+}

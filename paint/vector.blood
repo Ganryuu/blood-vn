@@ -1,0 +1,44 @@
+/// Making a picture out of an artist's reply that holds an SVG document.
+namespace paint
+
+/// The longest drawing that is read. The ones agents have made were 7 to 13 thousand bytes.
+priv const MOST_BYTES: u64 = 1000000
+
+/// The SVG document in `reply`, without whatever was said around it.
+priv fn svg_of(reply: str) -> str fails { Spoiled } {
+    let from = reply.find("<svg") catch {
+        std.NotFound { .. } => fail Spoiled { why: "it answered without a drawing" }
+    }
+    let to = std.text.rfind(reply, "</svg>") catch {
+        std.NotFound { .. } => fail Spoiled { why: "its drawing stops half way" }
+    }
+    if to < from { fail Spoiled { why: "its drawing stops half way" } }
+    if to - from > MOST_BYTES { fail Spoiled { why: "its drawing is too long to read" } }
+    reply[from..(to + 6)].clone()
+}
+
+/// Whether every pixel is the same colour.
+priv fn is_blank(px: [u8]) -> bool {
+    for i in 4..px.len() {
+        if px[i] != px[i - 4] { return false }
+    }
+    true
+}
+
+/// The drawing in `reply` as a PNG the size of what it is for, ready for `keep`.
+pub fn from_svg(reply: str, subject: Subject) -> Vec<u8> fails { Spoiled } {
+    let text = svg_of(reply)?
+    // Behind a character that was drawn on nothing, the green they are cut out of.
+    let (w, h, behind): (u32, u32, svg.Rgba8) = match subject {
+        .Place => (1600, 900, svg.rgba(255, 255, 255, 255))
+        .Person => (FIGURE_W, FIGURE_H, svg.rgba(0, 255, 0, 255))
+    }
+    let drawn = svg.render_with_background(std.bytes.of_str(text), w.to_u64(), h.to_u64(), behind) catch {
+        e => fail Spoiled { why: "its drawing could not be rendered (${svg.error_message(e)})" }
+    }
+    if is_blank(drawn.pixels) { fail Spoiled { why: "there is nothing in its drawing" } }
+    let svg.Surface { width, height, pixels } = move drawn
+    image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels }) catch {
+        e => fail Spoiled { why: "its drawing could not be written as a PNG ($e)" }
+    }
+}

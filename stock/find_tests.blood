@@ -143,6 +143,26 @@ test "a Commons search asks for pictures" {
     assert info.contains("iiurlwidth=1920") && info.contains("formatversion=2")
 }
 
+test "files with long names are asked about in several addresses, none too long to send and none left out" {
+    // Written out, each of these letters is nine bytes of address, as in the names that a search
+    // for a road tunnel gave: twelve of them made one address the crawler refused.
+    let names: Vec<str> = []
+    for i in 0..12 { names.push("File:深圳 鹽田區 大梅沙 鹽梅路 隧道 夜景 $i.jpg") }
+    let urls = commons_info_urls(names)
+    assert urls.len() > 1
+    let asked: str = ""
+    for u in urls {
+        assert u.len() <= COMMONS_URL_MOST
+        let at = u.find("&titles=")?
+        if !asked.is_empty() { asked.push("%7C") }
+        asked.push(u[(at + 8)..])
+    }
+    assert asked == encode(std.text.join(names, "|"))
+    // Short names still go together, and no names ask nothing.
+    assert commons_info_urls(["File:Hangar 11.jpg", "File:A & B.jpg"]).len() == 1
+    assert commons_info_urls([]).is_empty()
+}
+
 /// A Commons search answer cut down from a real one.
 priv const COMMONS_HITS: str = r#"{"pages":[
 {"id":163221338,"key":"File:A_Nimitz_Sailor_Observes_the_Night_Sky_From_the_Hangar_Bay_(8842115).jpg","title":"File:A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115).jpg","excerpt":"Domain","matched_title":null,"anchor":null,"description":null,"thumbnail":{"mimetype":"image/jpeg","width":60,"height":40,"duration":null,"url":"//upload.wikimedia.org/x.jpg"}},

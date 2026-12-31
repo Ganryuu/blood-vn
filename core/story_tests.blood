@@ -6,7 +6,7 @@ pub fn tiny_json() -> str {
   "title": "{最後|さいご}の{出撃|しゅつげき}",
   "level": "N4",
   "cast": [
-    {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75", "sprites": {"neutral": "rin_neutral"}},
+    {"id": "rin", "name": "リン", "name_en": "Rin", "color": "#e06c75", "look": "a woman of twenty with short black hair and an olive flight suit", "sprites": {"neutral": "rin_neutral"}},
     {"id": "kai", "name": "カイ", "name_en": "Kai"}
   ],
   "assets": [

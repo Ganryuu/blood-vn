@@ -1,7 +1,8 @@
-/// The terminal agents this knows how to run without a person at the keyboard.
+/// Running a terminal agent without a person at the keyboard.
 ///
-/// An agent is a program and its arguments, so adding one is adding a row: nothing here is
-/// specific to any of them.
+/// An agent is a program and its arguments; nothing here is specific to any of them. Each has a
+/// file of its own (`claude.blood`, `codex.blood`...) with how it is run and, when it can draw,
+/// what it is told; adding one is adding a file and a line to `builtin`.
 namespace agents
 
 pub struct Agent {
@@ -10,8 +11,15 @@ pub struct Agent {
     pub name: str
     /// The program to look for on PATH.
     pub program: str
-    /// Its arguments. `{prompt}` becomes the prompt and `{dir}` the folder it works in.
+    /// Its arguments. `{prompt}` becomes the prompt, `{dir}` the folder it works in, and
+    /// `{model}` the flag and the name of the model to use, or nothing when none is chosen.
     pub args: Vec<str>
+    /// The flag that chooses a model: "--model".
+    pub model_flag: str = ""
+    /// The model the reader chose for it. "" leaves the choice to the agent.
+    pub model: str = ""
+    /// Where a reader finds the names of its models.
+    pub model_help: str = ""
     /// How the arguments are known: "checked" against the tool's own help on a machine that has
     /// it, or "docs" when they come from its documentation and have not been run.
     pub basis: str
@@ -21,45 +29,7 @@ pub struct Agent {
 
 /// The agents known out of the box, in the order they are tried.
 pub fn builtin() -> Vec<Agent> {
-    [
-        Agent {
-            id: "claude"
-            name: "Claude Code"
-            program: "claude"
-            // No tools: writing a story needs none, and it keeps the run quick and contained.
-            args: ["-p", "{prompt}", "--output-format", "text", "--tools", "", "--no-session-persistence"]
-            basis: "checked"
-        }
-        Agent {
-            id: "opencode"
-            name: "OpenCode"
-            program: "opencode"
-            args: ["run", "--dir", "{dir}", "{prompt}"]
-            basis: "checked"
-        }
-        Agent {
-            id: "codex"
-            name: "Codex"
-            program: "codex"
-            args: ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "{prompt}"]
-            basis: "checked"
-        }
-        Agent {
-            id: "agy"
-            name: "Antigravity"
-            program: "agy"
-            args: ["-p", "{prompt}"]
-            basis: "docs"
-            note: "some versions print nothing unless they run in a terminal"
-        }
-        Agent {
-            id: "hermes"
-            name: "Hermes Agent"
-            program: "hermes"
-            args: ["chat", "-q", "{prompt}", "-Q", "--oneshot"]
-            basis: "docs"
-        }
-    ]
+    [claude(), opencode(), codex(), antigravity(), hermes()]
 }
 
 pub fn find(id: str) -> Option<Agent> {
@@ -69,7 +39,29 @@ pub fn find(id: str) -> Option<Agent> {
     .None
 }
 
-/// The arguments with `{prompt}` and `{dir}` filled in.
+/// A model's name as it is typed or read from a file, or "" when it cannot be one. It becomes an
+/// argument of a program, so it may not look like a flag.
+pub fn clean_model(typed: str) -> str {
+    let t: str = typed.trim().clone()
+    if t.len() > 100 || t.starts_with("-") { return "" }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !plain && !(c == '-' || c == '_' || c == '.' || c == '/' || c == ':' || c == '@') { return "" }
+    }
+    t
+}
+
+/// The agent, using the model that `models` has under its id.
+pub fn Agent.using(a: Agent, models: Map<str, str>) -> Agent {
+    let named: str = match models.lookup_str(a.id) {
+        .Some(m) => clean_model(m)
+        .None => ""
+    }
+    Agent { model: named, ..a.clone() }
+}
+
+/// The arguments with `{prompt}`, `{dir}` and `{model}` filled in.
 pub fn Agent.fill(a: Agent, prompt: str, dir: str) -> Vec<str> {
     let out: Vec<str> = []
     for arg in a.args {
@@ -77,6 +69,11 @@ pub fn Agent.fill(a: Agent, prompt: str, dir: str) -> Vec<str> {
             out.push(prompt.clone())
         } else if arg == "{dir}" {
             out.push(dir.clone())
+        } else if arg == "{model}" {
+            if !a.model.is_empty() {
+                out.push(a.model_flag.clone())
+                out.push(a.model.clone())
+            }
         } else {
             out.push(arg.clone())
         }
@@ -168,6 +165,16 @@ pub struct Running {
 /// Starts `agent` on `prompt`, working in `dir`, and returns at once. `dir` may be written from
 /// where this program runs; the agent is given it whole.
 pub fn start(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> Running needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    launch(agent, prompt, dir, timeout_s, true)?
+}
+
+/// Like `start`, for a program that is itself a child: the agent stays in this program's process
+/// group, so whoever stops this program stops the agent with it.
+pub fn start_within(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> Running needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    launch(agent, prompt, dir, timeout_s, false)?
+}
+
+priv fn launch(agent: Agent, prompt: str, dir: str, timeout_s: u64, own_group: bool) -> Running needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     if prompt.len() > MAX_PROMPT {
         fail Failed { agent: agent.id.clone(), why: "the prompt is ${prompt.len()} bytes, too long to pass as one argument" }
     }
@@ -176,7 +183,7 @@ pub fn start(agent: Agent, prompt: str, dir: str, timeout_s: u64) -> Running nee
     cmd.args = agent.fill(prompt, folder)
     cmd.cwd = folder
     cmd.timeout_ns = timeout_s * 1000000000
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { own_group, ..std.sys.SpawnOptions.piped() }) catch {
         std.sys.IoError { .. } => fail Failed { agent: agent.id.clone(), why: "`${agent.program}` could not be started" }
     }
     // Nothing is typed to it. Left open, some agents wait for input that never comes.

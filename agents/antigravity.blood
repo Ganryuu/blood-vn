@@ -1,0 +1,97 @@
+/// Antigravity: how it is run to write, and to draw with the image tool it has built in.
+namespace agents
+
+priv fn antigravity() -> Agent {
+    Agent {
+        id: "agy"
+        name: "Antigravity"
+        program: "agy"
+        args: ["-p", "{prompt}", "{model}"]
+        model_flag: "--model"
+        model_help: "`agy models` lists the names."
+        basis: "checked"
+    }
+}
+
+/// Run like this it may neither write files nor start programs: it asks, and with nobody there
+/// the answer is no. It needs neither. The image tool leaves the picture in the folder
+/// Antigravity keeps for the conversation, and the reply, as JSON, says which conversation.
+priv fn antigravity_artist() -> Artist {
+    let base = antigravity()
+    base.args = ["-p", "{prompt}", "--output-format", "json", "{model}"]
+    Artist {
+        agent: base
+        gives: .Kept
+        how: "Use your built-in image generation tool, once, to make the picture described below, and wait until it has been made. Do not draw it with code. Do not copy, save, change or check the picture afterwards: it is collected from where the tool puts it. Read no files, run no commands and look nothing up."
+        last: "When the picture has been made, reply with the one word: done"
+        note: "It paints with its image tool. Each picture counts toward your Antigravity plan."
+    }
+}
+
+/// What Antigravity prints with `--output-format json`, as far as it is needed.
+@derive(std.Json)
+priv struct PrintReply {
+    conversation_id: str = ""
+    response: str = ""
+}
+
+/// Whether `id` can only be the name of one folder: it goes into a path.
+priv fn plain_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 80 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+/// The time in a picture's name, as in `room_1798644646284.jpg`: the digits before the dot.
+/// 0 when it has none.
+priv fn stamp(name: str) -> u64 {
+    let dot = std.text.rfind(name, ".") catch {
+        std.NotFound { .. } => return 0
+    }
+    let from = dot
+    while from > 0 && name.byte(from - 1) >= '0' && name.byte(from - 1) <= '9' { from -= 1 }
+    std.num.parse_u64(name[from..dot]) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+/// The first `limit` bytes of `text`, with no letter cut in half.
+priv fn opening(text: str, limit: u64) -> str {
+    let t = text.trim()
+    if t.len() <= limit { return t.clone() }
+    let to = t.floor_char_boundary(limit)
+    "${t[0..to]}…"
+}
+
+/// The picture made in the conversation that `reply` names, from `store`, the folder with one
+/// folder for each conversation. The last one when there are several.
+priv fn picture_in(store: str, reply: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    let said = std.json.decode<PrintReply>(reply.trim()) catch {
+        std.json.Bad { .. } => fail Failed { agent: "agy", why: "Antigravity's answer could not be read" }
+    }
+    if !plain_id(said.conversation_id) { fail Failed { agent: "agy", why: "Antigravity did not say where the picture is" } }
+    let folder = std.path.join(store, said.conversation_id)
+    let listed = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { .. } => fail Failed { agent: "agy", why: "Antigravity's folder for the picture could not be read" }
+    }
+    let best: str = ""
+    for e in listed {
+        let low = e.name.lower()
+        if !(low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".png")) { continue }
+        if best.is_empty() || stamp(e.name) > stamp(best) { best = e.name.clone() }
+    }
+    if best.is_empty() { fail Failed { agent: "agy", why: "Antigravity answered but made no picture: ${opening(said.response, 200)}" } }
+    std.sys.Fs.read(std.path.join(folder, best)) catch {
+        std.sys.IoError { .. } => fail Failed { agent: "agy", why: "Antigravity's picture could not be read" }
+    }
+}
+
+/// The picture an artist that `Gives.Kept` made, found by its `reply`.
+pub fn kept_picture(reply: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    picture_in(std.path.join(home, ".gemini/antigravity-cli/brain"), reply)?
+}

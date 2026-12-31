@@ -1,0 +1,24 @@
+/// OpenCode: how it is run to write, and to draw by hand, since it has no image tool.
+namespace agents
+
+priv fn opencode() -> Agent {
+    Agent {
+        id: "opencode"
+        name: "OpenCode"
+        program: "opencode"
+        args: ["run", "--dir", "{dir}", "{model}", "{prompt}"]
+        model_flag: "--model"
+        model_help: "Written provider/model; `opencode models` lists yours."
+        basis: "checked"
+    }
+}
+
+priv fn opencode_artist() -> Artist {
+    Artist {
+        agent: opencode()
+        gives: .Svg
+        how: BY_HAND
+        last: BY_HAND_LAST
+        note: "It has no image tool, so it draws by hand, in shapes. How well depends on the model you choose for it, and what it costs on your provider."
+    }
+}

@@ -55,14 +55,30 @@ switch for it is on the second page of **Settings**. [`scout/README.md`](scout/R
 the details, and what it will not do: X's pages cannot be read without signing in, so they are
 not tried.
 
-**Pictures and sounds** are found when a story has been written. The story names each
-background, track and sound it wants and gives a few plain words to look for it by; the app then
-searches for freely licensed files and puts them in the story's folder, with who made each and
-under what licence in the story itself and in a `CREDITS.md` beside it. A story that is missing
-some says so on its title page, with a **Find them** button.
+**Pictures and sounds** are made and found when a story has been written. The story describes
+each place and each character, and names the music and sounds it wants. Where each came from is
+kept in the story itself and in a `CREDITS.md` beside it. A story that is missing some says so on
+its title page, with a **Get them** button; a story from before characters were drawn, or one
+whose backgrounds are photographs, has them drawn the same way.
 
-- Pictures come from [Wikimedia Commons](https://commons.wikimedia.org) and need nothing from
-  you. Each is cut to 16:9 and saved as a JPEG no larger than 1920 by 1080.
+- Places and characters are drawn by a terminal agent you have, all in one anime
+  style, four at a time. It has to be installed and signed in, and each picture counts toward
+  your own plan with it: a story needs about eight. Without one the story still opens, with plain
+  stages and a coloured card for each character. **Settings** has a switch that turns drawing off.
+  What the agent is given is the description of each picture and nothing else of yours.
+  Unless you choose one on the **Agents** page of **Settings**, the first of these that is
+  installed draws:
+
+  | Agent | How it draws |
+  |---|---|
+  | Codex | paints with its image tool |
+  | Antigravity (`agy`) | paints with its image tool |
+  | Claude Code | by hand, as an SVG drawing the app renders: simpler than a painted picture |
+  | OpenCode | the same; how well depends on the model you choose for it |
+
+  The same page sets the model each agent writes and draws with. How each one is run and what it
+  is told is in a file of its own in `agents/`; the style and what a picture shows are in
+  `paint/jobs.blood`, the same for all of them.
 - Sounds and music come from [Freesound](https://freesound.org), with your own key. A key is
   free: sign in, open <https://freesound.org/apiv2/apply>, name an application (any name), and
   paste what it shows as "Client secret/Api key" into **Settings** on the home screen. It is kept
@@ -70,8 +86,8 @@ some says so on its title page, with a **Find them** button.
   nowhere else. Without a key about ten sounds a day can be found, through
   [Openverse](https://openverse.org), which lists Freesound's sounds but answers a caller with
   no key of its own only ten searches a day.
-- All that is sent to these services is the search words, such as "aircraft hangar night".
-  **Settings** has a switch that turns the search off.
+- All that is sent to these services is the search words, such as "rain window". **Settings**
+  has a switch that turns the search off.
 
 **Sound** is played by the player your desktop already has: the first found of `pw-play`
 (PipeWire), `paplay` (PulseAudio), `ffplay`, `mpv`, `gst-play-1.0` and `aplay` (WAV only). To use
@@ -98,7 +114,8 @@ bin/blood-vn-cli check fixtures/last-sky     # check a story
 bin/blood-vn-cli play fixtures/last-sky      # read it in the terminal
 bin/blood-vn-cli agents                      # which terminal agents can write stories here
 bin/blood-vn-cli new stories/my-story "a sad story about giant robots" --level N4 --agent claude
-bin/blood-vn --find-assets stories/my-story  # fetch the pictures and sounds it asks for, no window
+bin/blood-vn --find-assets stories/my-story  # draw its pictures and find its sounds, no window
+bin/blood-vn --find-assets stories/my-story --artist claude  # the same, drawn by Claude Code
 bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # what would be read first
 ```
 
@@ -107,7 +124,7 @@ bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # 
 | Folder | Package | What it is |
 |---|---|---|
 | `core/` | `vn` | The engine, with no host access: story format, Japanese text, checker, player, and the loop that has an agent write a story |
-| `agents/` | `agents` | Runs terminal agents (Claude Code, OpenCode, Codex, Antigravity, Hermes) with no person at the keyboard |
+| `agents/` | `agents` | Runs terminal agents (Claude Code, OpenCode, Codex, Antigravity, Hermes) with no person at the keyboard; one file for each, with how it is run and how it is told to draw |
 | `studio/` | `studio` | The app, on Blood's `ui` toolkit: library, new-story form, the stage a story plays on, click-to-look-up and the saved words |
 | `cli/` | `vncli` | The command-line tool |
 | `crawl/` | `crawl` | Web crawler: finds pages, media and licence hints, politely |
@@ -117,18 +134,19 @@ bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # 
 | `tools/` | `tools` | One MCP server that gives all four to any terminal agent |
 | `stock/` | `stock` | Finds the pictures and sounds a story asks for among freely licensed ones, and writes down where each came from |
 | `scout/` | `scout` | Reads up on what a request is about before the story is written: Wikipedia, recent posts on X and Mastodon, and the links in it |
+| `paint/` | `paint` | What to ask an artist for so that a story's places and characters look like one work, and cutting the characters out to stand on the stage |
 | `measure/` | `measure` | The measuring harness: makes the test inputs, runs the built tools and ffmpeg from outside, and prints the numbers in the package READMEs |
 | `fixtures/` | | The story the tests, measurements and examples use: a `story.json` and its `assets/`. The app does not list it |
 
 ## Tests
 
-Every check is a Blood `test` block run by `blood test` (548 of them); nothing drives the app
+Every check is a Blood `test` block run by `blood test` (567 of them); nothing drives the app
 from outside. `blood check && blood lint` is the gate before a change is done.
 
 | What | How Blood does it | Where |
 |---|---|---|
 | Examples | `test "..." { assert ... }`, with `std.test.TempDir` and `MemFs` for files | every `*_tests.blood` |
-| Any input, not just the examples | `verify.property` draws inputs from a tape and shrinks a failure to the smallest one | each package's `props_tests.blood` (40 properties) |
+| Any input, not just the examples | `verify.property` draws inputs from a tape and shrinks a failure to the smallest one | each package's `props_tests.blood` (41 properties) |
 | Whole stories | playback as a `verify.Model`, walked to the end: no reader stuck, every run ends, every scene and ending reached | `core/routes_tests.blood` |
 | Screens | clicks and keys through the real drawing code in a `ui.Scene`; the toolkit's own layout checker | `studio/view_tests.blood`, `studio/read_view_tests.blood` |
 | What is drawn | the frame a headless window is handed; pixels read back from an offscreen window | `studio/frame_tests.blood` |
@@ -181,8 +199,8 @@ desktop machine (Ryzen 7 7700X), each re-run after the packages were finished:
 | The app's own tool | `blood-vn-cli check` on a full story: about 1 ms, 2.8 MB. | |
 
 The desktop app is built on them: a click on a word looks it up through `words`, and a new
-story's pictures and sounds are fetched with `crawl`, cut to size with `pix`, and chosen by
-`stock`.
+story's sounds are chosen by `stock` and fetched with `crawl`, and its pictures are asked for and
+made ready by `paint`, with `pix`.
 
 ## Notes on Blood
 

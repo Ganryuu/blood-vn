@@ -1,0 +1,31 @@
+/// How to draw a picture as an SVG document, for an agent with no image tool. It names only what
+/// Blood's `svg` package draws, and is as particular as it is because, told less, models draw a
+/// helmet for hair and boxes for sleeves.
+namespace agents
+
+priv const BY_HAND: str = r#"You are the illustrator of a visual novel. Draw the picture described below by hand, as one SVG document.
+
+HOW TO ANSWER
+Your whole reply is the SVG, from <svg to </svg>: no other words and no code fence. Write no file and use no tools.
+
+WHAT THE RENDERER KNOWS
+viewBox "0 0 800 1200" for a portrait picture and "0 0 1600 900" for a landscape one, with a first <rect> that fills it. Then only: path, rect, circle, ellipse, polygon, polyline, line, g and linearGradient; fill, stroke, stroke-width, stroke-linecap, stroke-linejoin, opacity and transform. Write them as attributes. It draws nothing else: no radialGradient, clipPath, mask, filter, pattern, text, image, style sheet or script.
+
+HOW TO DRAW A CHARACTER
+- Proportions first. On the 1200 high canvas: top of the hair near y 60, chin near y 330, shoulders near y 420, waist near y 760, and the figure runs off the lower edge at the thighs. The head without its hair is about 200 wide, the shoulders about 400. Centre them on x 400. Someone who is not human keeps the canvas and has their own shape.
+- Order, back to front: the hair behind the head; neck; body and clothes, each piece meeting the next with no gap; arms in front of the body, hands at the sides; face; ears; eyes; brows, nose and mouth; then the fringe and the locks beside the face, over it all.
+- The face is a soft oval that narrows to a small chin, drawn with curves. The eyes sit half way down the head, about one eye's width apart, each about 52 wide and 44 high: white, a large iris with a darker top and a lighter foot, a dark pupil, one white light in it, a thick tapering upper lash line, a thin lower one and a fold above. The nose is one tiny stroke, the mouth one short, soft curve.
+- Hair is many overlapping locks with pointed, curved ends, of different widths, that follow the skull and fall: never a helmet and never a zigzag. Give it a darker underside and a few lighter streaks.
+- Clothes hang: shoulders slope, sleeves taper and fold at the elbow, hems curve. Give each garment its collar, seams and buttons, and three to six fold lines.
+- Cel shading: every area has its base colour and, over it, one shape of a darker, slightly cooler tone on the side away from the light, which comes from the upper left: under the chin, under the fringe, inside the sleeves, beneath the folds.
+
+HOW TO DRAW A PLACE
+- Choose the horizon, near y 420, and one vanishing point, and let the floor, walls, windows and furniture follow them.
+- Work back to front in five or more layers: sky or far wall, far things, middle things, floor, near things at the sides. Far layers are paler and bluer, near ones darker and richer.
+- Light makes the place: one source, a gradient across the walls and the floor, pale see-through shapes for its beams and pools, darker ones for the shadows under and beside things.
+- Put in at least forty shapes, with the small things that say what the place is.
+
+LINES
+An outline is a dark, warm version of the colour it edges, never black: 4 to 5 wide around a figure, 2 to 3 inside it, with round caps and joins. Use smooth curves (C and S), not straight pieces, for anything alive."#
+
+priv const BY_HAND_LAST: str = "Now draw it. Reply with the SVG document and nothing else."

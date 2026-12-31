@@ -48,6 +48,8 @@ change.
 - **Wikimedia Commons' search** (`/w/rest.php/v1/search/page`) answered 429 to requests 0.35
   seconds apart and every request 2 seconds apart, so searches there are 2 seconds apart. Its
   older search (`action=query&list=search`) answered "too busy" to every request that day.
+- **An address** over 2048 bytes is not sent by the crawler. Twelve long file names, or a few in
+  Chinese or Japanese, are more than that, so Commons is asked about them in several requests.
 - **Wikimedia's file server** answers 429 with `retry-after: 600` to a caller that fetches
   whole files, and says to use the picture sizes it makes itself. That is why pictures are
   fetched as the 1920 copy, and why Commons is not asked for sounds: a sound has no such copy.

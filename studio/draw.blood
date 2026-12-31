@@ -1,0 +1,139 @@
+/// Having a story's places and characters drawn. It runs in the second copy of this program that
+/// finds sounds too (`blood-vn --find-assets`, see `gather.blood`): an artist is started for each
+/// picture, a few at a time, each in an empty folder of its own outside the story.
+namespace studio
+
+/// How many pictures are drawn at once.
+priv const AT_ONCE: u64 = 4
+
+/// How long one picture may take, in seconds.
+priv const DRAW_TIMEOUT_S: u64 = 480
+
+/// A picture being drawn.
+priv linear struct Drawing {
+    job: paint.Job
+    /// The folder the artist works in.
+    dir: str
+    artist: agents.Running
+}
+
+/// What a round of drawing came to.
+pub struct Drawn {
+    pub of: u64 = 0
+    pub done: u64 = 0
+    /// A line for each picture that was not made: its id, a colon, and why.
+    pub notes: Vec<str> = []
+    /// Why the last of them was not, for the reader. "" when all were made.
+    pub trouble: str = ""
+}
+
+priv fn Drawn.missed(mut d: Drawn, id: str, why: str) {
+    d.notes.push("$id: $why")
+    d.trouble = why.clone()
+}
+
+/// An empty folder with a name nobody can guess, for the artists to work in. `.None` when it
+/// could not be made.
+priv fn make_desk() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let salt = std.sys.Random.bytes(8) catch {
+        std.os.Errno { .. } => return .None
+    }
+    let desk = std.path.join(std.sys.temp_dir(), "blood-vn-draw-${std.text.to_hex(salt)}")
+    std.sys.Fs.make_dir_all(desk) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(desk)
+}
+
+/// Removes the folder the artists worked in. False when it could not be: it is in the machine's
+/// temporary folder, which is emptied without us.
+priv fn clear_desk(desk: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(desk)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Sets `artist` to work on `job` in the new folder `dir`.
+priv fn begin_drawing(job: paint.Job, artist: agents.Artist, dir: str) -> Drawing needs { std.sys.Fs, std.sys.Process } fails { paint.Spoiled } {
+    std.sys.Fs.make_dir_all(dir) catch {
+        std.sys.IoError { .. } => fail paint.Spoiled { why: "no folder could be made to draw it in" }
+    }
+    let running = agents.start_within(artist.agent, artist.order(job.picture), dir, DRAW_TIMEOUT_S) catch {
+        agents.Failed { why, .. } => fail paint.Spoiled { why }
+    }
+    Drawing { job: job.clone(), dir: dir.clone(), artist: running }
+}
+
+/// Takes the picture an artist has finished, handed over the way `gives` says, into the story in
+/// `folder`.
+priv fn take_picture(folder: str, move d: Drawing, gives: agents.Gives) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { paint.Spoiled } {
+    let Drawing { job, dir, artist } = move d
+    let name = artist.agent.name.clone()
+    let said = artist.reply() catch {
+        agents.Failed { why, .. } => fail paint.Spoiled { why: find_trouble(why) }
+    }
+    let bytes: Vec<u8> = match gives {
+        .File => std.sys.Fs.read(std.path.join(dir, agents.PICTURE_FILE)) catch {
+            std.sys.IoError { .. } => fail paint.Spoiled { why: "$name answered but saved no picture" }
+        }
+        .Kept => agents.kept_picture(said) catch {
+            agents.Failed { why, .. } => fail paint.Spoiled { why }
+        }
+        .Svg => paint.from_svg(said, job.subject)?
+    }
+    paint.keep(folder, job, bytes, name)?
+}
+
+/// Has `artist` draw each of `jobs` for the story in `folder`. `tell` hears how many have ended,
+/// one way or the other, and the id of the last.
+pub fn draw_all(folder: str, jobs: Vec<paint.Job>, artist: agents.Artist, tell: (u64, str) -> ()) -> Drawn
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock }
+{
+    let out = Drawn { of: jobs.len() }
+    if jobs.is_empty() { return out }
+    let .Some(desk) = make_desk() else {
+        out.trouble = "no folder could be made to draw in"
+        return out
+    }
+    let next: u64 = 0
+    let ended: u64 = 0
+    let active = Vec.new_linear<Drawing>()
+    while ended < jobs.len() {
+        while next < jobs.len() && active.len() < AT_ONCE {
+            let id = jobs[next].id.clone()
+            match try begin_drawing(jobs[next], artist, std.path.join(desk, "$next")) {
+                .Ok(drawing) => active.push_linear(drawing)
+                .Err(paint.Spoiled { why }) => {
+                    out.missed(id, why)
+                    ended += 1
+                }
+            }
+            next += 1
+        }
+        let still = Vec.new_linear<Drawing>()
+        Vec.drain_with(move active) { move d =>
+            if !d.artist.finished() {
+                still.push_linear(move d)
+                return
+            }
+            let id = d.job.id.clone()
+            match try take_picture(folder, move d, artist.gives) {
+                .Ok(_) => out.done += 1
+                .Err(paint.Spoiled { why }) => out.missed(id, why)
+            }
+            ended += 1
+            tell(ended, id)
+        }
+        active = move still
+        if ended < jobs.len() { std.time.sleep(std.time.millis(200)) }
+    }
+    Vec.drain_with(move active) { move d =>
+        let Drawing { job: _, dir: _, artist: left } = move d
+        left.stop()
+    }
+    let _ = clear_desk(desk)
+    out
+}

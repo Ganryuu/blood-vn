@@ -1,0 +1,14 @@
+/// Hermes Agent: how it is run to write. It is not asked to draw.
+namespace agents
+
+priv fn hermes() -> Agent {
+    Agent {
+        id: "hermes"
+        name: "Hermes Agent"
+        program: "hermes"
+        args: ["chat", "-q", "{prompt}", "-Q", "--oneshot", "{model}"]
+        model_flag: "--model"
+        model_help: "Such as anthropic/claude-sonnet-4."
+        basis: "docs"
+    }
+}

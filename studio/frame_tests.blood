@@ -34,6 +34,31 @@ test "a story's background fills the stage when its picture is loaded, and witho
     assert sh.core.fb.images[0].image == ui.ImageId.external(slot).raw
 }
 
+@tag("screen")
+test "a character with a picture stands on the foot of the stage, in front of the place, whatever mood they are in" {
+    let p = staged()?
+    let .Some(book) = p.app.book.take() else {
+        assert false
+        return
+    }
+    // The story has one picture of Rin, a neutral one, and no line gives her that mood by name.
+    for i in 0..book.player.stage.len() { book.player.stage[i].mood = "angry" }
+    let place = ui.ExternalSlot { raw: 3 }
+    let rin = ui.ExternalSlot { raw: 4 }
+    book.pictures.insert("hangar", ui.ImageId.external(place))
+    book.pictures.insert("rin_neutral", ui.ImageId.external(rin))
+    p.app.book = .Some(book)
+    let sh = ui.Window.headless(.Dark)
+    let _ = sh.core.gpu.bind_external(place)
+    let _ = sh.core.gpu.bind_external(rin)
+    framed(p, mut sh)
+    assert sh.core.fb.images.len() == 2
+    assert sh.core.fb.images[1].image == ui.ImageId.external(rin).raw
+    let rect = std.simd.f32x4.to_array(sh.core.fb.images[1].rect)
+    let foot = rect[1] + rect[3]
+    std.test.assert_msg(foot > 719.0 && foot < 721.0 && rect[3] > 550.0 && rect[0] >= 0.0 && rect[0] + rect[2] < 640.0, "Rin is drawn at ${rect[0]}, ${rect[1]}, ${rect[2]} by ${rect[3]}")
+}
+
 /// A `w` by `h` picture of one colour, as a PNG file's bytes.
 priv fn flat_png(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> fails { image.Error } {
     let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)

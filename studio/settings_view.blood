@@ -1,5 +1,6 @@
-/// The settings screen, in two pages: sound and where a story's pictures and sounds come from,
-/// with the reader's Freesound key; and reading up before writing, with their X token.
+/// The settings screen, in three pages: sound, and how a story gets its pictures and sounds,
+/// with the reader's Freesound key; reading up before writing, with their X token; and the
+/// agents: who draws, and the model each one uses.
 namespace studio
 
 priv const SETTINGS_W: f32 = 580.0
@@ -37,11 +38,12 @@ priv fn sound_card(mut v: ui.View<Msg>, s: App, inner: f32) {
 }
 
 priv fn online_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "net", "Pictures and sounds from the internet", "Freely licensed ones, found when a story has been written.", .Default, KIT) { mut v =>
-        ui.kit.switch(mut v, "find", "Look for a new story's pictures and sounds", s.prefs.find_online, Msg.ToggleFindOnline, KIT)
-        v.text_box("how", "Pictures come from Wikimedia Commons and need nothing from you. Sounds and music come from Freesound, with your key. Without a key only about ten a day can be found, through Openverse.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("sent", "All that is sent is a few plain words for each, such as “aircraft hangar night”: nothing about you, and none of the story.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("credit", "Who made each file, and its licence, are written into the story and into CREDITS.md in its folder.", .Fixed(inner), .Hug, muted_style(mut v))
+    ui.kit.card_titled(mut v, "net", "A new story's pictures and sounds", "Made and found when it has been written.", .Default, KIT) { mut v =>
+        ui.kit.switch(mut v, "draw", "Draw its places and characters", s.prefs.draw, Msg.ToggleDraw, KIT)
+        v.text_box("drawn", "${s.artist_name()} draws them in one anime style, with your own sign-in there. A story needs about eight pictures. Who draws is chosen under Agents.", .Fixed(inner), .Hug, muted_style(mut v))
+        ui.kit.switch(mut v, "find", "Look for its music and sounds online", s.prefs.find_online, Msg.ToggleFindOnline, KIT)
+        v.text_box("how", "They come from Freesound, with your key. Without one only about ten a day can be found, through Openverse. All that is sent is a few plain words for each, such as “rain window”.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("credit", "Who made each is written into CREDITS.md in the story's folder.", .Fixed(inner), .Hug, muted_style(mut v))
     }
 }
 
@@ -117,15 +119,80 @@ priv fn x_card(mut v: ui.View<Msg>, s: App, inner: f32) {
     }
 }
 
+/// What the reader should know of whoever draws, or of nobody being able to.
+priv fn artist_text(s: App) -> str {
+    if s.prefs.artist.is_empty() {
+        return "The first of these you have: Codex, Antigravity, Claude Code, OpenCode. The first two paint with an image tool. The others draw by hand, in shapes, which comes out simpler."
+    }
+    match agents.find_artist(s.prefs.artist) {
+        .Some(a) => a.note.clone()
+        .None => ""
+    }
+}
+
+priv fn artist_card(mut v: ui.View<Msg>, s: App, inner: f32) {
+    ui.kit.card_titled(mut v, "artist", "Who draws", "The places and characters of your stories.", .Default, KIT) { mut v =>
+        if s.artists.is_empty() {
+            ui.kit.callout(mut v, "none", .Warn, "No agent that can draw was found", "Install and sign in to Codex, Antigravity, Claude Code or OpenCode, then open this again.", KIT)
+            return
+        }
+        let names: Vec<str> = ["Automatic"]
+        let at: u64 = 0
+        for i in 0..s.artists.len() {
+            names.push(s.artists[i].agent.name.clone())
+            if s.artists[i].agent.id == s.prefs.artist { at = i + 1 }
+        }
+        ui.kit.segments(mut v, "who", names, at, inner, KIT, { i => Msg.Artist(i) })
+        v.text_box("about", artist_text(s), .Fixed(inner), .Hug, muted_style(mut v))
+        if agents.choose_artist(s.artists, s.prefs.artist).is_none() {
+            notice(mut v, "gone", .Warn, "The one you chose is not installed here any more. Choose another.", inner)
+        }
+        v.text_box("same", "All of them are asked for the same anime style. A story looks best when one of them draws all of it: a change here is for pictures that are still to be drawn.", .Fixed(inner), .Hug, muted_style(mut v))
+    }
+}
+
+priv fn model_card(mut v: ui.View<Msg>, s: App, inner: f32) {
+    ui.kit.card_titled(mut v, "model", "Models", "Which model each agent writes and draws with.", .Default, KIT) { mut v =>
+        if s.model_for >= s.writers.len() {
+            v.text_box("none", "No agent was found on this machine.", .Fixed(inner), .Hug, muted_style(mut v))
+            return
+        }
+        let names: Vec<str> = []
+        for a in s.writers { names.push(a.name.clone()) }
+        let who = s.writers[s.model_for].clone()
+        ui.kit.segments(mut v, "whose", names, s.model_for, inner, KIT, { i => Msg.ModelFor(i) })
+        v.row("state", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+            if who.model.is_empty() {
+                ui.kit.badge(mut v, "own", "Its own choice", .Neutral, KIT)
+            } else {
+                ui.kit.badge(mut v, "kept", who.model, .Ok, KIT)
+                v.space()
+                ui.kit.button(mut v, "forget", "Use its own", ui.kit.ButtonStyle { size: .Sm }, KIT, Msg.ForgetModel)
+            }
+        }
+        ui.kit.divider_h(mut v, "rule", KIT)
+        ui.kit.section_heading(mut v, "name", "Use another model", KIT)
+        v.field("field", "", s.model_draft, field_spec(mut v, 14.0), { move text => Msg.Model(text) })
+        v.row("go", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
+            let ready = !s.model_draft.trim().is_empty()
+            ui.kit.button(mut v, "keep", "Use this model", ui.kit.ButtonStyle { kind: .Primary, disabled: !ready }, KIT, Msg.SaveModel)
+            if ready { key_hint(mut v, "enter", "Enter", "keeps it too") }
+        }
+        if !s.model_note.is_empty() { notice(mut v, "note", .Info, s.model_note, inner) }
+        v.text_box("help", who.model_help, .Fixed(inner), .Hug, muted_style(mut v))
+    }
+}
+
 priv fn settings_screen(mut v: ui.View<Msg>, s: App) {
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
     if s.settings_page == 0 && !s.key_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveKey) }
     if s.settings_page == 1 && !s.x_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveXToken) }
+    if s.settings_page == 2 && !s.model_draft.trim().is_empty() { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SaveModel) }
     let inner = SETTINGS_W - 2.0 * CARD_PAD
     v.col("settings", ui.Box { h: .Fill, gap: GAP_XL, pad: ui.Insets.all(EDGE) }) { mut v =>
         v.row("head", ui.Box { gap: GAP_XL, align: .Center }) { mut v =>
             v.text("name", "Settings", title_style(mut v))
-            ui.kit.segments(mut v, "pages", SETTINGS_PAGES, s.settings_page, 360.0, KIT, { i => Msg.SettingsPage(i) })
+            ui.kit.segments(mut v, "pages", SETTINGS_PAGES, s.settings_page, 510.0, KIT, { i => Msg.SettingsPage(i) })
             v.space()
             ui.kit.button(mut v, "back", "Back to stories", ui.kit.ButtonStyle {}, KIT, Msg.Back)
             ui.kit.kbd(mut v, "esc", "Esc", KIT)
@@ -137,6 +204,13 @@ priv fn settings_screen(mut v: ui.View<Msg>, s: App) {
                 }
                 v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
                     x_card(mut v, s, inner)
+                }
+            } else if s.settings_page == 2 {
+                v.col("left", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
+                    artist_card(mut v, s, inner)
+                }
+                v.col("right", ui.Box { w: .Fixed(SETTINGS_W) }) { mut v =>
+                    model_card(mut v, s, inner)
                 }
             } else {
                 v.col("left", ui.Box { w: .Fixed(SETTINGS_W), gap: GAP_XL }) { mut v =>

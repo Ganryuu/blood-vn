@@ -1,0 +1,141 @@
+/// Cutting a drawn character out of the plain green they were drawn on.
+namespace paint
+
+/// The size of every figure, so that characters stand equally tall beside each other.
+pub const FIGURE_W: u32 = 800
+pub const FIGURE_H: u32 = 1200
+
+/// Why a picture could not be used.
+@derive(Eq, Show)
+pub struct Spoiled {
+    pub why: str
+}
+
+/// How far a pixel may be from the green behind, in its worst channel, and still be behind.
+priv const NEAR: i32 = 48
+/// How many pixels in from the green an edge may be a blend of the two.
+priv const EDGE_PX: u64 = 2
+
+priv fn channel(v: i32) -> u8 {
+    if v <= 0 { return 0 }
+    if v >= 255 { return 255 }
+    v.to_u8()
+}
+
+priv fn green_enough(px: [u8], at: u64) -> bool {
+    px[at + 1] >= 150 && px[at] <= 110 && px[at + 2] <= 110
+}
+
+/// For each pixel, whether it lies within `EDGE_PX` of one that is marked in `behind`.
+priv fn near_edge(behind: Vec<bool>, w: u64, h: u64) -> Vec<bool> {
+    // Along the rows first and then down the columns, which marks the same square for less work.
+    let across: Vec<bool> = Vec.filled(w * h, false)
+    for y in 0..h {
+        for x in 0..w {
+            if !behind[y * w + x] { continue }
+            let from = if x > EDGE_PX { x - EDGE_PX } else { 0 }
+            for i in from..std.num.min<u64>(w, x + EDGE_PX + 1) { across[y * w + i] = true }
+        }
+    }
+    let out: Vec<bool> = Vec.filled(w * h, false)
+    for y in 0..h {
+        let from = if y > EDGE_PX { y - EDGE_PX } else { 0 }
+        for x in 0..w {
+            if !across[y * w + x] { continue }
+            for i in from..std.num.min<u64>(h, y + EDGE_PX + 1) { out[i * w + x] = true }
+        }
+    }
+    out
+}
+
+/// The character in the picture `bytes`, cut out, as a PNG that is clear around them:
+/// `FIGURE_W` by `FIGURE_H`, standing on its lower edge.
+pub fn cut_out(bytes: [u8]) -> Vec<u8> fails { Spoiled } {
+    let source = image.decode(bytes, image.Caps.default()) catch {
+        e => fail Spoiled { why: "it is not a picture this can read ($e)" }
+    }
+    let w = source.w.to_u64()
+    let h = source.h.to_u64()
+    if w < 64 || h < 64 { fail Spoiled { why: "it is only $w by $h pixels" } }
+    let px = source.pixels.view_of()
+    let right = (w - 1) * 4
+    if !green_enough(px, 0) || !green_enough(px, right) { fail Spoiled { why: "the character is not on the plain green that was asked for" } }
+    let kr = px[0].to_i32()
+    let kg = px[1].to_i32()
+    let kb = px[2].to_i32()
+    // How much greener than anything else the green behind is.
+    let pure = kg - std.num.max<i32>(kr, kb)
+
+    let behind: Vec<bool> = Vec.with_capacity(w * h)
+    for i in 0..(w * h) {
+        let dr = (px[i * 4].to_i32() - kr).abs()
+        let dg = (px[i * 4 + 1].to_i32() - kg).abs()
+        let db = (px[i * 4 + 2].to_i32() - kb).abs()
+        behind.push(dr <= NEAR && dg <= NEAR && db <= NEAR)
+    }
+    let edge = near_edge(behind, w, h)
+
+    // The character's pixels, and the box they fill.
+    let cut: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let left: u64 = w
+    let top: u64 = h
+    let far_x: u64 = 0
+    let far_y: u64 = 0
+    let kept: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            let r = px[i * 4].to_i32()
+            let g = px[i * 4 + 1].to_i32()
+            let b = px[i * 4 + 2].to_i32()
+            // An edge pixel is part character and part green: how green it is says how much of
+            // each, and taking the green's share away leaves the character's own colour.
+            let over = g - std.num.max<i32>(r, b)
+            let share: i32 = if behind[i] { 0 } else if edge[i] && over > 0 { 255 - std.num.min<i32>(255, over * 255 / pure) } else { 255 }
+            if share < 8 {
+                for _ in 0..4 { cut.push(0) }
+                continue
+            }
+            let rest = 255 - share
+            cut.push(channel((r * 255 - kr * rest) / share))
+            cut.push(channel((g * 255 - kg * rest) / share))
+            cut.push(channel((b * 255 - kb * rest) / share))
+            cut.push(channel(share))
+            kept += 1
+            if x < left { left = x }
+            if y < top { top = y }
+            if x > far_x { far_x = x }
+            if y > far_y { far_y = y }
+        }
+    }
+    if kept * 20 < w * h { fail Spoiled { why: "there is nobody in it" } }
+    if kept * 20 > w * h * 19 { fail Spoiled { why: "the character fills all of it" } }
+
+    let cw = far_x - left + 1
+    let ch = far_y - top + 1
+    let figure: Vec<u8> = Vec.with_capacity(cw * ch * 4)
+    for y in top..(far_y + 1) {
+        for i in ((y * w + left) * 4)..((y * w + far_x + 1) * 4) { figure.push(cut[i]) }
+    }
+    // As tall as the stage's figures are, unless that would make them too wide.
+    let full_w = FIGURE_W.to_u64()
+    let full_h = FIGURE_H.to_u64()
+    let sw = std.num.max<u64>(1, cw * full_h / ch)
+    let sh = full_h
+    if sw > full_w {
+        sw = full_w
+        sh = std.num.max<u64>(1, ch * full_w / cw)
+    }
+    let sized = pix.resize(image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: move figure }, sw.to_u32(), sh.to_u32(), .Lanczos3) catch {
+        e => fail Spoiled { why: "it could not be resized ($e)" }
+    }
+    let canvas: Vec<u8> = Vec.filled(full_w * full_h * 4, 0)
+    let dx = (full_w - sw) / 2
+    let dy = full_h - sh
+    for y in 0..sh {
+        for i in 0..(sw * 4) { canvas[((y + dy) * full_w + dx) * 4 + i] = sized.pixels[y * sw * 4 + i] }
+    }
+    pix.png_lossless(image.Image { w: FIGURE_W, h: FIGURE_H, pixels: move canvas }, 6) catch {
+        e => fail Spoiled { why: "it could not be written as a PNG ($e)" }
+    }
+}

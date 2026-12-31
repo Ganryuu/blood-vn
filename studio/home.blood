@@ -139,7 +139,8 @@ priv fn home_screen(mut v: ui.View<Msg>, s: App, w: f32) {
     }
 }
 
-priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Finding>) {
+/// `artist` is the name of whoever draws the pictures.
+priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Finding>, artist: str) {
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Cancel)
     let wide: f32 = 520.0
     let inner = wide - 2.0 * CARD_PAD
@@ -149,7 +150,7 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
             ui.kit.card_toned(mut v, "card", .Elevated, KIT) { mut v =>
                 v.row("who_row", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
                     busy_dots(mut v, "busy", job.now_ns - std.num.min<u64>(job.began_ns, job.now_ns))
-                    let doing: str = if finding.is_some() { "Finding your story's pictures and sounds" } else { job.doing() }
+                    let doing: str = if finding.is_some() { "Drawing your story and finding its sounds" } else { job.doing() }
                     v.text("who", doing, v.style(ui.Style { color: .Some(t.text), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) }))
                 }
                 v.row("what", ui.Box { gap: GAP_SM, align: .Center }) { mut v =>
@@ -160,9 +161,9 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
 
                 ui.kit.divider_h(mut v, "d1", KIT)
                 if finding is .Some(f) {
-                    // The story is written and checked; a second copy of this program is fetching.
+                    // The story is written and checked; a second copy of this program is at work.
                     v.row("round_row", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>
-                        let far: str = if f.at == 0 { "Searching" } else { "${f.at} of ${f.of}" }
+                        let far: str = if f.at == 0 { "Getting started" } else { "${f.at} of ${f.of}" }
                         v.text("round", far, body_style(mut v))
                         if !f.id.is_empty() { ui.kit.badge(mut v, "id", f.id, .Neutral, KIT) }
                         v.space()
@@ -170,7 +171,7 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
                     }
                     let done: f32 = if f.of == 0 { 0.0 } else { (f.at - 1).to_f32() / f.of.to_f32() }
                     ui.kit.progress_bar(mut v, "found", done, inner, KIT)
-                    v.text_box("hint", "Freely licensed pictures from Wikimedia Commons, and sounds from Freesound with the key you add in Settings. This takes a minute or two; the story opens when it is done.", .Fixed(inner), .Hug, muted_style(mut v))
+                    v.text_box("hint", "$artist draws its places and characters in one anime style, four at a time, a few minutes each at most. Sounds come from Freesound with the key you add in Settings. The story opens when it is done.", .Fixed(inner), .Hug, muted_style(mut v))
                 } else if job.stage != Stage.Drafting {
                     // Before a word is written: what the request is about is looked up.
                     v.row("round_row", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>

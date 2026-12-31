@@ -20,7 +20,7 @@ pub struct Book {
     pub problem: str = ""
     /// The word the reader clicked in the line on screen, while its entries are shown.
     pub lookup: Option<Lookup> = .None
-    /// How many pictures and sounds the story asks for that are not in its folder and could be
+    /// How many pictures and sounds the story needs that are not in its folder and could be
     /// looked for.
     pub missing: u64 = 0
 }

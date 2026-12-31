@@ -1,0 +1,17 @@
+/// `paint`: a story's places and characters as anime pictures: what to ask an artist for, and
+/// making what comes back into a background or a figure that can stand on the stage. It runs no
+/// artist itself: the caller hands it the picture's bytes.
+Package {
+    name: "paint"
+    version: "0.1.0"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "vn" }
+        // Every capability a package declares has to be granted; only the libraries are used here.
+        Dep { name: "pix", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "stock", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

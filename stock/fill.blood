@@ -15,10 +15,12 @@ pub struct Reply {
     pub error: str = ""
 }
 
-/// Where to look, beyond Openverse, which is always asked.
+/// Where to look, beyond Openverse, which is always asked, and what for.
 pub struct Sources {
     /// The reader's Freesound key. With one, sounds are looked for on Freesound first.
     pub freesound_key: str = ""
+    /// Whether backgrounds are looked for too. What is found are photographs.
+    pub pictures: bool = true
 }
 
 /// Why nothing could be done with a story folder.
@@ -170,9 +172,13 @@ priv fn Hunt.ask(mut h: Hunt, service: Service, kind: Kind, query: str, get: (st
             if r.status != 200 { return [] }
             let names = read_commons_search(text_of(r)) ?? []
             if names.is_empty() { return [] }
-            let about = get(commons_info_url(names), 4194304)
-            if about.status != 200 { return [] }
-            read_commons_info(text_of(about), names) ?? []
+            let finds: Vec<Find> = []
+            for url in commons_info_urls(names) {
+                let about = get(url, 4194304)
+                if about.status != 200 { continue }
+                for f in read_commons_info(text_of(about), names) ?? [] { finds.push(f.clone()) }
+            }
+            finds
         }
         .Openverse => {
             let r = get(openverse_url(kind, query), 1048576)
@@ -245,7 +251,20 @@ priv fn Hunt.hunt(mut h: Hunt, a: vn.story.Asset, kind: Kind, get: (str, u64) ->
     .Err("nothing found for \"${asked[0]}\" could be used")
 }
 
-priv fn save_story(folder: str, story: vn.story.Story) needs { std.sys.Fs } fails { Trouble } {
+/// Reads the story in `folder`.
+pub fn load_story(folder: str) -> vn.story.Story needs { std.sys.Fs } fails { Trouble } {
+    let file = std.path.join(folder, "story.json")
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => fail Trouble { message: "$file cannot be read" }
+        std.Malformed { .. } => fail Trouble { message: "$file is not UTF-8 text" }
+    }
+    vn.story.from_json(text) catch {
+        e => fail Trouble { message: "$file is not a story: ${e.format_in(text)}" }
+    }
+}
+
+/// Writes `story` into `folder`, whole or not at all.
+pub fn save_story(folder: str, story: vn.story.Story) needs { std.sys.Fs } fails { Trouble } {
     let file = std.path.join(folder, "story.json")
     std.sys.Fs.write_atomic(file, std.bytes.of_str(vn.story.to_json(story))) catch {
         std.sys.IoError { .. } => fail Trouble { message: "$file could not be saved" }
@@ -272,19 +291,21 @@ pub fn credits(story: vn.story.Story) -> str {
     out
 }
 
+/// Writes the credits of `story` into `folder`, beside it.
+pub fn save_credits(folder: str, story: vn.story.Story) needs { std.sys.Fs } fails { Trouble } {
+    let page = std.path.join(folder, "CREDITS.md")
+    std.sys.Fs.write_atomic(page, std.bytes.of_str(credits(story))) catch {
+        std.sys.IoError { .. } => fail Trouble { message: "$page could not be saved" }
+    }
+}
+
 /// Finds what the story in `folder` asks for and does not have. `get` fetches an address and
 /// returns at most that many bytes of it; `tell` hears of each asset as its turn comes.
 pub fn fill(folder: str, move sources: Sources, get: (str, u64) -> Reply, tell: (Progress) -> ()) -> Outcome needs { std.sys.Fs } fails { Trouble } {
-    let file = std.path.join(folder, "story.json")
-    let text = std.sys.Fs.read_text(file) catch {
-        std.sys.IoError { .. } => fail Trouble { message: "$file cannot be read" }
-        std.Malformed { .. } => fail Trouble { message: "$file is not UTF-8 text" }
-    }
-    let story = vn.story.from_json(text) catch {
-        e => fail Trouble { message: "$file is not a story: ${e.format_in(text)}" }
-    }
+    let story = load_story(folder)?
     let todo: Vec<u64> = []
     for i in 0..story.assets.len() {
+        if story.assets[i].kind == "background" && !sources.pictures { continue }
         if is_missing(story.assets[i], folder) { todo.push(i) }
     }
     let taken: Set<str> = Set.new()
@@ -324,12 +345,7 @@ pub fn fill(folder: str, move sources: Sources, get: (str, u64) -> Reply, tell: 
         let by: str = if f.author.is_empty() { "" } else { " by ${f.author}" }
         out.looked.push(Looked { id: a.id.clone(), kind, found: true, note: "\"${f.title}\"$by, ${f.license}" })
     }
-    if out.found() > 0 {
-        let page = std.path.join(folder, "CREDITS.md")
-        std.sys.Fs.write_atomic(page, std.bytes.of_str(credits(story))) catch {
-            std.sys.IoError { .. } => fail Trouble { message: "$page could not be saved" }
-        }
-    }
+    if out.found() > 0 { save_credits(folder, story)? }
     out.warnings = h.warnings.clone()
     out
 }

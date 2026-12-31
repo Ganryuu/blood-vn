@@ -1,0 +1,28 @@
+/// Codex: how it is run to write, and to draw with the image tool it has built in.
+namespace agents
+
+priv fn codex() -> Agent {
+    Agent {
+        id: "codex"
+        name: "Codex"
+        program: "codex"
+        args: ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "{model}", "{prompt}"]
+        model_flag: "--model"
+        model_help: "In Codex, /model shows the names."
+        basis: "checked"
+    }
+}
+
+/// It may write in the folder it is started in and nowhere else of the reader's, and what it
+/// runs has no network. "low" effort: the picture is the tool's work.
+priv fn codex_artist() -> Artist {
+    let base = codex()
+    base.args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "workspace-write", "--effort", "low", "--color", "never", "{model}", "{prompt}"]
+    Artist {
+        agent: base
+        gives: .File
+        how: "Use your built-in image generation tool, once, to make the picture described below. Then save it in the current folder as $PICTURE_FILE. Do not draw it with code, and do not change or check the picture afterwards. Read no other files and look nothing up."
+        last: "When $PICTURE_FILE is in the folder, reply with the one word: done"
+        note: "It paints with its image tool. Each picture counts toward your Codex plan."
+    }
+}

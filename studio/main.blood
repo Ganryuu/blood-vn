@@ -37,15 +37,18 @@ minimise, maximise) for X11 windows only. BLOOD_VN_WINDOW=wayland keeps it on Wa
 no title bar; BLOOD_VN_WINDOW=x11 opens it through X11 on any Wayland desktop.
 
   --import-dictionary FILE   add a dictionary in Yomitan's format and exit, with no window
-  --find-assets FOLDER       find the pictures and sounds the story in FOLDER asks for among
-                             freely licensed ones on the internet and exit, with no window
+  --find-assets FOLDER       have an agent draw the places and characters of the story in FOLDER,
+                             find its music and sounds among freely licensed ones on the
+                             internet, and exit, with no window
+  --artist ID                with --find-assets, who draws, whatever the settings say: codex,
+                             agy, claude or opencode
   --read-up FOLDER           read up on what --prompt TEXT is about (or on what --plan JSON
                              lists): Wikipedia, recent posts, and the links in it; print what
                              was read, note it in FOLDER/SOURCES.md and exit, with no window"
 
 /// Flags whose next argument is their value, ours and the window host's.
 priv fn takes_value(arg: str) -> bool {
-    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--read-up", "--plan", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
+    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--artist", "--read-up", "--plan", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--headless-render", "--frames"] {
         if arg == f { return true }
     }
     false
@@ -199,11 +202,19 @@ pub fn main() -> u8
         return 0
     }
     let prefs_file: str = flag_value(args, "--settings") ?? default_prefs_file()
-    // The app runs itself this way too, to fetch a story's pictures and sounds.
+    // The app runs itself this way too, to get a story's pictures and sounds.
     if flag_value(args, "--find-assets") is .Some(folder) {
         let prefs = load_prefs(prefs_file)
         if std.sys.Env.var_non_empty("FREESOUND_API_KEY") is .Some(key) { prefs.freesound_key = clean_key(key) }
-        return provide { std.tasks.PoolTasks, http.DnsLookup } { find_assets(folder, prefs) }
+        if flag_value(args, "--artist") is .Some(id) {
+            if agents.find_artist(id).is_none() {
+                std.sys.Stdio.eprintln("blood-vn: `$id` is not an artist; use codex, agy, claude or opencode")
+                return 1
+            }
+            prefs.artist = id
+        }
+        let artist = agents.choose_artist(agents.installed_artists(prefs.models), prefs.artist)
+        return provide { std.tasks.PoolTasks, http.DnsLookup } { find_assets(folder, prefs, artist) }
     }
     // And to read up on what a request is about, before its story is written.
     if flag_value(args, "--read-up") is .Some(folder) {
