@@ -20,7 +20,9 @@ your level, sent back with its problems if it fails, and opened when it passes. 
 the stories you have written; it is empty until the first one. Click a story to read it.
 
 In a story: a number begins a route or picks an option, Space or a click moves on, `E` toggles
-English, `F` cycles readings (above my level, all, off), Esc steps back, `Q` quits.
+English, `F` cycles readings (above my level, all, off), `H` opens the conversation history,
+Esc steps back, `Q` quits. History starts at the most recent line; close it with `H` or Esc
+to resume where you left off, even in the middle of a choice.
 
 **Click a word** in a line of Japanese to look it up. The entries open beside the stage with the
 inflection undone (見たかった is shown as 見る, -tai, past), and a click anywhere in a katakana or
@@ -61,10 +63,21 @@ kept in the story itself and in a `CREDITS.md` beside it. A story that is missin
 its title page, with a **Get them** button; a story from before characters were drawn, or one
 whose backgrounds are photographs, has them drawn the same way.
 
-- Places and characters are drawn by a terminal agent you have, all in one anime
-  style, four at a time. It has to be installed and signed in, and each picture counts toward
-  your own plan with it: a story needs about eight. Without one the story still opens, with plain
-  stages and a coloured card for each character. **Settings** has a switch that turns drawing off.
+- Characters are played by hand-drawn figures by わたおび, from
+  [わたおきば](https://wataokiba.net/) (free standing art for games and videos). The writer picks
+  one of 36 for each part and writes the character around it, and the app fetches it from the
+  artist's site in five expressions. Its [terms](https://wataokiba.net/利用規約/) allow use in
+  games, free or sold, and cropping; they forbid handing the files on, so the art is not in this
+  repository and must not be added to it, nor a story shared with `assets/cast/` in it. The artist
+  asks to hear from you before commercial use. To recast an older story, set `"figure"` on
+  someone in the cast of its `story.json` to an id from `core/figures.blood`, then **Get them**.
+- Places are drawn by a terminal agent you have, in one anime style, four at a time, and so is a
+  character with no figure, when **Use hand-drawn characters** is off in **Settings** or the
+  story is older. The agent has to be installed and signed in, and each picture counts toward
+  your own plan with it. The artist draws the expressions a character needs together on one
+  sheet, up to six per picture. **Get them** can fill missing expressions in older stories.
+  Without art the dialogue still plays, with the speaker's name in their colour.
+  **Settings** has a switch that turns drawing off.
   What the agent is given is the description of each picture and nothing else of yours.
   Unless you choose one on the **Agents** page of **Settings**, the first of these that is
   installed draws:
@@ -89,10 +102,25 @@ whose backgrounds are photographs, has them drawn the same way.
 - All that is sent to these services is the search words, such as "rain window". **Settings**
   has a switch that turns the search off.
 
+**Your own character art** takes priority. In a story folder put a transparent, upright 2:3
+PNG (800 × 1200 works well) at `assets/cast/<id>/neutral.png`, using the character's `id`
+from `story.json`, not their display name. Reopen the story. This stops the artist from drawing
+that character. Add `happy.png`, `sad.png`, `angry.png` and `surprised.png` beside it, or
+supply just a missing expression without replacing the original neutral drawing. Use letters
+A–Z or a–z, digits, underscores and hyphens for these folder and file names.
+
+**Directing a scene:** `enter` and `say` take a `mood` that holds until changed. The reader
+centres a lone actor, uses the cast's marks to order a group, moves in on a reaction or a
+longer speech and leaves room for choices. Older dialogue with no directions can show a
+brief reaction from the words of a line. A change of location clears bystanders.
+
 **Sound** is played by the player your desktop already has: the first found of `pw-play`
 (PipeWire), `paplay` (PulseAudio), `ffplay`, `mpv`, `gst-play-1.0` and `aplay` (WAV only). To use
 another, set `BLOOD_VN_PLAYER`, for example `BLOOD_VN_PLAYER="mpv --no-video {file}"`. `M` turns
-sound on and off while you read, and **Settings** has the volume.
+sound on and off while you read, and **Settings** has the volume. If the recording is missing,
+the app plays an original instrumental score locally. It also makes rain, knocks, doors,
+keys, footsteps, beeps and alarms when those effects are missing. These need no sign-in
+or network. A `music` beat with no asset still asks for silence.
 
 Stories are kept in `./stories` when the app is started from a folder that has one, and otherwise
 in `~/.local/share/blood-vn/stories`. `bin/blood-vn FOLDER` opens one story directly, or uses
@@ -140,7 +168,7 @@ bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # 
 
 ## Tests
 
-Every check is a Blood `test` block run by `blood test` (567 of them); nothing drives the app
+Every check is a Blood `test` block run by `blood test`; nothing drives the app
 from outside. `blood check && blood lint` is the gate before a change is done.
 
 | What | How Blood does it | Where |
@@ -248,7 +276,7 @@ bin/blood-vn fixtures/last-sky --start rin --script xp0a --headless-render /tmp/
 
 `--script` presses keys before the frame is drawn: `o0` open the first story on the shelf, `s0`
 begin its first start, `a` advance, `x` advance to the next choice or the end, `p0` pick option
-0, `e` English, `f` readings, `b` back, `g` write the story in the form, `w` wait for it.
+0, `e` English, `f` readings, `j` history, `b` back, `g` write the story in the form, `w` wait for it.
 
 ## Credits
 

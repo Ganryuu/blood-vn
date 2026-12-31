@@ -1,0 +1,95 @@
+namespace paint
+
+/// The story of `STORY` with Aki played by a figure and Koma still to be drawn.
+priv fn seed_cast(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    seed(folder)?
+    let cast = STORY.replace("\"look\": \"a boy of seventeen with a red scarf\"", "\"figure\": \"black-hoodie\"")
+    std.sys.write_text(std.path.join(folder, "story.json"), cast)?
+}
+
+/// A clear 400 by 1200 picture with a block of `red` down the middle, as the artist's files are.
+priv fn standing(red: u8) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(400 * 1200 * 4)
+    for y in 0..1200u64 {
+        for x in 0..400u64 {
+            let inside = x >= 120 && x < 280 && y >= 40
+            pixels.push(if inside { red } else { 0 })
+            pixels.push(0)
+            pixels.push(0)
+            pixels.push(if inside { 255 } else { 0 })
+        }
+    }
+    image.png_encode(image.Image { w: 400, h: 1200, pixels: move pixels })?
+}
+
+test "a character with a figure gets it in every expression, credited, and is not drawn" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        seed_cast(folder)?
+        let story = stock.load_story(folder)?
+        assert uncast(story, folder) == ["aki"]
+        // Aki is spoken for even before the files are here; Koma has no figure.
+        assert todo(story, folder).all({ j => j.who != "aki" }) && todo(story, folder).any({ j => j.who == "koma" })
+
+        // The reader has a sad face of their own for her.
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/cast/aki"))?
+        std.sys.write_text(std.path.join(folder, "assets/cast/aki/sad.png"), "the reader's own")?
+        let bytes = standing(200)?
+        let asked: Vec<str> = []
+        cast_figure(folder, "aki", { url, _limit =>
+            asked.push(url.clone())
+            stock.Reply { status: 200, body: bytes.clone() }
+        })?
+        assert asked.len() == 4 && asked.all({ u => u.starts_with(vn.figures.SITE) })
+        assert uncast(story, folder).is_empty()
+        assert std.sys.Fs.read_text(std.path.join(folder, "assets/cast/aki/sad.png"))? == "the reader's own"
+        let made = image.decode(std.sys.Fs.read(std.path.join(folder, "assets/cast/aki/neutral.png"))?, image.Caps.default())?
+        assert made.w == FIGURE_W && made.h == FIGURE_H
+        // Clear at the corner, solid where the character stands.
+        let middle = ((600 * FIGURE_W + 400) * 4).to_u64()
+        assert made.pixels[3] == 0 && made.pixels[middle] == 200 && made.pixels[middle + 3] == 255
+        assert std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?.contains(vn.figures.ARTIST)
+    }
+}
+
+test "a figure that stops coming half way is asked for again, from where it stopped" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        seed_cast(folder)?
+        let story = stock.load_story(folder)?
+        let bytes = standing(200)?
+        let asked: u64 = 0
+        let first = try cast_figure(folder, "aki", { _url, _limit =>
+            asked += 1
+            if asked > 2 { stock.Reply { status: 503 } } else { stock.Reply { status: 200, body: bytes.clone() } }
+        })
+        assert first == .Err(Spoiled { why: "https://wataokiba.net/ answered 503" })
+        assert uncast(story, folder) == ["aki"]
+
+        asked = 0
+        cast_figure(folder, "aki", { _url, _limit =>
+            asked += 1
+            stock.Reply { status: 200, body: bytes.clone() }
+        })?
+        assert asked == 3 && uncast(story, folder).is_empty()
+    }
+}
+
+test "an answer that is no figure is refused and nothing is saved" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        seed_cast(folder)?
+        let page = try cast_figure(folder, "aki", { _url, _limit => stock.Reply { status: 200, body: std.bytes.of_str("<html>moved</html>") } })
+        assert page.is_err()
+        // A picture with a ground of its own would stand on the stage as a card.
+        let solid = drawn(400, 1200, (0, 255, 0), 100, 300, 40)?
+        assert (try cast_figure(folder, "aki", { _url, _limit => stock.Reply { status: 200, body: solid.clone() } })).is_err()
+        assert !exists(std.path.join(folder, "assets/cast/aki"))
+    }
+}

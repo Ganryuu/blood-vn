@@ -38,12 +38,13 @@ priv fn sound_card(mut v: ui.View<Msg>, s: App, inner: f32) {
 }
 
 priv fn online_card(mut v: ui.View<Msg>, s: App, inner: f32) {
-    ui.kit.card_titled(mut v, "net", "A new story's pictures and sounds", "Made and found when it has been written.", .Default, KIT) { mut v =>
-        ui.kit.switch(mut v, "draw", "Draw its places and characters", s.prefs.draw, Msg.ToggleDraw, KIT)
-        v.text_box("drawn", "${s.artist_name()} draws them in one anime style, with your own sign-in there. A story needs about eight pictures. Who draws is chosen under Agents.", .Fixed(inner), .Hug, muted_style(mut v))
+    ui.kit.card_titled(mut v, "net", "A new story's pictures and sounds", "Got when it has been written. CREDITS.md in its folder says who made each.", .Default, KIT) { mut v =>
+        ui.kit.switch(mut v, "figures", "Use hand-drawn characters", s.prefs.figures, Msg.ToggleFigures, KIT)
+        v.text_box("whose", "Free figures by the artist Wataobi, from wataokiba.net.", .Fixed(inner), .Hug, muted_style(mut v))
+        ui.kit.switch(mut v, "draw", "Have an agent draw the rest", s.prefs.draw, Msg.ToggleDraw, KIT)
+        v.text_box("drawn", "${s.artist_name()} draws the places, on your plan.", .Fixed(inner), .Hug, muted_style(mut v))
         ui.kit.switch(mut v, "find", "Look for its music and sounds online", s.prefs.find_online, Msg.ToggleFindOnline, KIT)
-        v.text_box("how", "They come from Freesound, with your key. Without one only about ten a day can be found, through Openverse. All that is sent is a few plain words for each, such as “rain window”.", .Fixed(inner), .Hug, muted_style(mut v))
-        v.text_box("credit", "Who made each is written into CREDITS.md in the story's folder.", .Fixed(inner), .Hug, muted_style(mut v))
+        v.text_box("how", "Missing music plays locally. To find recordings, we send a few words like “rain window” to Freesound with your key, or to Openverse (about ten searches a day).", .Fixed(inner), .Hug, muted_style(mut v))
     }
 }
 

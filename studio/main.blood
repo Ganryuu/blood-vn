@@ -139,27 +139,47 @@ priv fn prefill(mut s: App, args: Vec<str>) {
     }
 }
 
-/// Uploads every background and sprite of `story` that can be read. Files that are missing or
-/// cannot be decoded are named in `skipped`; the stage draws a stand-in for them.
+/// Decodes only once on opening the story, never in the drawing loop.
+priv fn upload_picture(mut sh: ui.Window, path: str, mut skipped: Vec<str>) -> Option<ui.ImageId> needs { ui.WindowHost, std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => {
+            skipped.push("cannot read $path")
+            return .None
+        }
+    }
+    let picture = image.decode(bytes, image.Caps.default()) catch {
+        e => {
+            skipped.push("$path is not a picture this can decode ($e)")
+            return .None
+        }
+    }
+    .Some(sh.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64()))
+}
+
+/// Drop-in art never edits the story or replaces the original assets.
+priv fn load_portraits(mut sh: ui.Window, story: vn.story.Story, folder: str, mut skipped: Vec<str>) -> Map<str, ui.ImageId> needs { ui.WindowHost, std.sys.Fs } {
+    let out: Map<str, ui.ImageId> = Map.new()
+    if !exists(std.path.join(folder, "assets/cast")) { return out }
+    for c in story.cast {
+        for mood in paint.moods(story, c.id) {
+            let .Some(key) = paint.cast_path(c.id, mood) else { continue }
+            let path = std.path.join(folder, key)
+            if exists(path) && upload_picture(mut sh, path, mut skipped) is .Some(id) {
+                out.insert(key, id)
+            }
+        }
+    }
+    out
+}
+
+/// Uploads every background and sprite of `story` that can be read.
 priv fn load_pictures(mut sh: ui.Window, story: vn.story.Story, folder: str, mut skipped: Vec<str>) -> Map<str, ui.ImageId> needs { ui.WindowHost, std.sys.Fs } {
     let out: Map<str, ui.ImageId> = Map.new()
     for a in story.assets {
         if a.kind != "background" && a.kind != "sprite" { continue }
-        if !a.wanted.is_empty() && !exists(std.path.join(folder, a.path)) { continue }
         let path = std.path.join(folder, a.path)
-        let bytes = std.sys.Fs.read(path) catch {
-            std.sys.IoError { .. } => {
-                skipped.push("${a.id}: cannot read $path")
-                continue
-            }
-        }
-        let picture = image.decode(bytes, image.Caps.default()) catch {
-            e => {
-                skipped.push("${a.id}: $path is not a picture this can decode ($e)")
-                continue
-            }
-        }
-        out.insert(a.id.clone(), sh.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64()))
+        if !a.wanted.is_empty() && !exists(path) { continue }
+        if upload_picture(mut sh, path, mut skipped) is .Some(id) { out.insert(a.id.clone(), id) }
     }
     out
 }
@@ -173,6 +193,8 @@ priv fn refresh_pictures(mut sh: ui.Window, mut s: App, mut held: Vec<ui.ImageId
     let skipped: Vec<str> = []
     book.pictures = load_pictures(mut sh, book.story, book.folder, mut skipped)
     for id in book.pictures.values() { held.push(id) }
+    book.portraits = load_portraits(mut sh, book.story, book.folder, mut skipped)
+    for id in book.portraits.values() { held.push(id) }
     for line in skipped { std.sys.Stdio.eprintln("blood-vn: $line") }
     s.book = .Some(book)
 }

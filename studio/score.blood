@@ -1,0 +1,166 @@
+/// Original accompaniment for stories without a recording. Render once per cue, not once per
+/// line. The desk keeps the WAVs outside the story; a recording always takes precedence.
+namespace studio
+
+@derive(Copy, Eq, Show)
+priv enum Cue {
+    Night, Hope, Tense, Sad,
+    Rain, Knock, Door, Keys, Steps, Beep, Alarm
+}
+
+priv fn music_cue(words: str) -> Cue {
+    if words.contains("tense") || words.contains("tension") || words.contains("danger") || words.contains("suspense") { return .Tense }
+    if words.contains("sad") || words.contains("sorrow") || words.contains("melanchol") || words.contains("grief") { return .Sad }
+    if words.contains("hope") || words.contains("bright") || words.contains("happy") || words.contains("joy") { return .Hope }
+    .Night
+}
+
+/// Leave an unknown effect out rather than giving it a sound that means something else.
+priv fn effect_cue(words: str) -> Option<Cue> {
+    if words.contains("knock") { return .Some(.Knock) }
+    if words.contains("alarm") { return .Some(.Alarm) }
+    if words.contains("beep") || words.contains("bleep") { return .Some(.Beep) }
+    if words.contains("step") { return .Some(.Steps) }
+    if words.contains("keys") || words.contains("keyring") { return .Some(.Keys) }
+    if words.contains("door") { return .Some(.Door) }
+    if words.starts_with("rain") || words.contains("_rain") || words.contains(" rain") || words.contains("-rain") { return .Some(.Rain) }
+    .None
+}
+
+priv const SCORE_RATE: u64 = 16000
+
+/// One decaying partial. Rotate a sine by a fixed angle per sample, so each note needs just
+/// one sin/cos pair. Attack, decay and stereo placement are independent for each partial.
+priv fn partial(mut mix: Vec<f32>, at: u64, ms: u64, hz: f64, amp: f64, pan: f64, rise: f64, decay: f64) {
+    let start = at * SCORE_RATE / 1000
+    let end = std.num.min(start + ms * SCORE_RATE / 1000, mix.len() / 2)
+    let (sin, cos) = std.f64.sin_cos(std.f64.TAU * hz / SCORE_RATE.to_f64())
+    let fade = std.f64.exp(-1.0 / (decay * SCORE_RATE.to_f64()))
+    let attack = std.f64.exp(-1.0 / (rise * SCORE_RATE.to_f64()))
+    let level = amp
+    let onset: f64 = 1.0
+    let prev: f64 = -sin
+    let wave: f64 = 0.0
+    for i in start..end {
+        // Finish at zero even when the end of the phrase cuts a resonance short.
+        let tail = std.f64.min(1.0, (end - i - 1).to_f64() / 480.0)
+        let x = wave * level * (1.0 - onset) * tail
+        mix[i * 2] += (x * (1.0 - pan)).to_f32()
+        mix[i * 2 + 1] += (x * (1.0 + pan)).to_f32()
+        let next = 2.0 * cos * wave - prev
+        prev = wave
+        wave = next
+        level *= fade
+        onset *= attack
+    }
+}
+
+/// A mellow struck key, with the brighter overtone dying away first.
+priv fn felt(mut mix: Vec<f32>, at: u64, note: u64, strength: f64, pan: f64) {
+    let hz = 440.0 * std.f64.pow(2.0, (note.to_f64() - 69.0) / 12.0)
+    partial(mut mix, at, 3500, hz, strength, pan, 0.012, 0.92)
+    partial(mut mix, at, 1900, hz * 2.003, strength * 0.27, pan, 0.005, 0.40)
+    partial(mut mix, at + 92, 2600, hz * 0.998, strength * 0.22, -pan, 0.10, 0.77)
+}
+
+/// Eight bars of broken chords. Each voicing holds a bass, two inner voices and a high
+/// answer. The second half leaves space for a different answer and a breath before the loop.
+priv fn accompaniment(cue: Cue) -> Vec<f32> {
+    let bar: u64 = match cue { .Tense => 2400, .Sad => 3800, .Hope => 2800, _ => 3200 }
+    let notes: [(u64, u64, u64, u64); 8] = match cue {
+        .Tense => [(38, 57, 62, 65), (38, 58, 64, 67), (41, 57, 60, 64), (40, 55, 58, 62),
+                   (38, 57, 62, 69), (38, 58, 64, 67), (34, 53, 62, 65), (33, 52, 58, 64)]
+        .Hope => [(41, 57, 60, 67), (43, 55, 59, 64), (45, 60, 64, 71), (48, 55, 62, 69),
+                  (41, 57, 64, 72), (40, 55, 60, 67), (38, 57, 60, 65), (43, 55, 62, 64)]
+        .Sad => [(45, 55, 60, 64), (40, 55, 59, 62), (41, 57, 60, 64), (36, 55, 60, 67),
+                 (38, 53, 60, 69), (33, 52, 57, 64), (41, 57, 60, 62), (40, 55, 59, 64)]
+        _ => [(38, 57, 60, 65), (41, 57, 64, 67), (36, 55, 59, 64), (43, 57, 62, 65),
+              (38, 53, 60, 69), (45, 55, 60, 64), (41, 57, 60, 67), (36, 55, 62, 64)]
+    }
+    let mix: Vec<f32> = Vec.filled(bar * 8 * SCORE_RATE / 1000 * 2, 0.0f32)
+    for i in 0..8u64 {
+        let t = i * bar
+        let (bass, low, high, top) = notes[i]
+        let hz = 440.0 * std.f64.pow(2.0, (bass.to_f64() - 69.0) / 12.0)
+        partial(mut mix, t, bar + 650, hz, 0.20, 0.0, 0.14, 1.85)
+        partial(mut mix, t, bar + 450, hz * 2.0, 0.07, -0.18, 0.20, 1.35)
+        felt(mut mix, t + 40, low, 0.17, -0.22)
+        felt(mut mix, t + bar / 4, high, 0.14, 0.23)
+        if i != 3 && i != 7 { felt(mut mix, t + bar / 2, top, 0.125, 0.09) }
+        if i == 1 || i == 4 || i == 6 { felt(mut mix, t + bar * 3 / 4, high, 0.095, -0.18) }
+    }
+    mix
+}
+
+/// Reproducible noise, with a low-pass filter for felt impacts and rain on glass.
+priv fn rustle(mut mix: Vec<f32>, at: u64, ms: u64, amp: f64, colour: f64) {
+    let start = at * SCORE_RATE / 1000
+    let n = ms * SCORE_RATE / 1000
+    let seed: u64 = at + 17
+    let last: f64 = 0.0
+    for i in 0..n {
+        seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+        let noise = seed.to_f64() / 2147483648.0 - 1.0
+        last += colour * (noise - last)
+        let edge = std.num.min(i, n - 1 - i)
+        let envelope = std.f64.min(1.0, edge.to_f64() / (if ms > 500 { 4800.0 } else { 40.0 }))
+        let x = amp * envelope * (if ms > 500 { 1.0 } else { 1.0 - i.to_f64() / n.to_f64() })
+        mix[(start + i) * 2] += (x * last).to_f32()
+        mix[(start + i) * 2 + 1] += (x * (last * 0.72 + noise * 0.22)).to_f32()
+    }
+}
+
+priv fn foley(cue: Cue) -> Vec<f32> {
+    let ms: u64 = match cue { .Rain => 4800, .Steps => 1750, .Alarm => 1200, .Beep => 210, _ => 880 }
+    let mix: Vec<f32> = Vec.filled(ms * SCORE_RATE / 1000 * 2, 0.0f32)
+    match cue {
+        .Rain => {
+            rustle(mut mix, 0, ms, 0.19, 0.32)
+            for i in 0..96u64 {
+                let at = 180 + i * 45 + (i * i * 13) % 41
+                let hz = 540.0 + ((i * 7919) % 1800).to_f64()
+                partial(mut mix, at, 85, hz, 0.07, if i % 2 == 0 { -0.6 } else { 0.6 }, 0.001, 0.014)
+            }
+        }
+        .Knock | .Steps | .Door => {
+            let count: u64 = if cue == Cue.Steps { 4 } else { if cue == Cue.Knock { 3 } else { 1 } }
+            for i in 0..count {
+                let at = i * (if cue == Cue.Steps { 410 } else { 215 }) + (if i == 2 { 45 } else { 0 })
+                let hz: f64 = if cue == Cue.Knock { 186.0 } else { 92.0 }
+                let gain: f64 = if i % 2 == 0 { 0.46 } else { 0.36 }
+                rustle(mut mix, at, if cue == Cue.Steps { 145 } else { 32 }, gain * 0.8, 0.35)
+                partial(mut mix, at, 330, hz, gain, 0.0, 0.001, if cue == Cue.Door { 0.10 } else { 0.045 })
+                partial(mut mix, at, 200, hz * 2.71, gain * 0.45, 0.1, 0.001, 0.026)
+            }
+            if cue == Cue.Door { rustle(mut mix, 120, 55, 0.35, 0.70) }
+        }
+        .Keys => {
+            for i in 0..9u64 {
+                let at = i * 52 + (i * i * 9) % 35
+                rustle(mut mix, at, 20, 0.24, 0.86)
+                partial(mut mix, at, 290, 1510.0 + ((i * 197) % 1300).to_f64(), 0.11, 0.0, 0.001, 0.055)
+            }
+        }
+        .Beep | .Alarm => {
+            let count: u64 = if cue == Cue.Alarm { 4 } else { 1 }
+            for i in 0..count { partial(mut mix, i * 285, 185, if i % 2 == 0 { 880.0 } else { 730.0 }, 0.17, 0.0, 0.006, 0.38) }
+        }
+        _ => {}
+    }
+    mix
+}
+
+priv fn cue_wav(cue: Cue, gain: u64) -> Vec<u8> fails { sound.Error } {
+    let samples = match cue {
+        .Night | .Hope | .Tense | .Sad => accompaniment(cue)
+        _ => foley(cue)
+    }
+    // Players such as aplay have no volume argument. Apply the gain here for those only.
+    if gain < 100 {
+        let scale = gain.to_f32() / 100.0f32
+        for i in 0..samples.len() { samples[i] *= scale }
+    }
+    let clip = sound.Clip.from_stereo(SCORE_RATE.to_u32(), move samples)
+    sound.settle(mut clip, .Pcm16)?
+    sound.encode(clip, .Wav, .Pcm16)?
+}

@@ -11,6 +11,9 @@ pub struct Prefs {
     /// Whether a new story's places and characters are drawn, by an artist the reader is signed
     /// in to. Each picture counts toward their plan with it.
     pub draw: bool = true
+    /// Whether a new story's characters are played by the hand-drawn figures of `vn.figures`,
+    /// fetched from the artist's site, instead of being drawn by an agent.
+    pub figures: bool = true
     /// The id of the agent that draws them. "" for the first that is installed.
     pub artist: str = ""
     /// The model each agent uses, by the agent's id, for writing and for drawing. One that is not

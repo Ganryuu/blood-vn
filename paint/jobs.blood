@@ -9,14 +9,18 @@ pub enum Subject {
     Place,
     /// A character, alone, to stand in front of one.
     Person,
+    /// Several different expressions of the same character in a single drawing.
+    Sheet(u64),
 }
 
 /// One picture to draw.
 pub struct Job {
-    /// The asset the picture is for. A character's is made when the picture is kept.
+    /// The asset the picture is for (the first on a sheet), for progress reports.
     pub id: str
     /// The cast member it shows. "" for a place.
     pub who: str = ""
+    /// Which expressions to keep, left to right across each row. Empty for places.
+    pub moods: Vec<str> = []
     pub subject: Subject
     /// What it shows and in what style. How to make it is the artist's own part of the order.
     pub picture: str
@@ -65,16 +69,58 @@ priv fn known_of(s: vn.story.Story, c: vn.story.Character) -> str {
     out
 }
 
-priv fn person_picture(s: vn.story.Story, c: vn.story.Character) -> str {
-    let out: str = "One character for a visual novel, portrait, 2:3.\n\n"
+/// A sixth cell leaves room for stories with their own names for expressions. A longer
+/// list needs a second sheet: any more in one picture leaves too few pixels for a face.
+priv const SHEET_MAX: u64 = 6
+
+priv fn grid(count: u64) -> (u64, u64) {
+    match count {
+        1 => (1, 1)
+        2 => (2, 1)
+        3 => (3, 1)
+        4 => (2, 2)
+        _ => (3, 2)
+    }
+}
+
+priv fn expression(mood: str) -> str {
+    match mood {
+        "neutral" => "neutral: attentive eyes, calm mouth, arms relaxed"
+        "happy" => "happy: crinkled eyes, raised cheeks, a broad smile, a buoyant tilt"
+        "sad" => "sad: inner brows raised, downcast gaze, trembling frown, shoulders slumped"
+        "angry" => "angry: sharply lowered brows, narrowed eyes, tense jaw, leaning forward"
+        "surprised" => "surprised: wide eyes, high brows, open mouth, hands drawn up in shock"
+        _ => "show the emotion ${std.json.encode(mood)} clearly in the face and stance"
+    }
+}
+
+priv fn person_picture(s: vn.story.Story, c: vn.story.Character, poses: Vec<str>) -> str {
+    let count = poses.len()
+    let out: str = ""
+    if count == 1 {
+        out.push("One character for a visual novel, portrait, 2:3. Expression: ${expression(poses[0])}.\n\n")
+    } else {
+        let (cols, rows) = grid(count)
+        let w = cols * FIGURE_W.to_u64()
+        let h = rows * FIGURE_H.to_u64()
+        out.push("One visual novel expression sheet: $count drawings of THE SAME character, one in each 2:3 cell.\n")
+        out.push("Exactly $cols columns and $rows rows of equal cells on one $w by $h canvas. No visible grid or labels.\n")
+        out.push("For SVG use viewBox=\"0 0 $w $h\" and translate each 800 by 1200 group to its cell.\n")
+        out.push("Read left to right across each row, starting at the top left:\n")
+        for i in 0..count { out.push("Cell ${i + 1}: ${expression(poses[i])}.\n") }
+        if count < cols * rows { out.push("Leave the final cell entirely green.\n") }
+        out.push("Keep identity, proportions, hair, outfit, colours, lighting, scale and eye level identical throughout.\n")
+        out.push("Make the expressions unmistakably different even at small size. Leave a continuous strip of green\n")
+        out.push("between cells, both horizontally and vertically. Never overlap a neighbouring cell.\n\n")
+    }
     if c.look.trim().is_empty() {
         out.push("Who: ${known_of(s, c)}\nChoose an age, a face, hair and clothes that suit them. If they are not human, draw what they are.\n\n")
     } else {
         out.push("Who: ${c.look.trim()}\n\n")
     }
     out.push("Style: $STYLE\n\n")
-    out.push("Alone, standing, facing the viewer, arms relaxed, with a calm, neutral face. Shown from the\n")
-    out.push("thighs up, filling the height of the picture, the whole head in it with a little room above, and\n")
+    out.push("Standing, facing the viewer, centred in each portrait. Shown from the thighs up, filling the\n")
+    out.push("height of the portrait, the whole head in it with a little room above, and\n")
     out.push("nothing cut off at the sides. An original design that looks like no real person and like no\n")
     out.push("character from an existing work, whatever they are called.\n\n")
     out.push("Behind them nothing but one flat, even, pure green, #00FF00, to the edges: no shadow on it, no\n")
@@ -97,18 +143,80 @@ priv fn undrawn(a: vn.story.Asset, folder: str) -> bool needs { std.sys.Fs } {
     a.path.is_empty() || !exists(std.path.join(folder, a.path))
 }
 
-/// Whether `c` has a picture on disk.
-priv fn pictured(s: vn.story.Story, c: vn.story.Character, folder: str) -> bool needs { std.sys.Fs } {
-    for id in c.sprites.values() {
-        if s.asset(id) is .Some(a) && !a.path.is_empty() && exists(std.path.join(folder, a.path)) { return true }
+/// The fallback look and distinct expressions used by a character who takes the stage.
+/// A named expression stays in effect until changed. In an older scene without directions,
+/// the player can give an individual line its own delivery without changing the actor's mood.
+pub fn moods(s: vn.story.Story, who: str) -> Vec<str> {
+    let out: Vec<str> = ["neutral"]
+    for sc in s.scenes {
+        let directed = false
+        for b in sc.beats {
+            match b {
+                .Enter { who: id, mood, .. } if id == who && !mood.is_empty() => {
+                    directed = true
+                    if !out.contains(mood) { out.push(mood.clone()) }
+                }
+                .Say { who: id, mood, text, en, .. } if id == who => {
+                    if !mood.is_empty() {
+                        directed = true
+                        if !out.contains(mood) { out.push(mood.clone()) }
+                    } else if !directed {
+                        let inferred = vn.play.delivery(text, en)
+                        if !inferred.is_empty() && !out.contains(inferred) { out.push(inferred) }
+                    }
+                }
+                // A new setting can clear the stage before the next entrance.
+                .Bg(_) => directed = false
+                .Exit(id) if id == who => directed = false
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+priv fn plain_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 251 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+/// The story-relative name of a hand-supplied portrait. Neither part can name another folder.
+pub fn cast_path(who: str, mood: str) -> Option<str> {
+    if !plain_name(who) || !plain_name(mood) { return .None }
+    .Some("assets/cast/$who/$mood.png")
+}
+
+priv fn supplied(folder: str, who: str, mood: str) -> bool needs { std.sys.Fs } {
+    cast_path(who, mood) is .Some(path) && exists(std.path.join(folder, path))
+}
+
+priv fn pictured(s: vn.story.Story, c: vn.story.Character, folder: str, mood: str) -> bool needs { std.sys.Fs } {
+    if mood != "neutral" && supplied(folder, c.id, mood) { return true }
+    if c.sprites.get_view_str(mood) is .Some(id) && s.asset(id) is .Some(a) {
+        return !a.path.is_empty() && exists(std.path.join(folder, a.path))
     }
     false
 }
 
-/// The asset a picture of `c` is kept as: the one the story names for them, else a new one.
-priv fn figure_id(c: vn.story.Character) -> str {
-    if c.sprites.lookup_str("neutral") is .Some(id) { return id.clone() }
-    "sprite_${c.id}"
+/// Reuse a missing sprite's entry, but never take another asset's id.
+priv fn figure_id(s: vn.story.Story, c: vn.story.Character, mood: str) -> str {
+    if c.sprites.get_view_str(mood) is .Some(id) && s.asset(id) is .Some(a) && a.kind == "sprite" { return id.to_owned() }
+    let base = if mood == "neutral" { "sprite_${c.id}" } else { "sprite_${c.id}_$mood" }
+    if s.asset(base).is_none() { return base }
+    let n: u64 = 2
+    while s.asset("${base}_$n").is_some() { n += 1 }
+    "${base}_$n"
+}
+
+priv fn portraits(s: vn.story.Story, c: vn.story.Character, move poses: Vec<str>) -> Job {
+    let subject: Subject = if poses.len() == 1 { .Person } else { .Sheet(poses.len()) }
+    let id = figure_id(s, c, poses[0])
+    let picture = person_picture(s, c, poses)
+    Job { id, who: c.id.clone(), subject, moods: poses, picture }
 }
 
 /// Everything `s`, in `folder`, still needs drawn: its places, then the characters who come on
@@ -120,8 +228,20 @@ pub fn todo(s: vn.story.Story, folder: str) -> Vec<Job> needs { std.sys.Fs } {
     }
     let on_stage = s.on_stage()
     for c in s.cast {
-        if !on_stage.contains(c.id) || pictured(s, c, folder) { continue }
-        out.push(Job { id: figure_id(c), who: c.id.clone(), subject: .Person, picture: person_picture(s, c) })
+        // A supplied neutral portrait opts this character out of drawing altogether.
+        // So does a figure, even one still to be fetched: a drawing would not match the others.
+        if !on_stage.contains(c.id) || supplied(folder, c.id, "neutral") || vn.figures.find(c.figure).is_some() { continue }
+        let missing: Vec<str> = []
+        let wanted = moods(s, c.id)
+        for mood in move wanted {
+            if pictured(s, c, folder, mood) { continue }
+            missing.push(mood)
+            if missing.len() == SHEET_MAX {
+                out.push(portraits(s, c, move missing))
+                missing = []
+            }
+        }
+        if !missing.is_empty() { out.push(portraits(s, c, move missing)) }
     }
     out
 }

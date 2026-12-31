@@ -16,6 +16,9 @@ pub struct Book {
     pub readings: vn.jp.Readings = vn.jp.Readings.Hard
     /// The uploaded picture for each asset that loaded.
     pub pictures: Map<str, ui.ImageId>
+    /// Local portraits by relative path, kept separate from the story's asset ids.
+    pub portraits: Map<str, ui.ImageId> = Map.new()
+    pub history: bool = false
     /// Something the reader should know, such as a story that cannot go on. "" when all is well.
     pub problem: str = ""
     /// The word the reader clicked in the line on screen, while its entries are shown.
@@ -100,6 +103,16 @@ pub fn Book.number_key(b: Book, n: u64) -> Option<Msg> {
 /// A looked-up word belongs to the line it was clicked in: moving on closes it, a click on the
 /// stage or `Back` closes it and does nothing else.
 pub fn Book.apply(mut b: Book, msg: Msg) -> bool {
+    if msg == Msg.History && b.page == Page.Reading {
+        b.lookup = .None
+        b.history = !b.history
+        return true
+    }
+    if b.history {
+        if msg == Msg.Back { b.history = false }
+        if msg == Msg.ToggleEnglish { b.show_en = !b.show_en }
+        return true
+    }
     match msg {
         .Begin(i) => {
             b.lookup = .None

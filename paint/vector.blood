@@ -32,6 +32,10 @@ pub fn from_svg(reply: str, subject: Subject) -> Vec<u8> fails { Spoiled } {
     let (w, h, behind): (u32, u32, svg.Rgba8) = match subject {
         .Place => (1600, 900, svg.rgba(255, 255, 255, 255))
         .Person => (FIGURE_W, FIGURE_H, svg.rgba(0, 255, 0, 255))
+        .Sheet(count) => {
+            let (cols, rows) = grid(count)
+            (FIGURE_W * cols.to_u32(), FIGURE_H * rows.to_u32(), svg.rgba(0, 255, 0, 255))
+        }
     }
     let drawn = svg.render_with_background(std.bytes.of_str(text), w.to_u64(), h.to_u64(), behind) catch {
         e => fail Spoiled { why: "its drawing could not be rendered (${svg.error_message(e)})" }

@@ -81,6 +81,37 @@ test "problems go back to the agent until the story is sound" {
     assert prompts[2].contains("YOUR STORY")
 }
 
+test "the writer must repair choices that do nothing and endings nobody can reach" {
+    let s = vn.story.from_json(vn.story.tiny_json())?
+    s.scenes[0].next = vn.story.Next.Choice {
+        options: [
+            vn.story.Opt { text: "いく", en: "Go", scene: "together", effects: [], only_if: [] }
+            vn.story.Opt { text: "まつ", en: "Wait", scene: "together", effects: [], only_if: [] }
+        ]
+    }
+    let draft = write(request(), vn.jp.Kanji.standard()) { _ => vn.story.to_json(s) }
+    assert !draft.ok
+    assert draft.problems.contains("error[empty_choice_effect] scene hangar")
+    assert draft.problems.contains("error[unreachable_ending] ending lost")
+}
+
+test "choices may rejoin when a flag carries the decision into a later scene" {
+    let s = vn.story.from_json(vn.story.tiny_json().replace("\"scene\": \"alone\"", "\"scene\": \"together\""))?
+    // A flag never read by the story is no consequence.
+    assert shortfalls(request(), s).contains("error[empty_choice_effect] scene hangar")
+    s.scenes[1].next = vn.story.Next.Branch {
+        cases: [vn.story.Case { only_if: [vn.story.Cond { flag: "trust" }], scene: "homeward" }]
+        otherwise: "alone"
+    }
+    s.scenes.push(vn.story.Scene {
+        id: "homeward"
+        beats: [vn.story.Beat.Narrate { text: "ふたりで。", en: "Together.", notes: [] }]
+        next: vn.story.Next.End("home")
+    })
+    let draft = write(request(), vn.jp.Kanji.standard()) { _ => vn.story.to_json(s) }
+    assert draft.ok && draft.rounds == 1
+}
+
 test "a story that falls short of the request is sent back, and the last draft is kept" {
     let req = Request { prompt: "anything", starts: 2, endings: 3, vocab: [], rounds: 2 }
     let d = write(req, vn.jp.Kanji.standard()) { _ => vn.story.tiny_json() }
@@ -97,6 +128,38 @@ test "a character who comes on stage with nothing to be drawn from is sent back,
     // Kai speaks but never enters, so there is nobody to draw.
     assert !said.contains("character kai")
     assert !shortfalls(request(), vn.story.from_json(vn.story.tiny_json())?).contains("no_look")
+}
+
+test "with figures on, the writer is shown them, and a cast without one each is sent back" {
+    let req = Request { figures: true, ..request() }
+    assert brief(req).contains("  black-hoodie: ") && !brief(request()).contains("black-hoodie")
+    let plain = vn.story.from_json(vn.story.tiny_json())?
+    let said = shortfalls(req, plain)
+    assert said.contains("error[no_figure] character rin") && !said.contains("no_look")
+    // Kai is only heard, so nobody has to play him.
+    assert !said.contains("character kai")
+
+    let cast = plain.clone()
+    cast.cast[0].figure = "nobody"
+    assert shortfalls(req, cast).contains("error[unknown_figure] character rin")
+    cast.cast[0].figure = "black-hoodie"
+    assert !shortfalls(req, cast).contains("figure]")
+    cast.cast[1].figure = "black-hoodie"
+    cast.scenes[0].beats.push(vn.story.Beat.Enter { who: "kai", at: "right", mood: "" })
+    assert shortfalls(req, cast).contains("error[shared_figure] character kai")
+}
+
+test "every figure has its own name and an address on the artist's site for each expression" {
+    let ids: Set<str> = Set.new()
+    let known = vn.figures.all()
+    assert known.len() == 36
+    for f in known {
+        assert ids.insert(f.id.clone()) && f.w > 0 && !f.look.is_empty()
+        assert f.page_url().starts_with("https://wataokiba.net/20")
+        for i in 0..vn.figures.MOODS.len() {
+            assert f.url(i).starts_with("https://wataokiba.net/wp-content/uploads/20") && f.url(i).ends_with(".png")
+        }
+    }
 }
 
 test "json that is not a story is explained" {

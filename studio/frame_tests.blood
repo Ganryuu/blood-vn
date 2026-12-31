@@ -35,7 +35,7 @@ test "a story's background fills the stage when its picture is loaded, and witho
 }
 
 @tag("screen")
-test "a character with a picture stands on the foot of the stage, in front of the place, whatever mood they are in" {
+test "a lone actor is centred in front of the place even without the requested expression" {
     let p = staged()?
     let .Some(book) = p.app.book.take() else {
         assert false
@@ -55,8 +55,42 @@ test "a character with a picture stands on the foot of the stage, in front of th
     assert sh.core.fb.images.len() == 2
     assert sh.core.fb.images[1].image == ui.ImageId.external(rin).raw
     let rect = std.simd.f32x4.to_array(sh.core.fb.images[1].rect)
-    let foot = rect[1] + rect[3]
-    std.test.assert_msg(foot > 719.0 && foot < 721.0 && rect[3] > 550.0 && rect[0] >= 0.0 && rect[0] + rect[2] < 640.0, "Rin is drawn at ${rect[0]}, ${rect[1]}, ${rect[2]} by ${rect[3]}")
+    let centre = rect[0] + rect[2] * 0.5
+    std.test.assert_msg(centre > 639.0 && centre < 641.0 && rect[1] >= 0.0 && rect[3] > 600.0, "Rin is drawn at ${rect[0]}, ${rect[1]}, ${rect[2]} by ${rect[3]}")
+}
+
+@tag("screen")
+test "two people on one mark share the frame, then a reaction cuts to the right face" {
+    let p = staged()?
+    let book = p.app.book.take() ?? fail std.NotFound {}
+    let rin = ui.ExternalSlot { raw: 4 }
+    let kai = ui.ExternalSlot { raw: 5 }
+    let sad = ui.ExternalSlot { raw: 6 }
+    book.pictures.insert("rin_neutral", ui.ImageId.external(rin))
+    book.portraits.insert("assets/cast/kai/neutral.png", ui.ImageId.external(kai))
+    book.portraits.insert("assets/cast/rin/sad.png", ui.ImageId.external(sad))
+    book.player.stage.push(vn.play.Actor { who: "kai", at: "left", mood: "" })
+    book.advance()
+    p.app.book = .Some(book)
+    let pair = ui.Window.headless(.Dark)
+    let _ = pair.core.gpu.bind_external(rin)
+    let _ = pair.core.gpu.bind_external(kai)
+    framed(p, mut pair)
+    let images = pair.core.fb.images
+    assert images.len() == 2 && images[1].image == ui.ImageId.external(rin).raw
+    let listener = std.simd.f32x4.to_array(images[0].rect)
+    let speaker = std.simd.f32x4.to_array(images[1].rect)
+    assert listener[0] > speaker[0] && listener[3] < speaker[3]
+
+    let next = p.app.book.take() ?? fail std.NotFound {}
+    next.player.stage[0].mood = "sad"
+    p.app.book = .Some(next)
+    let close = ui.Window.headless(.Dark)
+    let _ = close.core.gpu.bind_external(sad)
+    framed(p, mut close)
+    assert close.core.fb.images.len() == 1 && close.core.fb.images[0].image == ui.ImageId.external(sad).raw
+    let face = std.simd.f32x4.to_array(close.core.fb.images[0].rect)
+    assert face[3] > speaker[3] && face[0] < 640.0 && face[0] + face[2] > 640.0
 }
 
 /// A `w` by `h` picture of one colour, as a PNG file's bytes.

@@ -171,7 +171,8 @@ priv fn writing_screen(mut v: ui.View<Msg>, job: Writing, finding: Option<Findin
                     }
                     let done: f32 = if f.of == 0 { 0.0 } else { (f.at - 1).to_f32() / f.of.to_f32() }
                     ui.kit.progress_bar(mut v, "found", done, inner, KIT)
-                    v.text_box("hint", "$artist draws its places and characters in one anime style, four at a time, a few minutes each at most. Sounds come from Freesound with the key you add in Settings. The story opens when it is done.", .Fixed(inner), .Hug, muted_style(mut v))
+                    let cast: str = if job.session.req.figures { "The characters are hand-drawn, from wataokiba.net. $artist draws the places" } else { "$artist draws the places and characters" }
+                    v.text_box("hint", "$cast, four pictures at a time. The story opens when it is ready. If recordings are missing, the reader plays its own score.", .Fixed(inner), .Hug, muted_style(mut v))
                 } else if job.stage != Stage.Drafting {
                     // Before a word is written: what the request is about is looked up.
                     v.row("round_row", ui.Box { gap: GAP_MD, align: .Center }) { mut v =>

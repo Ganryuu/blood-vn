@@ -15,6 +15,7 @@ Package {
         // writes files, and its command-line program is what uses the rest.
         Dep { name: "words", caps: [.Fs, .Stdio, .Env, .Clock] }
         Dep { name: "stock", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
+        Dep { name: "sound", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
         Dep { name: "paint", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
         Dep { name: "scout" }
         Dep { name: "crawl", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net] }

@@ -1,0 +1,79 @@
+/// Giving a character the figure the writer chose for them from `vn.figures`: fetching it from
+/// the artist's site, framing it as the stage expects, and putting it in the story's folder
+/// where a reader's own art goes. The network is the caller's.
+namespace paint
+
+/// No file on the list is over a megabyte.
+priv const FIGURE_BYTES: u64 = 8000000
+
+/// The characters who come on stage in `s`, have a figure from the list, and do not have it in
+/// `folder` yet.
+pub fn uncast(s: vn.story.Story, folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let on_stage = s.on_stage()
+    let out: Vec<str> = []
+    for c in s.cast {
+        if on_stage.contains(c.id) && plain_name(c.id) && vn.figures.find(c.figure).is_some() && !supplied(folder, c.id, "neutral") {
+            out.push(c.id.clone())
+        }
+    }
+    out
+}
+
+/// The part of the picture `bytes` that `f` shows, as a `FIGURE_W` by `FIGURE_H` PNG. It is
+/// already clear around the character.
+pub fn frame_figure(bytes: [u8], f: vn.figures.Figure) -> Vec<u8> fails { Spoiled } {
+    let source = decode_picture(bytes)?
+    let sw = source.w.to_i64()
+    let sh = source.h.to_i64()
+    let w = f.w.to_i64()
+    let h = w * 3 / 2
+    let px = source.pixels.view_of()
+    let part: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    let kept: u64 = 0
+    let inside: u64 = 0
+    for y in f.y..(f.y + h) {
+        for x in f.x..(f.x + w) {
+            if x < 0 || y < 0 || x >= sw || y >= sh {
+                for _ in 0..4 { part.push(0) }
+                continue
+            }
+            let p = ((y * sw + x) * 4).to_u64()
+            for i in 0..4u64 { part.push(px[p + i]) }
+            inside += 1
+            if px[p + 3] > 0 { kept += 1 }
+        }
+    }
+    if kept * 20 <= inside { fail Spoiled { why: "there is nobody in it" } }
+    if kept * 20 > inside * 19 { fail Spoiled { why: "it is not clear around the character" } }
+    let sized = pix.resize(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move part }, FIGURE_W, FIGURE_H, .Lanczos3) catch {
+        e => fail Spoiled { why: "it could not be resized ($e)" }
+    }
+    pix.png_lossless(sized, 6) catch {
+        e => fail Spoiled { why: "it could not be written as a PNG ($e)" }
+    }
+}
+
+/// Fetches the figure of the character `who` in `folder`, in every expression. A file the reader
+/// put there is left alone. `neutral` is saved last: while it is missing, `uncast` names them.
+pub fn cast_figure(folder: str, who: str, get: (str, u64) -> stock.Reply) needs { std.sys.Fs } fails { Spoiled } {
+    let story = stock.load_story(folder) catch {
+        stock.Trouble { message } => fail Spoiled { why: message }
+    }
+    let .Some(c) = story.character(who) else { fail Spoiled { why: "the character is no longer in the cast" } }
+    let .Some(f) = vn.figures.find(c.figure) else { fail Spoiled { why: "there is no figure called `${c.figure}`" } }
+    let n = vn.figures.MOODS.len()
+    for i in 0..n {
+        let at = n - 1 - i
+        let mood = vn.figures.MOODS[at]
+        let .Some(path) = cast_path(who, mood) else { fail Spoiled { why: "`$who` cannot name a folder" } }
+        if exists(std.path.join(folder, path)) { continue }
+        let reply = get(f.url(at), FIGURE_BYTES)
+        if reply.status != 200 {
+            fail Spoiled { why: if reply.error.is_empty() { "${vn.figures.SITE} answered ${reply.status}" } else { reply.error.clone() } }
+        }
+        write(folder, "assets/cast/$who", path, frame_figure(reply.body, f)?)?
+    }
+    stock.save_credits(folder, story) catch {
+        stock.Trouble { message } => fail Spoiled { why: message }
+    }
+}

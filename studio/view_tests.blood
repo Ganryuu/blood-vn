@@ -308,6 +308,7 @@ test "the keys do what the hints beside them say, on every screen" {
     assert pressed(mut line, .Space) == [Msg.Advance]
     assert pressed(mut line, .Enter) == [Msg.Advance]
     assert pressed(mut line, .Char { ch: 'm' }) == [Msg.ToggleSound]
+    assert pressed(mut line, .Char { ch: 'h' }) == [Msg.History]
     assert pressed(mut line, .Char { ch: 'e' }) == [Msg.ToggleEnglish]
     assert pressed(mut line, .Char { ch: 'f' }) == [Msg.CycleReadings]
     assert pressed(mut line, .Escape) == [Msg.Back]
@@ -333,6 +334,23 @@ test "the keys do what the hints beside them say, on every screen" {
     assert pressed(mut settings, .Enter) == []
     settings.app.key_draft = "AbC123xyz"
     assert pressed(mut settings, .Enter) == [Msg.SaveKey]
+}
+
+@tag("screen")
+test "reading controls work by mouse and history never consumes a choice" {
+    let p = staged()?
+    let w = shown(p)
+    sweep(mut w, mut p, 600.0, 0.0, 1270.0, 55.0)
+    assert p.got.contains(Msg.History) && p.got.contains(Msg.ToggleSound) && p.got.contains(Msg.CycleReadings)
+    p.app.apply(Msg.Advance)
+    p.app.apply(Msg.Advance)
+    p.app.apply(Msg.History)
+    std.test.assert_msg(layout_findings(p) == "", layout_findings(p))
+    assert pressed(mut p, .Char { ch: '1' }).is_empty()
+    p.app.apply(Msg.Pick(0))
+    p.app.apply(Msg.Back)
+    assert p.app.book is .Some(b) && !b.history && b.player.phase == vn.play.Phase.Choice && b.player.log.len() == 2
+    assert pressed(mut p, .Char { ch: '1' }) == [Msg.Pick(0)]
 }
 
 /// A search for the pictures and sounds of the story in `folder`, three of twelve done.

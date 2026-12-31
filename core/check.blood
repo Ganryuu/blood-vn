@@ -269,6 +269,9 @@ priv fn check_assets(mut ck: Ck, s: Story) {
     }
     for c in s.cast {
         let at = "character ${c.id}"
+        if !c.figure.is_empty() && vn.figures.find(c.figure).is_none() {
+            add(mut ck.issues, .Warning, "unknown_figure", at.clone(), "there is no figure called `${c.figure}`")
+        }
         c.sprites.for_each { mood, asset =>
             match s.asset(asset) {
                 .None => add(mut ck.issues, .Error, "unknown_asset", at.clone(), "mood `$mood` names the asset `$asset`, which does not exist")

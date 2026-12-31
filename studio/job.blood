@@ -97,7 +97,7 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
             return
         }
     }
-    let session = vn.gen.Session.begin(s.form.request())
+    let session = vn.gen.Session.begin(vn.gen.Request { figures: s.prefs.figures, ..s.form.request() })
     // With reading up on, the writer is first asked what in the request should be looked up;
     // it knows what the words mean. The story is asked for once that has been read.
     let stage: Stage = if s.prefs.read_up { Stage.Planning } else { Stage.Drafting }
@@ -232,11 +232,11 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
         }
         let folder = job.folder.clone()
         // The story names the pictures and sounds it wants; they are made and found before it opens.
-        let wanted: u64 = match try read_story(folder) {
-            .Ok(story) => lacking(story, folder)
-            .Err(_) => 0
+        let wanted = match try read_story(folder) {
+            .Ok(story) => (lacking(story, folder) > 0 && (s.prefs.draw || s.prefs.find_online)) || (s.prefs.figures && !paint.uncast(story, folder).is_empty())
+            .Err(_) => false
         }
-        if wanted > 0 && (s.prefs.draw || s.prefs.find_online) && begin_finding_after_writing(mut s, mut running, folder) {
+        if wanted && begin_finding_after_writing(mut s, mut running, folder) {
             job.note = "The story is written. Getting its pictures and sounds."
             s.writing = .Some(job)
             return
@@ -371,11 +371,20 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
         }
         .FindAssets => begin_finding(mut s, mut running)
         .ToggleSound => {
-            s.prefs.sound = !s.prefs.sound
+            if s.prefs.volume == 0 {
+                s.prefs.volume = Prefs {}.volume
+                s.prefs.sound = true
+            } else {
+                s.prefs.sound = !s.prefs.sound
+            }
             let _ = save_prefs(s.prefs_file, s.prefs)
         }
         .ToggleDraw => {
             s.prefs.draw = !s.prefs.draw
+            let _ = save_prefs(s.prefs_file, s.prefs)
+        }
+        .ToggleFigures => {
+            s.prefs.figures = !s.prefs.figures
             let _ = save_prefs(s.prefs_file, s.prefs)
         }
         .ToggleFindOnline => {
@@ -489,6 +498,7 @@ pub fn run_script(mut s: App, script: str, mut running: Option<agents.Running>) 
             s.book = .Some(b)
         }
         if c == 'e' { handle(mut s, Msg.ToggleEnglish, mut running) }
+        if c == 'j' { handle(mut s, Msg.History, mut running) }
         if c == 'f' { handle(mut s, Msg.CycleReadings, mut running) }
         if c == 'b' { handle(mut s, Msg.Back, mut running) }
         if (c == 'o' || c == 's' || c == 'p') && i < n {

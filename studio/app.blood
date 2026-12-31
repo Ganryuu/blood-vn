@@ -40,6 +40,8 @@ pub enum Msg {
     FindAssets
     /// Turn drawing a new story's places and characters on or off.
     ToggleDraw
+    /// Turn the hand-drawn figures for a new story's characters on or off.
+    ToggleFigures
     /// Who draws: 0 for the first that is installed, then the installed artists in order.
     Artist(u64)
     /// Show the model of the writer at this place in the list.
@@ -88,6 +90,8 @@ pub enum Msg {
     Pick(u64)
     ToggleEnglish
     CycleReadings
+    /// Review the conversation without moving the story forward.
+    History
     /// A click on the stage: closes the looked-up word when one is open, else moves on.
     Tap
     /// Look up the word that starts at this character of the line on screen.

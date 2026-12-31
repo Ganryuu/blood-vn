@@ -24,6 +24,7 @@ priv fn asking(library: str, move writer: agents.Agent) -> App {
     app.prefs.find_online = false
     // Nor may anything be drawn: that would be the reader's own plan with the artist.
     app.prefs.draw = false
+    app.prefs.figures = false
     app.prefs.read_up = false
     app
 }

@@ -184,6 +184,10 @@ priv fn Hunt.ask(mut h: Hunt, service: Service, kind: Kind, query: str, get: (st
             let r = get(openverse_url(kind, query), 1048576)
             if r.status == 200 { return read_openverse(text_of(r)) ?? [] }
             if r.status == 401 || r.status == 403 || r.status == 429 { h.openverse_off = true }
+            if r.status == 429 && kind != Kind.Picture {
+                let way: str = if h.sources.freesound_key.is_empty() { "Add a free Freesound key in Settings, or try again tomorrow." } else { "Try again tomorrow." }
+                h.warnings.push("Openverse has answered all the searches it allows for today. $way")
+            }
             []
         }
     }
@@ -247,6 +251,7 @@ priv fn Hunt.hunt(mut h: Hunt, a: vn.story.Asset, kind: Kind, get: (str, u64) ->
             }
         }
     }
+    if seen == 0 && h.services(kind).is_empty() { return .Err("no service would search for \"${asked[0]}\"") }
     if seen == 0 { return .Err("nothing was found for \"${asked[0]}\"") }
     .Err("nothing found for \"${asked[0]}\" could be used")
 }
@@ -286,6 +291,12 @@ pub fn credits(story: vn.story.Story) -> str {
         // A title is written only for a file that was found, and a found picture is always cut.
         if a.kind == "background" && !a.title.is_empty() { out.push(" (cut to 16:9 and resized)") }
         out.push("\n  `${a.path}`")
+    }
+    for c in story.cast {
+        let .Some(f) = vn.figures.find(c.figure) else { continue }
+        n += 1
+        out.push("\n- ${vn.jp.strip(c.name)} is played by a figure by ${vn.figures.ARTIST}, ${f.page_url()} (cropped and resized)")
+        out.push("\n  `assets/cast/${c.id}/`")
     }
     if n == 0 { out.push("\nNone of its files says where it came from.\n") } else { out.push("\n") }
     out

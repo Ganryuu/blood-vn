@@ -123,6 +123,127 @@ test "what is drawn: missing places, photographs that were found, and whoever co
     }
 }
 
+test "a sheet has the expressions a character plays, not one cell per line or one per possible mood" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let s = stock.load_story(folder)?
+        s.scenes[0].beats.push(.Enter { who: "aki", mood: "uneasy" })
+        s.scenes[0].beats.push(.Say { who: "aki", text: "やった！", mood: "sad", notes: [] })
+        s.scenes[0].beats.push(.Say { who: "aki", text: "ありがとう。", notes: [] })
+        s.scenes[0].beats.push(.Say { who: "aki", text: "えっ？", mood: "uneasy", notes: [] })
+        s.scenes[0].beats.push(.Say { who: "voice", text: "まさか！", mood: "angry", notes: [] })
+        let jobs = todo(s, folder)
+        let aki = jobs[2]
+        assert aki.subject == Subject.Sheet(3) && aki.moods == ["neutral", "uneasy", "sad"]
+        assert !aki.picture.contains("Aki") && aki.picture.contains("a boy of seventeen with a red scarf")
+        assert aki.picture.contains("uneasy") && aki.picture.contains("sad")
+        assert jobs[3].subject == Subject.Person && jobs[3].moods == ["neutral"]
+        assert !jobs.any({ j => j.who == "voice" })
+    }
+}
+
+test "a supplied neutral portrait opts out of drawing; other supplied expressions need no replacements" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let s = stock.load_story(folder)?
+        s.scenes[0].beats.push(.Say { who: "aki", text: "えっ？", mood: "surprised", notes: [] })
+        s.scenes[0].beats.push(.Say { who: "aki", text: "うん。", mood: "happy", notes: [] })
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/cast/aki"))?
+        std.sys.write_text(std.path.join(folder, "assets/cast/aki/happy.png"), "mine")?
+        let jobs = todo(s, folder)
+        assert jobs[2].moods == ["neutral", "surprised"]
+        std.sys.write_text(std.path.join(folder, "assets/cast/aki/neutral.png"), "my portrait")?
+        assert !todo(s, folder).any({ j => j.who == "aki" })
+        assert cast_path("../other", "neutral").is_none()
+        assert cast_path("aki", "../other/neutral").is_none()
+        assert cast_path("aki", "sad\\bad").is_none()
+    }
+}
+
+test "an old neutral-only character gains a look for unmarked dialogue without touching existing art" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let story = stock.load_story(folder)?
+        story.scenes[0].beats.push(.Say { who: "aki", text: "ありがとう。", en: "Thank you.", notes: [] })
+        story.cast[0].sprites.insert("neutral", "sprite_aki")
+        story.assets.push(vn.story.Asset { id: "sprite_aki", kind: "sprite", path: "assets/sprite/original.png", author: "A friend" })
+        story.assets.push(vn.story.Asset { id: "sprite_aki_happy", kind: "sprite", path: "assets/sprite/friend.png" })
+        stock.save_story(folder, story)?
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/sprite"))?
+        std.sys.write_text(std.path.join(folder, "assets/sprite/original.png"), "old")?
+        std.sys.write_text(std.path.join(folder, "assets/sprite/friend.png"), "someone else")?
+        std.sys.write_text(std.path.join(folder, "assets/sprite/sprite_aki_happy_2.png"), "not listed")?
+        let jobs = todo(story, folder)
+        assert jobs[2].subject == Subject.Person && jobs[2].moods == ["happy"]
+        keep(folder, jobs[2], drawn(300, 300, GREEN, 100, 200, 100)?, "Painter")?
+        let saved = stock.load_story(folder)?
+        let aki = saved.character("aki") ?? fail std.NotFound {}
+        assert aki.sprites.lookup_str("neutral") == .Some("sprite_aki")
+        let id = aki.sprites.get("happy")?
+        let happy = saved.asset(id) ?? fail std.NotFound {}
+        assert happy.id != "sprite_aki_happy" && happy.kind == "sprite" && happy.author == "Painter"
+        assert std.sys.Fs.read_text(std.path.join(folder, "assets/sprite/original.png"))? == "old"
+        assert std.sys.Fs.read_text(std.path.join(folder, "assets/sprite/friend.png"))? == "someone else"
+        assert std.sys.Fs.read_text(std.path.join(folder, "assets/sprite/sprite_aki_happy_2.png"))? == "not listed"
+        assert !todo(saved, folder).any({ j => j.who == "aki" })
+        // A new cue can also be supplied by hand, with the original neutral still in story.json.
+        saved.scenes[0].beats.push(.Say { who: "aki", text: "まさか！", mood: "surprised", notes: [] })
+        std.sys.Fs.make_dir_all(std.path.join(folder, "assets/cast/aki"))?
+        std.sys.write_text(std.path.join(folder, "assets/cast/aki/surprised.png"), "new art")?
+        assert !todo(saved, folder).any({ j => j.who == "aki" })
+    }
+}
+
+test "four poses drawn together become four transparent portraits in reading order or none at all" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = dir.path()
+        seed(folder)?
+        let story = stock.load_story(folder)?
+        for mood in ["happy", "angry", "sad"] {
+            story.scenes[0].beats.push(.Say { who: "aki", text: "うん。", en: "Yes.", mood: mood.clone(), notes: [] })
+        }
+        stock.save_story(folder, story)?
+        let jobs = todo(story, folder)
+        let job = jobs[2]
+        assert job.moods == ["neutral", "happy", "angry", "sad"]
+        // The artist gave us one figure spanning the seams. No half portraits or entries.
+        assert (try keep(folder, job, drawn(300, 300, GREEN, 100, 200, 100)?, "Artist")) is .Err(_)
+        assert stock.load_story(folder)? == story && !std.sys.Fs.exists(std.path.join(folder, "assets/sprite"))?
+
+        let art = r##"<svg viewBox="0 0 1600 2400">
+          <rect x="240" y="160" width="320" height="1000" fill="#203040"/>
+          <rect x="1040" y="160" width="320" height="1000" fill="#603040"/>
+          <rect x="240" y="1360" width="320" height="1000" fill="#903040"/>
+          <rect x="1040" y="1360" width="320" height="1000" fill="#c03040"/>
+        </svg>"##
+        let png = from_svg(art, job.subject)?
+        keep(folder, job, png, "Artist")?
+        let saved = stock.load_story(folder)?
+        let aki = saved.character("aki") ?? fail std.NotFound {}
+        let red: Vec<u8> = [32, 96, 144, 192]
+        for i in 0..job.moods.len() {
+            let id = aki.sprites.get(job.moods[i])?
+            let asset = saved.asset(id) ?? fail std.NotFound {}
+            let f = image.decode(std.sys.Fs.read(std.path.join(folder, asset.path))?, image.Caps.default())?
+            assert f.w == FIGURE_W && f.h == FIGURE_H && alpha_at(f, 40, 200) == 0
+            assert alpha_at(f, 400, 600) == 255 && f.pixels[(600 * 800 + 400) * 4] == red[i]
+        }
+        assert vn.story.check(saved, vn.jp.Kanji.standard()).ok
+        assert !todo(saved, folder).any({ j => j.who == "aki" })
+    }
+}
+
 /// A figure as an agent with no image tool draws one, with words around it.
 priv const BY_HAND: str = r##"Here it is:
 ```svg

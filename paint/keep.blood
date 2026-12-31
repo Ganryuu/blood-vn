@@ -8,13 +8,15 @@ pub const SOURCE: str = "drawn for this story"
 /// The folder inside a story that characters are kept in.
 priv const FIGURES: str = "assets/sprite"
 
-/// `folder/stem.ext`, or the first of `stem-2`, `stem-3`... that no other asset of `s` has.
-priv fn free_path(s: vn.story.Story, id: str, folder: str, ext: str) -> str {
+/// Also leave alone sprite files on disk that aren't listed in the story.
+priv fn free_path(s: vn.story.Story, id: str, folder: str, subject: Subject) -> str needs { std.sys.Fs } {
+    let dir = if subject == Subject.Place { stock.folder_of(.Picture) } else { FIGURES }
+    let ext = if subject == Subject.Place { "jpg" } else { "png" }
     let stem = stock.file_stem(id)
-    let path: str = "$folder/$stem.$ext"
+    let path: str = "$dir/$stem.$ext"
     let n: u64 = 2
-    while s.assets.any({ a => a.id != id && a.path == path }) {
-        path = "$folder/$stem-$n.$ext"
+    while s.assets.any({ a => a.id != id && a.path == path }) || (dir == FIGURES && exists(std.path.join(folder, path))) {
+        path = "$dir/$stem-$n.$ext"
         n += 1
     }
     path
@@ -29,29 +31,8 @@ priv fn write(folder: str, dir: str, path: str, bytes: [u8]) needs { std.sys.Fs 
     }
 }
 
-/// Makes the picture `bytes`, drawn by `artist` for `job`, part of the story in `folder`.
-pub fn keep(folder: str, job: Job, bytes: [u8], artist: str) needs { std.sys.Fs } fails { Spoiled } {
-    let story = stock.load_story(folder) catch {
-        stock.Trouble { message } => fail Spoiled { why: message }
-    }
-    let at = story.assets.find_index({ a => a.id == job.id })
-    let path: str = match job.subject {
-        .Place => {
-            let (jpeg, _, _) = stock.backdrop(bytes) catch {
-                stock.Unusable { why } => fail Spoiled { why }
-            }
-            let path = free_path(story, job.id, stock.folder_of(.Picture), "jpg")
-            write(folder, stock.folder_of(.Picture), path, jpeg)?
-            path
-        }
-        .Person => {
-            let png = cut_out(bytes)?
-            let path = free_path(story, job.id, FIGURES, "png")
-            write(folder, FIGURES, path, png)?
-            path
-        }
-    }
-    if at is .Some(i) {
+priv fn record(mut story: vn.story.Story, id: str, move path: str, artist: str) {
+    if story.assets.find_index({ a => a.id == id }) is .Some(i) {
         // Whatever was here before, the page it came from and who made it no longer hold.
         story.assets[i].path = path
         story.assets[i].source = SOURCE
@@ -59,11 +40,41 @@ pub fn keep(folder: str, job: Job, bytes: [u8], artist: str) needs { std.sys.Fs 
         story.assets[i].author = artist.clone()
         story.assets[i].title = ""
     } else {
-        story.assets.push(vn.story.Asset { id: job.id.clone(), kind: "sprite", path, source: SOURCE, author: artist.clone() })
+        story.assets.push(vn.story.Asset { id: id.clone(), kind: "sprite", path, source: SOURCE, author: artist.clone() })
     }
-    if job.subject == Subject.Person {
-        for i in 0..story.cast.len() {
-            if story.cast[i].id == job.who { story.cast[i].sprites.insert("neutral", job.id.clone()) }
+}
+
+/// Makes the picture `bytes`, drawn by `artist` for `job`, part of the story in `folder`.
+pub fn keep(folder: str, job: Job, bytes: [u8], artist: str) needs { std.sys.Fs } fails { Spoiled } {
+    let story = stock.load_story(folder) catch {
+        stock.Trouble { message } => fail Spoiled { why: message }
+    }
+    match job.subject {
+        .Place => {
+            let (jpeg, _, _) = stock.backdrop(bytes) catch {
+                stock.Unusable { why } => fail Spoiled { why }
+            }
+            let dir = stock.folder_of(.Picture)
+            let path = free_path(story, job.id, folder, job.subject)
+            write(folder, dir, path, jpeg)?
+            record(mut story, job.id, move path, artist)
+        }
+        .Person | .Sheet(_) => {
+            let .Some(i) = story.cast.find_index({ c => c.id == job.who }) else {
+                fail Spoiled { why: "the character is no longer in the cast" }
+            }
+            if supplied(folder, job.who, "neutral") { return }
+            let figures = cut_sheet(bytes, job.moods.len())?
+            for j in 0..job.moods.len() {
+                let mood = job.moods[j]
+                // The artist worked outside the story: recheck what is there before saving.
+                if pictured(story, story.cast[i], folder, mood) { continue }
+                let id = figure_id(story, story.cast[i], mood)
+                let path = free_path(story, id, folder, job.subject)
+                write(folder, FIGURES, path, figures[j])?
+                record(mut story, id, move path, artist)
+                story.cast[i].sprites.insert(mood.clone(), id)
+            }
         }
     }
     try {

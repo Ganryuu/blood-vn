@@ -215,10 +215,12 @@ test "pictures come from Commons first, which is asked again when it is too busy
             { _p => {} })?
         assert out.looked[0].found && out.looked[0].note == "\"A Nimitz Sailor Observes the Night Sky From the Hangar Bay (8842115)\" by Petty Officer 3rd Class Timothy Meyer, Public domain"
         assert searches == 2
-        // Openverse was never needed for the picture, and its refusal later is nobody's business.
+        // Openverse was never needed for the picture. When it will search for no more sounds today
+        // the reader is told so once, and not that there are none.
         assert !asked.any({ u => u.starts_with("https://api.openverse.org/v1/images/") })
         assert asked.count({ u => u.starts_with("https://api.openverse.org/") }) == 1
-        assert out.warnings.is_empty()
+        assert out.warnings == ["Openverse has answered all the searches it allows for today. Add a free Freesound key in Settings, or try again tomorrow."]
+        assert out.looked[1].note == "no service would search for \"door slam\"" && out.looked[2].note == "no service would search for \"calm piano\""
         let story = vn.story.from_json(std.sys.Fs.read_text(std.path.join(folder, "story.json"))?)?
         let bg = story.asset("bg_hangar") ?? fail std.NotFound {}
         assert bg.source == "https://commons.wikimedia.org/wiki/File:A_Nimitz_Sailor_Observes_the_Night_Sky_From_the_Hangar_Bay_(8842115).jpg"

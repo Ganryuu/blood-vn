@@ -41,6 +41,10 @@ pub struct Character {
     /// clothes.
     @std.Json(omit_empty: true)
     pub look: str = ""
+    /// The hand-drawn figure that plays them, by its id in `vn.figures`. "" to have them drawn
+    /// from `look`.
+    @std.Json(omit_empty: true)
+    pub figure: str = ""
     /// Voice for text-to-speech, in the form the voice provider uses.
     pub voice: str = ""
     /// Sprite asset for each mood, such as "neutral" -> "aki_neutral".

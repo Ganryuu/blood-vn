@@ -7,26 +7,41 @@ priv fn stand_in(move agent: agents.Agent, gives: agents.Gives) -> agents.Artist
     agents.Artist { agent, gives, how: "Draw it.", last: "Go.", note: "" }
 }
 
-/// An artist that saves a copy of `place` for a place and of `person` for a character, and is
-/// too tired for anything whose order speaks of `refuses`.
-priv fn copyist(place: str, person: str, refuses: str) -> agents.Artist {
-    let script = "case \"$1\" in *'$refuses'*) echo 'too tired' >&2; exit 1;; *'2:3'*) cp '$person' art.png;; *) cp '$place' art.png;; esac; echo done"
-    stand_in(agents.Agent { id: "copyist", name: "Copyist", program: "/bin/sh", args: ["-c", script, "sh", "{prompt}"], basis: "checked" }, .File)
+/// The test artist draws one distinct red figure per part of an expression sheet.
+priv fn blocks(n: u64) -> str {
+    let cols: u64 = if n == 4 { 2 } else { std.num.min<u64>(n, 3) }
+    let rows: u64 = if n > 3 { 2 } else { 1 }
+    let svg: str = "<svg viewBox=\"0 0 ${cols * 800} ${rows * 1200}\">"
+    for i in 0..n {
+        svg.push("<rect x=\"${200 + i % cols * 800}\" y=\"${100 + i / cols * 1200}\" width=\"${300 + i * 40}\" height=\"1000\" fill=\"#a03040\"/>")
+    }
+    svg.push("</svg>")
+    svg
 }
 
-/// A character's picture: a block of red on green, 100 by 200.
-priv fn block_on_green() -> Vec<u8> fails { image.Error } {
-    let pixels: Vec<u8> = Vec.with_capacity(300 * 300 * 4)
-    for y in 0..300u64 {
-        for x in 0..300u64 {
-            let body = x >= 100 && x < 200 && y >= 100
-            pixels.push(if body { 200 } else { 0 })
-            pixels.push(if body { 30 } else { 255 })
-            pixels.push(if body { 40 } else { 0 })
-            pixels.push(255)
+/// Returns a sheet of the requested size, as a saved PNG or as SVG text.
+priv fn copyist(folder: str, jobs: Vec<paint.Job>, gives: agents.Gives, refuses: str) -> agents.Artist
+    needs { std.sys.Fs } fails { std.sys.IoError, paint.Spoiled, image.Error }
+{
+    let script: str = "case \"$1\" in *'$refuses'*) echo 'too tired' >&2; exit 1;; "
+    for i in 0..7u64 {
+        let n = 6 - i
+        if !jobs.any({ j => j.moods.len() == n }) { continue }
+        let pattern = if n == 0 { "*" } else if n == 1 { "*'2:3'*" } else { "*'Cell $n:'*" }
+        let drawing = blocks(std.num.max<u64>(1, n))
+        if gives == agents.Gives.Svg {
+            script.push("$pattern) echo '$drawing';; ")
+        } else {
+            let file = std.path.join(folder, "art$n.png")
+            let bytes = if n == 0 { flat_png(1600, 900, 20, 30, 60)? } else {
+                paint.from_svg(drawing, if n == 1 { paint.Subject.Person } else { paint.Subject.Sheet(n) })?
+            }
+            std.sys.Fs.write(file, bytes)?
+            script.push("$pattern) cp '$file' art.png && echo done;; ")
         }
     }
-    image.png_encode(image.Image { w: 300, h: 300, pixels: move pixels })?
+    script.push("esac")
+    stand_in(agents.Agent { id: "copyist", name: "Copyist", program: "/bin/sh", args: ["-c", script, "sh", "{prompt}"], basis: "checked" }, gives)
 }
 
 @tag("process")
@@ -36,10 +51,6 @@ test "a story's places and characters are drawn, one that fails is told of, and 
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
         let tmp = std.test.TempDir.new()?
         defer tmp.close_quiet()
-        let place = std.path.join(tmp.path(), "place.png")
-        let person = std.path.join(tmp.path(), "person.png")
-        std.sys.Fs.write(place, flat_png(1600, 900, 20, 30, 60)?)?
-        std.sys.Fs.write(person, block_on_green()?)?
         let folder = std.path.join(tmp.path(), "night")
         std.sys.Fs.make_dir_all(folder)?
         std.sys.write_text(std.path.join(folder, "story.json"), std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
@@ -48,13 +59,13 @@ test "a story's places and characters are drawn, one that fails is told of, and 
         assert jobs.len() == 9
         let heard: Vec<u64> = []
         // Kai's overalls are more than this artist can face.
-        let first = draw_all(folder, jobs, copyist(place, person, "navy mechanic"), { ended, _id => heard.push(ended) })
-        assert first.of == 9 && first.done == 8 && heard == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        let first = draw_all(folder, jobs, copyist(tmp.path(), jobs, .File, "navy mechanic")?, { ended, _id => heard.push(ended) })
+        std.test.assert_msg(first.of == 9 && first.done == 8 && heard == [1, 2, 3, 4, 5, 6, 7, 8, 9], std.text.join(first.notes, "; "))
         std.test.assert_msg(first.notes.len() == 1 && first.notes[0] == "sprite_kai: too tired", std.text.join(first.notes, "; "))
 
         let left = paint.todo(read_story(folder)?, folder)
         assert left.len() == 1 && left[0].who == "kai"
-        let second = draw_all(folder, left, copyist(place, person, "nothing at all"), { _ended, _id => {} })
+        let second = draw_all(folder, left, copyist(tmp.path(), left, .File, "nothing at all")?, { _ended, _id => {} })
         assert second.done == 1 && second.trouble == ""
         // Only the nine sounds are missing now, and the story still opens.
         let story = read_story(folder)?
@@ -71,10 +82,8 @@ test "an artist with no image tool answers with drawings, and they become the st
         defer tmp.close_quiet()
         let folder = tmp.path()
         std.sys.write_text(std.path.join(folder, "story.json"), std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
-        // The same shape does for a place and for a character: it is drawn on nothing.
-        let draws = "echo 'Here:'; echo '<svg viewBox=\"0 0 800 1200\"><path d=\"M300 1200 L300 300 L500 300 L500 1200 Z\" fill=\"#a03040\"/></svg>'"
         let jobs = paint.todo(read_story(folder)?, folder)
-        let out = draw_all(folder, jobs, stand_in(shell(draws), .Svg), { _ended, _id => {} })
+        let out = draw_all(folder, jobs, copyist(folder, jobs, .Svg, "nothing at all")?, { _ended, _id => {} })
         std.test.assert_msg(out.done == 9 && out.trouble == "", std.text.join(out.notes, "; "))
         assert paint.todo(read_story(folder)?, folder).is_empty()
         // One that only talks is told of.

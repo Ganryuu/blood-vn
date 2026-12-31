@@ -48,30 +48,84 @@ priv fn near_edge(behind: Vec<bool>, w: u64, h: u64) -> Vec<bool> {
     out
 }
 
+priv fn decode_picture(bytes: [u8]) -> image.Image fails { Spoiled } {
+    image.decode(bytes, image.Caps.default()) catch {
+        e => fail Spoiled { why: "it is not a picture this can read ($e)" }
+    }
+}
+
 /// The character in the picture `bytes`, cut out, as a PNG that is clear around them:
 /// `FIGURE_W` by `FIGURE_H`, standing on its lower edge.
 pub fn cut_out(bytes: [u8]) -> Vec<u8> fails { Spoiled } {
-    let source = image.decode(bytes, image.Caps.default()) catch {
-        e => fail Spoiled { why: "it is not a picture this can read ($e)" }
+    let source = decode_picture(bytes)?
+    cut_cell(source, 0, 0, source.w.to_u64(), source.h.to_u64())?
+}
+
+/// Find a green strip near the requested division, so a slightly off-centre drawing isn't
+/// sliced through the face. Across rows first, then down each row separately.
+priv fn division(source: image.Image, vertical: bool, start: u64, end: u64, expected: u64, radius: u64) -> u64 fails { Spoiled } {
+    let stride = source.w.to_u64()
+    let px = source.pixels.view_of()
+    for i in 0..(2 * radius + 1) {
+        let at = if i % 2 == 0 { expected + i / 2 } else { expected - (i + 1) / 2 }
+        let clear = for along in start..end {
+            let p = if vertical { along * stride + at } else { at * stride + along }
+            let before = if vertical { p - 1 } else { p - stride }
+            if !green_enough(px, p * 4) || !green_enough(px, before * 4) { break false }
+        } else { true }
+        if clear { return at }
     }
+    fail Spoiled { why: "the expressions are not separated by green" }
+}
+
+/// Decode the sheet once. Keep nothing until every requested cell has yielded a distinct figure.
+priv fn cut_sheet(bytes: [u8], count: u64) -> Vec<Vec<u8>> fails { Spoiled } {
+    if count == 1 { return [cut_out(bytes)?] }
+    let (cols, rows) = grid(count)
+    let source = decode_picture(bytes)?
     let w = source.w.to_u64()
     let h = source.h.to_u64()
+    if w < cols * 64 || h < rows * 64 { fail Spoiled { why: "the expression sheet is only $w by $h pixels" } }
+    let out: Vec<Vec<u8>> = []
+    let top: u64 = 0
+    for row in 0..rows {
+        let bottom = if row + 1 == rows { h } else { division(source, false, 0, w, h / rows, h / rows / 5)? }
+        let left: u64 = 0
+        for col in 0..cols {
+            if out.len() == count { break }
+            let right = if col + 1 == cols { w } else { division(source, true, top, bottom, w * (col + 1) / cols, w / cols / 5)? }
+            let png = cut_cell(source, left, top, right - left, bottom - top)?
+            if out.contains(png) { fail Spoiled { why: "two expressions are the same drawing" } }
+            out.push(png)
+            left = right
+        }
+        top = bottom
+    }
+    out
+}
+
+priv fn cut_cell(source: image.Image, x0: u64, y0: u64, w: u64, h: u64) -> Vec<u8> fails { Spoiled } {
     if w < 64 || h < 64 { fail Spoiled { why: "it is only $w by $h pixels" } }
+    let stride = source.w.to_u64()
     let px = source.pixels.view_of()
-    let right = (w - 1) * 4
-    if !green_enough(px, 0) || !green_enough(px, right) { fail Spoiled { why: "the character is not on the plain green that was asked for" } }
-    let kr = px[0].to_i32()
-    let kg = px[1].to_i32()
-    let kb = px[2].to_i32()
+    let first = (y0 * stride + x0) * 4
+    let right = first + (w - 1) * 4
+    if !green_enough(px, first) || !green_enough(px, right) { fail Spoiled { why: "the character is not on the plain green that was asked for" } }
+    let kr = px[first].to_i32()
+    let kg = px[first + 1].to_i32()
+    let kb = px[first + 2].to_i32()
     // How much greener than anything else the green behind is.
     let pure = kg - std.num.max<i32>(kr, kb)
 
     let behind: Vec<bool> = Vec.with_capacity(w * h)
-    for i in 0..(w * h) {
-        let dr = (px[i * 4].to_i32() - kr).abs()
-        let dg = (px[i * 4 + 1].to_i32() - kg).abs()
-        let db = (px[i * 4 + 2].to_i32() - kb).abs()
-        behind.push(dr <= NEAR && dg <= NEAR && db <= NEAR)
+    for y in 0..h {
+        for x in 0..w {
+            let p = first + (y * stride + x) * 4
+            let dr = (px[p].to_i32() - kr).abs()
+            let dg = (px[p + 1].to_i32() - kg).abs()
+            let db = (px[p + 2].to_i32() - kb).abs()
+            behind.push(dr <= NEAR && dg <= NEAR && db <= NEAR)
+        }
     }
     let edge = near_edge(behind, w, h)
 
@@ -85,9 +139,10 @@ pub fn cut_out(bytes: [u8]) -> Vec<u8> fails { Spoiled } {
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x
-            let r = px[i * 4].to_i32()
-            let g = px[i * 4 + 1].to_i32()
-            let b = px[i * 4 + 2].to_i32()
+            let p = first + (y * stride + x) * 4
+            let r = px[p].to_i32()
+            let g = px[p + 1].to_i32()
+            let b = px[p + 2].to_i32()
             // An edge pixel is part character and part green: how green it is says how much of
             // each, and taking the green's share away leaves the character's own colour.
             let over = g - std.num.max<i32>(r, b)

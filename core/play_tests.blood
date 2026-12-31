@@ -13,6 +13,92 @@ test "playback opens on the first line with the stage set" {
     assert p.scene_id() == "hangar"
 }
 
+test "changing places loses bystanders but not an entrance before the cut or a continuing speaker" {
+    let s = tiny()?
+    s.assets.push(vn.story.Asset { id: "street", kind: "background", path: "street.jpg", wanted: "A street at dawn" })
+    s.scenes[0].beats = [
+        vn.story.Beat.Bg("hangar")
+        vn.story.Beat.Enter { who: "rin", at: "left" }
+        vn.story.Beat.Enter { who: "kai", at: "right", mood: "sad" }
+        vn.story.Beat.Narrate { text: "よる。", notes: [] }
+        vn.story.Beat.Bg("street")
+        vn.story.Beat.Narrate { text: "あさ。", notes: [] }
+        vn.story.Beat.Bg("street")
+        vn.story.Beat.Say { who: "kai", text: "あれ？", notes: [] }
+        vn.story.Beat.Enter { who: "rin", at: "center", mood: "surprised" }
+        vn.story.Beat.Bg("hangar")
+        vn.story.Beat.Narrate { text: "あめ。", notes: [] }
+        vn.story.Beat.Enter { who: "kai", at: "left" }
+        vn.story.Beat.Say { who: "kai", text: "ただいま。", mood: "happy", notes: [] }
+    ]
+    let p = Player.begin(move s, "rin_route")?
+    p.advance()?
+    assert p.stage == [Actor { who: "kai", at: "right", mood: "sad" }]
+    p.advance()?
+    p.advance()?
+    assert p.stage == [Actor { who: "rin", at: "center", mood: "surprised" }]
+    p.advance()?
+    assert p.stage[1] == Actor { who: "kai", at: "left", mood: "happy" }
+}
+
+test "a scene jump and a repeated background keep the cast and their direction" {
+    let s = tiny()?
+    s.scenes[1].beats = [
+        vn.story.Beat.Bg("hangar")
+        vn.story.Beat.Enter { who: "rin", at: "center", mood: "angry" }
+        vn.story.Beat.Say { who: "kai", text: "ごめん。", notes: [] }
+        vn.story.Beat.Bg("hangar")
+        vn.story.Beat.Say { who: "rin", text: "もういい。", notes: [] }
+    ]
+    let p = Player.begin(move s, "rin_route")?
+    p.advance()?
+    p.advance()?
+    p.pick(0)?
+    // Kai is heard off stage. Rin reacts without speaking.
+    assert p.stage == [Actor { who: "rin", at: "center", mood: "angry" }]
+    p.advance()?
+    assert p.stage == [Actor { who: "rin", at: "center", mood: "angry" }]
+}
+
+test "a directed silence differs from a story that has not cued any music" {
+    let s = tiny()?
+    s.scenes[0].beats = [
+        vn.story.Beat.Narrate { text: "よる。", notes: [] }
+        vn.story.Beat.Music("")
+        vn.story.Beat.Narrate { text: "あさ。", notes: [] }
+        vn.story.Beat.Music("night")
+        vn.story.Beat.Narrate { text: "あめ。", notes: [] }
+        vn.story.Beat.Music("")
+        vn.story.Beat.Narrate { text: "ゆき。", notes: [] }
+    ]
+    let p = Player.begin(move s, "rin_route")?
+    assert !p.music_cued && p.music == ""
+    p.advance()?
+    assert p.music_cued && p.music == ""
+    p.advance()?
+    assert p.music_cued && p.music == "night"
+    p.advance()?
+    assert p.music_cued && p.music == ""
+    p.advance()?
+    assert p.music_cued && p.music == ""
+}
+
+test "unmarked speech has momentary expressions, not a reaction to every question or shout" {
+    assert delivery("{嬉|うれ}しい！", "") == "happy"
+    assert delivery("{怖|こわ}い。", "") == "sad"
+    assert delivery("もう{疲|つか}れた…。", "") == "sad"
+    assert delivery("やめなさい！", "") == "angry"
+    assert delivery("ここは{通|とお}さない！", "") == "angry"
+    assert delivery("カイ…？", "") == "surprised"
+    assert delivery("", "Thank you!") == "happy"
+    assert delivery("", "I'm sorry.") == "sad"
+    assert delivery("", "How dare you!") == "angry"
+    assert delivery("", "What?!") == "surprised"
+    assert delivery("どこ？", "Where?") == ""
+    assert delivery("いくよ！", "Let's go!") == ""
+    assert delivery("", "I'm not happy about it.") == ""
+}
+
 test "a choice follows the last line and offers every option" {
     let p = Player.begin(tiny()?, "rin_route")?
     p.advance()?
@@ -36,6 +122,7 @@ test "picking applies effects and leads to that ending" {
     assert p.flags.lookup_str("trust") == .Some(1)
     assert p.scene_id() == "together"
     assert p.line is .Some(l) && l.who == "kai"
+    assert p.stage == [Actor { who: "rin", mood: "neutral", at: "left" }]
     p.advance()?
     assert p.phase == Phase.Ended
     assert p.ending is .Some(e) && e.id == "home" && e.kind == "good"

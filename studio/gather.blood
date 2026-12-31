@@ -17,6 +17,8 @@ priv const USER_AGENT: str = "blood-vn/0.1"
 pub fn pause_before(url: str) -> i64 {
     if url.starts_with("https://commons.wikimedia.org/w/rest.php/") { return 2000 }
     if url.starts_with("https://freesound.org/apiv2/") || url.starts_with("https://api.openverse.org/") { return 1100 }
+    // One person's site, given freely: no faster than someone clicking through it.
+    if url.starts_with(vn.figures.SITE) { return 1000 }
     350
 }
 
@@ -48,9 +50,9 @@ priv fn unheard(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } 
     n
 }
 
-/// How many pictures are still to be drawn and sounds still to be found for `story`.
+/// How many pictures are still to be drawn or fetched and sounds still to be found for `story`.
 pub fn lacking(story: vn.story.Story, folder: str) -> u64 needs { std.sys.Fs } {
-    paint.todo(story, folder).len() + unheard(story, folder)
+    paint.uncast(story, folder).len() + paint.todo(story, folder).len() + unheard(story, folder)
 }
 
 /// Notes in the file `progress` that the work is on number `at` of `of`, for the window to read.
@@ -80,6 +82,44 @@ priv fn draw_pictures(folder: str, jobs: Vec<paint.Job>, artist: Option<agents.A
     said
 }
 
+/// Fetches `url` for the helper, after the pause its service is owed.
+priv fn fetch_slowly(url: str, limit: u64, trace: bool) -> stock.Reply
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let config = crawl.Config { seeds: [], obey_robots: false, timeout_ms: 60000, user_agent: USER_AGENT, max_body: limit }
+    std.time.sleep(std.time.millis(pause_before(url)))
+    let page = crawl.fetch(url, config)
+    // A search that says "too often" is asked once more after a wait. A file server
+    // that says it means it for minutes, so the next file is tried instead.
+    if page.status == 429 && pause_before(url) > 1000 {
+        std.time.sleep(std.time.millis(BACK_OFF_MS))
+        page = crawl.fetch(url, config)
+    }
+    if trace { std.sys.Stdio.eprintln("blood-vn: ${page.status} ${page.bytes} bytes ${page.fetch_ms} ms ${stock.without_key(url)} ${page.error}") }
+    if page.truncated { return stock.Reply { error: "larger than $limit bytes" } }
+    stock.Reply { status: page.status, body: page.body.clone(), error: page.error.clone() }
+}
+
+/// Fetches the figures of the characters `cast` for the story in `folder`, and says how it went.
+/// `get` fetches an address; `tell` hears of each character as their turn comes.
+pub fn fetch_figures(folder: str, cast: Vec<str>, get: (str, u64) -> stock.Reply, tell: (u64, str) -> ()) -> str needs { std.sys.Fs } {
+    let done: u64 = 0
+    let trouble: str = ""
+    for i in 0..cast.len() {
+        tell(i + 1, cast[i])
+        try {
+            paint.cast_figure(folder, cast[i], get)?
+            done += 1
+        } catch {
+            paint.Spoiled { why } => if trouble.is_empty() { trouble = why }
+        }
+    }
+    let said: str = "Fetched $done of ${cast.len()} characters."
+    if !trouble.is_empty() { said.push(" The rest could not be had from wataokiba.net: ${scout.one_line(trouble, 240)}") }
+    said.push("\n")
+    said
+}
+
 /// What `blood-vn --find-assets FOLDER` does, with no window: fills the story's folder and
 /// prints how it went, a sentence or two first and then a line for each thing worth knowing.
 /// `artist` draws the pictures. The settings say which of the two halves to do.
@@ -93,41 +133,31 @@ pub fn find_assets(folder: str, prefs: Prefs, artist: Option<agents.Artist>) -> 
         }
     }
     let progress = progress_file(folder)
+    let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
+    let cast = paint.uncast(story, folder)
     let jobs = paint.todo(story, folder)
     let sounds = unheard(story, folder)
     let to_draw: u64 = if prefs.draw { jobs.len() } else { 0 }
     let to_find: u64 = if prefs.find_online { sounds } else { 0 }
-    let of = to_draw + to_find
-    let drew: str = if to_draw > 0 { draw_pictures(folder, jobs, artist, prefs.artist, { ended, id => mark(progress, std.num.min<u64>(ended + 1, of), of, id) }) } else { "" }
-    if jobs.is_empty() && sounds == 0 { drew = "The story has every picture and sound it needs.\n" }
-    if !prefs.draw && jobs.len() > 0 { drew = "Drawing is turned off in Settings.\n" }
+    let to_cast: u64 = if prefs.figures { cast.len() } else { 0 }
+    let of = to_cast + to_draw + to_find
+    let drew: str = if to_cast > 0 {
+        fetch_figures(folder, cast, { url, limit => fetch_slowly(url, limit, trace) }, { at, id => mark(progress, at, of, id) })
+    } else { "" }
+    if to_draw > 0 { drew.push(draw_pictures(folder, jobs, artist, prefs.artist, { ended, id => mark(progress, std.num.min<u64>(to_cast + ended + 1, of), of, id) })) }
+    if cast.is_empty() && jobs.is_empty() && sounds == 0 { drew = "The story has every picture and sound it needs.\n" }
+    if !prefs.figures && cast.len() > 0 { drew.push("Hand-drawn characters are turned off in Settings.\n") }
+    if !prefs.draw && jobs.len() > 0 { drew.push("Drawing is turned off in Settings.\n") }
     if !prefs.find_online && sounds > 0 { drew.push("Looking for sounds is turned off in Settings.\n") }
     let code: u8 = if to_find == 0 {
         if (try std.sys.Stdio.write_out(drew)).is_err() { 1 } else { 0 }
     } else {
-        let base = crawl.Config { seeds: [], obey_robots: false, timeout_ms: 60000, user_agent: USER_AGENT }
-        let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
         let done = try stock.fill(
             folder,
             // Photographs are never used: beside drawn characters they are another world.
             stock.Sources { freesound_key: prefs.freesound_key.clone(), pictures: false },
-            { url, limit =>
-                std.time.sleep(std.time.millis(pause_before(url)))
-                let page = crawl.fetch(url, crawl.Config { max_body: limit, ..base.clone() })
-                // A search that says "too often" is asked once more after a wait. A file server
-                // that says it means it for minutes, so the next file is tried instead.
-                if page.status == 429 && pause_before(url) > 1000 {
-                    std.time.sleep(std.time.millis(BACK_OFF_MS))
-                    page = crawl.fetch(url, crawl.Config { max_body: limit, ..base.clone() })
-                }
-                if trace { std.sys.Stdio.eprintln("blood-vn: ${page.status} ${page.bytes} bytes ${page.fetch_ms} ms ${stock.without_key(url)} ${page.error}") }
-                if page.truncated {
-                    stock.Reply { error: "larger than $limit bytes" }
-                } else {
-                    stock.Reply { status: page.status, body: page.body.clone(), error: page.error.clone() }
-                }
-            },
-            { p => mark(progress, to_draw + p.at, of, p.id) },
+            { url, limit => fetch_slowly(url, limit, trace) },
+            { p => mark(progress, to_cast + to_draw + p.at, of, p.id) },
         )
         match done {
             .Ok(out) => {

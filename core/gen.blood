@@ -23,6 +23,9 @@ pub struct Request {
     /// What was read on the internet about the request before writing: other people's words,
     /// already cut to size. "" when nothing was read.
     pub context: str = ""
+    /// Whether the cast is played by the hand-drawn figures in `vn.figures`. Without it, each
+    /// character is described for an artist to draw.
+    pub figures: bool = false
 }
 
 /// The story format, as told to the agent.
@@ -50,24 +53,29 @@ A story is ONE JSON object with these keys:
 
 A scene plays its beats in order, then follows "next". Each beat is one of:
 
-  {"do": "say", "who": "rin", "text": "...", "en": "...",
+  {"do": "say", "who": "rin", "mood": "surprised", "text": "あれが、{敵|てき}？", "en": "That's the enemy?",
    "notes": [{"word": "敵", "reading": "てき", "meaning": "enemy"}]}
-  {"do": "narrate", "text": "...", "en": "..."}
+  {"do": "narrate", "text": "あの{白|しろ}いマフラーだ。", "en": "The same white scarf."}
   {"do": "bg", "asset": "bg_hangar"}
   {"do": "music", "asset": "bgm_quiet"}              plays on, over and over, until the next "music" beat;
                                                      {"do": "music"} with no asset stops it
   {"do": "sound", "asset": "sfx_alarm"}              heard once, with the line that follows it
-  {"do": "enter", "who": "rin", "at": "left"}        "at" is "left", "center" or "right"
+  {"do": "enter", "who": "rin", "at": "center", "mood": "happy"}
   {"do": "exit", "who": "rin"}
   {"do": "set", "flag": "met_kai", "value": 1}
   {"do": "add", "flag": "trust", "by": 1}
+
+On "enter", "at" is "left", "center" or "right". Another "enter" for the same person moves
+them or changes their face without adding a second copy. On "enter" and "say", "mood" is one
+of "neutral", "happy", "sad", "angry", "surprised". It lasts until changed. A "say" alone
+does not bring anyone on stage. Write no sprite files or sprite ids; the artist draws those.
 
 "next" is one of:
 
   {"kind": "goto", "scene": "morning"}
   {"kind": "choice", "prompt": "リンはどうする？", "en": "What does Rin do?", "options": [
-      {"text": "...", "en": "...", "scene": "scene_a", "effects": [{"flag": "trust", "op": "add", "value": 1}]},
-      {"text": "...", "en": "...", "scene": "scene_b"} ]}
+      {"text": "カイに{合図|あいず}する", "en": "Signal Kai", "scene": "signal", "effects": [{"flag": "trust", "op": "add", "value": 1}]},
+      {"text": "{一人|ひとり}で{行|い}く", "en": "Go alone", "scene": "alone"} ]}
   {"kind": "branch", "cases": [ {"only_if": [{"flag": "trust", "op": ">=", "value": 1}], "scene": "scene_c"} ],
    "otherwise": "scene_d"}
   {"kind": "end", "ending": "home"}
@@ -113,6 +121,63 @@ priv fn vocab_lines(words: Vec<vn.story.Word>) -> str {
     out
 }
 
+priv const DIRECTION: str = r##"
+WRITING THE SCENES
+
+- Open each start in the middle of a specific problem. What does this person need right now?
+  Who wants something incompatible, and why would the reader care about both? Let each point
+  of view uncover something the other missed. Make the requested subject cause the trouble.
+- In act1 plant one small detail the reader can see or hear. In act2 make a discovery or a
+  decision change its meaning and force a costly move. In act3 show what became of it in
+  each ending, in the scene itself. End on an action or an image, not a lesson or a summary.
+- Give each speaker a distinct Japanese voice: rhythm, politeness, how they address each other,
+  what they dodge. Let a change of register mean something. One might answer a plea with a
+  practical question while their hands give them away. No speeches explaining shared history.
+- One tap, one beat. Cut greetings and repetition that do no work. Alternate quick exchanges
+  with brief, concrete narration: a gesture, a sound, something out of place. Let the reader
+  sit with a reaction before the next revelation. Simple language can still carry subtext.
+- Offer actions a person might actually take. Put a different thing at risk in each option;
+  don't label the right answer. Show an immediate response to the pick. If paths rejoin, use
+  effects and later conditions to remember it: who turns up, what is possible, who pays.
+  Trace a playable path to every ending before replying.
+
+DIRECTING THE STAGE
+
+- Give everyone a "look". Show each place with a "bg" before staging the people there.
+  An empty stage can establish a place or make an absence felt. Bring someone on with "enter"
+  when the reader sees them, before their first on-screen line. Only voices heard from off
+  screen should speak without being there.
+- Frame a lone person at "center". For a conversation move them aside with another "enter"
+  to make room. No more than three at once, each in their own place. Bring someone forward
+  to center for a private admission; use "exit" for a departure or a cut away. Don't leave
+  the whole cast parked left and right. Re-stage at a new place; keep continuity across picks.
+- Give each "enter" and on-screen "say" a "mood". Change expression on the turn in the
+  dialogue, not at random. Show a silent listener reacting with another "enter" at the same
+  spot before a line of narration. Return to "neutral" when the moment passes.
+- Directions between two lines happen together. To let a change land, give it its own line.
+  Put a sound immediately before its impact, one per line. Let music carry across scenes;
+  change it at a turn, or stop it for a moment of silence and cue it back in.
+"##
+
+/// The figures a writer may cast, and how. "" when the cast is to be drawn.
+priv fn casting(req: Request) -> str {
+    if !req.figures { return "" }
+    let out: str = "\nCASTING\n\n"
+    out.push("The characters are not drawn from a description: each is played by a finished figure from the\n")
+    out.push("list below, all by one artist. In \"cast\", give everyone who comes on stage \"figure\", the id of\n")
+    out.push("theirs, and leave \"look\" out. This overrides what is said about \"look\" elsewhere.\n\n")
+    out.push("- Choose first and write second: build each person's age, work and manner around the figure\n")
+    out.push("  that plays them. If nobody on the list fits a part, change the part.\n")
+    out.push("- One figure plays one character. Pick figures a reader can tell apart at a glance, and dress\n")
+    out.push("  the cast for the same world: no kimono in an office without a reason in the story.\n")
+    out.push("- Nothing in the text may contradict what the figure shows (hair, eyes, clothes). It wears the\n")
+    out.push("  same clothes all through.\n")
+    out.push("- Someone only heard or only told about needs no figure, and never gets an \"enter\".\n\n")
+    let known = vn.figures.all()
+    for f in known { out.push("  ${f.id}: ${f.look}\n") }
+    out
+}
+
 /// What the story must be, apart from being well formed.
 priv fn assignment(req: Request) -> str {
     let out: str = "THE LEARNER ASKED FOR\n\n  ${req.prompt}\n\n"
@@ -131,9 +196,6 @@ priv fn assignment(req: Request) -> str {
     out.push("  sport), written as Japanese writes it, so that the story is about what they asked for.\n")
     out.push("- Put the words a learner should take away in \"vocab\", and add \"notes\" to lines that use a\n")
     out.push("  word above ${req.level}.\n")
-    out.push("- Give everyone in the cast a \"look\". Bring a character on stage with an \"enter\" beat before they\n")
-    out.push("  first speak in a scene, and off with \"exit\" when they leave. No more than three at once, each at\n")
-    out.push("  their own place.\n")
     out.push("- For each place, add a background asset and show it with a \"bg\" beat when the story gets there.\n")
     out.push("- Add a music asset for each mood the story moves through, two to four in all, and start each\n")
     out.push("  with a \"music\" beat where its mood begins. The first scene of every start begins with one.\n")
@@ -142,6 +204,8 @@ priv fn assignment(req: Request) -> str {
     out.push("- Give every asset \"wanted\", and music and sounds \"search\" too. Leave \"source\", \"license\" and\n")
     out.push("  \"author\" out: the pictures are drawn afterwards, in one anime style, and the sounds are found\n")
     out.push("  among freely licensed ones.\n")
+    out.push(DIRECTION)
+    out.push(casting(req))
     if req.vocab.len() > 0 {
         out.push("\nWORDS THE STORY MUST USE\n\nUse each of these in the story text, written exactly like this, and list each in \"vocab\":\n\n")
         out.push(vocab_lines(req.vocab))
@@ -254,6 +318,28 @@ priv fn staging(s: vn.story.Story) -> (u64, u64, u64) {
     (shown, played, heard)
 }
 
+/// What is wrong with who plays whom, one a line.
+priv fn miscast(s: vn.story.Story) -> str {
+    let on_stage = s.on_stage()
+    let out: str = ""
+    for i in 0..s.cast.len() {
+        let c = s.cast[i].clone()
+        if !on_stage.contains(c.id) { continue }
+        if c.figure.is_empty() {
+            out.push("error[no_figure] character ${c.id}: they come on stage but have no \"figure\"; choose one from the list\n")
+        } else if vn.figures.find(c.figure).is_none() {
+            out.push("error[unknown_figure] character ${c.id}: there is no figure called `${c.figure}`; choose one from the list\n")
+        }
+        for j in 0..i {
+            if !c.figure.is_empty() && s.cast[j].figure == c.figure {
+                out.push("error[shared_figure] character ${c.id}: `${c.figure}` already plays ${s.cast[j].id}; choose another\n")
+                break
+            }
+        }
+    }
+    out
+}
+
 /// The characters who come on stage in `s` with no "look" to draw them from, in cast order.
 priv fn unseen(s: vn.story.Story) -> Vec<str> {
     let on_stage = s.on_stage()
@@ -264,6 +350,27 @@ priv fn unseen(s: vn.story.Story) -> Vec<str> {
     out
 }
 
+/// Only flags read by a branch or a conditional option can affect a reader's route.
+priv fn tested_flags(s: vn.story.Story) -> Set<str> {
+    let flags: Set<str> = Set.new()
+    for sc in s.scenes {
+        match sc.next {
+            .Branch { cases, .. } => {
+                for c in cases {
+                    for cond in c.only_if { let _ = flags.insert(cond.flag.clone()) }
+                }
+            }
+            .Choice { options, .. } => {
+                for o in options {
+                    for cond in o.only_if { let _ = flags.insert(cond.flag.clone()) }
+                }
+            }
+            _ => {}
+        }
+    }
+    flags
+}
+
 /// Ways the story falls short of the request, one a line. "" when it meets it.
 pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
     let out: str = ""
@@ -272,9 +379,27 @@ pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
     if s.endings.len() < req.endings { out.push("error[endings] story: there are ${s.endings.len()} endings; write at least ${req.endings}\n") }
     let (shown, played, heard) = staging(s)
     if shown == 0 { out.push("error[no_backgrounds] story: no scene shows a background; add background assets and a \"bg\" beat for each place\n") }
-    for who in unseen(s) { out.push("error[no_look] character $who: they come on stage but have no \"look\" to be drawn from; add one\n") }
+    if req.figures {
+        out.push(miscast(s))
+    } else {
+        for who in unseen(s) { out.push("error[no_look] character $who: they come on stage but have no \"look\" to be drawn from; add one\n") }
+    }
     if played == 0 { out.push("error[no_music] story: nothing starts any music; add music assets and a \"music\" beat where each mood begins\n") }
     if heard == 0 { out.push("error[no_sounds] story: nothing is ever heard; add sound assets and a \"sound\" beat before the lines they go with\n") }
+    let has_choice = false
+    let flags = tested_flags(s)
+    for sc in s.scenes {
+        if sc.next is .Choice { options, .. } {
+            has_choice = true
+            // A common destination is fine if the pick can change what happens there or later.
+            if options.len() < 2 || options.any({ o => o.scene != options[0].scene }) { continue }
+            let same = options.all({ o => o.effects == options[0].effects })
+            if same || !options.any({ o => o.effects.any({ e => flags.contains(e.flag) }) }) {
+                out.push("error[empty_choice_effect] scene ${sc.id}: every option leads to the same scene without a meaningful change; show distinct consequences or set a flag that changes a later branch\n")
+            }
+        }
+    }
+    if !has_choice { out.push("error[no_choices] story: give the reader choices that change what happens\n") }
     for w in req.vocab {
         if !s.vocab.any({ have => have.word == w.word }) {
             out.push("error[vocab_missing] vocab: add ${w.word} to \"vocab\" and use it in the story\n")
@@ -308,7 +433,11 @@ priv fn judge(req: Request, table: vn.jp.Kanji, json: str) -> Verdict fails { st
     let report = vn.story.check(story, table)
     let problems = shortfalls(req, story)
     for i in report.issues {
-        if i.severity == vn.story.Severity.Error { problems.push("error[${i.code}] ${i.at}: ${i.message}\n") }
+        // Older stories still play with these warnings. A writer can repair a false choice
+        // or an ending counted towards the request that no reader can actually reach.
+        if i.severity == vn.story.Severity.Error || i.code == "single_option" || i.code == "unreachable_ending" {
+            problems.push("error[${i.code}] ${i.at}: ${i.message}\n")
+        }
     }
     Verdict { text: vn.story.to_json(story), ok: problems.is_empty(), problems }
 }

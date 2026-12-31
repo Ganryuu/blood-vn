@@ -22,6 +22,34 @@ pub struct Line {
     pub notes: Vec<vn.story.Note>
 }
 
+/// A momentary expression for an unmarked spoken line, never a change to the actor's mood.
+/// Ordinary questions and raised voices alone tell us too little about the speaker.
+pub fn delivery(text: str, en: str) -> str {
+    if text.contains("{") { return expression(vn.jp.strip(text), en) }
+    expression(text, en)
+}
+
+priv fn has_cue(line: str, cues: [str]) -> bool {
+    for cue in cues {
+        if line.contains(cue) { return true }
+    }
+    false
+}
+
+priv fn expression(ja: str, en: str) -> str {
+    if has_cue(ja, ["ふざけるな", "許さない", "黙れ", "やめろ", "やめなさい！", "通さない！", "うるさい！"]) { return "angry" }
+    if has_cue(ja, ["ごめん", "悲しい", "かなしい", "寂しい", "さびしい", "怖い", "こわい", "つかれた", "疲れた", "さようなら…"]) { return "sad" }
+    if has_cue(ja, ["ありがとう", "うれしい", "嬉しい", "よかった！", "やった！", "おかえり"]) { return "happy" }
+    let words = en.lower()
+    if has_cue(words, ["how dare you", "shut up!", "i'm furious", "i hate you", "stop it!"]) { return "angry" }
+    if has_cue(words, ["i'm sorry", "i’m sorry", "so sorry", "i'm sad", "i'm scared", "i miss you"]) { return "sad" }
+    if words.starts_with("sorry,") || words.starts_with("sorry.") { return "sad" }
+    if has_cue(words, ["thank you", "thanks!", "i'm glad", "i'm happy", "we did it!"]) { return "happy" }
+    if has_cue(ja, ["びっくり", "まさか", "しまった", "えっ？", "えっ！", "！？", "？！", "…！", "…？", "!?", "?!"]) { return "surprised" }
+    if has_cue(words, ["?!", "!?", "...?", "no way!", "what!", "...who are you?"]) { return "surprised" }
+    ""
+}
+
 /// An option the reader can pick now.
 @derive(Eq, Show)
 pub struct Pick {
@@ -69,6 +97,8 @@ pub struct Player {
     pub bg: str
     /// Music asset id, or "" for silence.
     pub music: str
+    /// True even when the author explicitly called for silence.
+    pub music_cued: bool = false
     /// A sound to play once with this step, or "".
     pub sound: str
     pub stage: Vec<Actor>
@@ -162,6 +192,20 @@ priv fn set_mood(mut stage: Vec<Actor>, who: str, mood: str) {
     }
 }
 
+/// Some older stories carry a speaker through a cut without repeating their entrance.
+priv fn continues(beats: Vec<vn.story.Beat>, from: u64, bg: str, who: str) -> bool {
+    for i in from..beats.len() {
+        match beats[i] {
+            .Say { who: speaker, .. } => if speaker == who { return true }
+            .Enter { who: actor, .. } => if actor == who { return false }
+            .Exit(actor) => if actor == who { return false }
+            .Bg(asset) => if asset != bg { return false }
+            _ => {}
+        }
+    }
+    false
+}
+
 priv fn show(mut p: Player, move line: Line) {
     p.log.push(line.clone())
     p.line = .Some(line)
@@ -172,6 +216,8 @@ priv fn show(mut p: Player, move line: Line) {
 /// or the end.
 priv fn run(mut p: Player) fails { Stuck } {
     let quiet: u64 = 0
+    // Entrances in the same step as a cut belong to the new shot, even before its bg beat.
+    let arrived: Vec<str> = []
     p.sound = ""
     while true {
         quiet += 1
@@ -179,25 +225,38 @@ priv fn run(mut p: Player) fails { Stuck } {
         if p.beat < p.story.scenes[p.scene].beats.len() {
             let b = p.story.scenes[p.scene].beats[p.beat].clone()
             p.beat += 1
-            match b {
+            match move b {
                 .Say { who, text, en, mood, voice, notes } => {
                     if !mood.is_empty() { set_mood(mut p.stage, who, mood) }
-                    show(mut p, Line { who: who.clone(), text: text.clone(), en: en.clone(), voice: voice.clone(), notes: notes.clone() })
+                    show(mut p, Line { who, text, en, voice, notes })
                     return
                 }
                 .Narrate { text, en, voice, notes } => {
-                    show(mut p, Line { who: "", text: text.clone(), en: en.clone(), voice: voice.clone(), notes: notes.clone() })
+                    show(mut p, Line { who: "", text, en, voice, notes })
                     return
                 }
-                .Bg(asset) => p.bg = asset.clone()
-                .Enter { who, mood, at } => enter(mut p.stage, who, mood, at)
+                .Bg(asset) => {
+                    if !p.bg.is_empty() && p.bg != asset {
+                        let beats = p.story.scenes[p.scene].beats
+                        let next_beat = p.beat
+                        p.stage.retain({ a => arrived.contains(a.who) || continues(beats, next_beat, asset, a.who) })
+                    }
+                    p.bg = asset
+                }
+                .Enter { who, mood, at } => {
+                    enter(mut p.stage, who, mood, at)
+                    arrived.push(who)
+                }
                 .Exit(who) => p.stage.retain({ a => a.who != who })
-                .Music(asset) => p.music = asset.clone()
-                .Sound(asset) => p.sound = asset.clone()
-                .Set { flag, value } => p.flags.insert(flag.clone(), value)
+                .Music(asset) => {
+                    p.music_cued = true
+                    p.music = asset
+                }
+                .Sound(asset) => p.sound = asset
+                .Set { flag, value } => p.flags.insert(flag, value)
                 .Add { flag, by } => {
                     let have = p.flags.lookup_str(flag) ?? 0
-                    p.flags.insert(flag.clone(), have + by)
+                    p.flags.insert(flag, have + by)
                 }
             }
             continue

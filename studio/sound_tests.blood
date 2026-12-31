@@ -29,9 +29,9 @@ test "what should be heard follows the story, and only while it is read with sou
     assert wanted_sound(app) == Wanted { track: "/s/assets/music/bgm.ogg", effect: "", step: 1 }
     app.apply(Msg.Advance)
     assert wanted_sound(app) == Wanted { track: "/s/assets/music/bgm.ogg", effect: "/s/assets/sound/door.ogg", step: 2 }
-    // A `music` beat with no asset stops the music; a sound with no file yet is no sound.
+    // Explicit silence wins over the local score, but the alarm still has a cue.
     app.apply(Msg.Advance)
-    assert wanted_sound(app) == Wanted { track: "", effect: "", step: 3 }
+    assert wanted_sound(app) == Wanted { accent: "later", step: 3 }
     app.apply(Msg.Back)
     assert wanted_sound(app) == Wanted {}
     app.apply(Msg.Begin(0))
@@ -47,6 +47,7 @@ test "a player's arguments carry the file and the loudness its own way" {
     assert all[0].fill("/a b/x.ogg", 42) == ["--volume", "0.42", "/a b/x.ogg"]
     assert all[0].fill("x.ogg", 7) == ["--volume", "0.07", "x.ogg"]
     assert all[0].fill("x.ogg", 250) == ["--volume", "1.00", "x.ogg"]
+    assert all[0].fill("a/{percent}/x.ogg", 25) == ["--volume", "0.25", "a/{percent}/x.ogg"]
     assert all[1].program == "paplay" && all[1].fill("x.ogg", 50) == ["--volume=32768", "x.ogg"]
     assert all[3].program == "mpv" && all[3].fill("x.ogg", 70) == ["--no-video", "--really-quiet", "--volume=70", "x.ogg"]
     // aplay reads WAV and nothing else: it must never be handed an Ogg, which it plays as noise.
@@ -63,33 +64,30 @@ test "a player can be named by hand" {
     assert custom_player("   ").is_none()
 }
 
-/// Waits up to two seconds for `path` to exist.
-priv fn appears(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    for _ in 0..200u64 {
-        if exists_file(path) { return true }
-        std.time.sleep(std.time.millis(10))
+/// Let the test player finish. The desk still owns the child and observes its exit on
+/// the next tick, just as it would after playing a whole recording.
+priv fn finish_track(mut slot: Option<std.sys.IoChild>) needs { std.sys.Process, std.test.Asserts } {
+    let .Some(started) = slot.take() else {
+        std.test.assert_msg(false, "no player started")
+        return
     }
-    false
-}
-
-/// Looks in on the desk until music has been started `n` times, for at most two seconds.
-priv fn until_tracks(mut desk: SoundDesk, mut app: App, n: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    for _ in 0..200u64 {
-        desk.follow(mut app)
-        if starts_of(desk).0 >= n { return true }
-        std.time.sleep(std.time.millis(10))
-    }
-    false
+    let child = started
+    let done = child.wait_within(2000000000) catch { std.sys.IoError { .. } => .None }
+    seat_child(mut slot, .Some(child))
+    std.test.assert_msg(done.is_some(), "the test player did not finish")
 }
 
 @tag("process")
 @target(os: "linux")
 @timeout(ms: 20000)
 test "the desk starts the music with the scene, plays a sound once, and stops with the story" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
-        let tmp = std.test.TempDir.new()?
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Test, std.sys.Random.Live } {
+        std.sys.Clock.Test.reset()
+        let here = std.sys.Fs.resolve(".")?
+        let tmp = std.test.TempDir.new_in(here, "studio-sound-")?
         defer tmp.close_quiet()
-        let folder = tmp.path()
+        let folder = std.path.relative(here, std.sys.Fs.resolve(tmp.path())?)
+        assert !folder.starts_with("/")
         std.sys.Fs.make_dir_all(std.path.join(folder, "assets/music"))?
         std.sys.Fs.make_dir_all(std.path.join(folder, "assets/sound"))?
         std.sys.write_text(std.path.join(folder, "assets/music/bgm.ogg"), "stand-in")?
@@ -103,14 +101,18 @@ test "the desk starts the music with the scene, plays a sound once, and stops wi
 
         app.apply(Msg.Begin(0))
         desk.follow(mut app)
+        std.sys.Clock.Test.advance(std.time.millis(25000))
         let at_first = (app.sounding, desk.has_music(), starts_of(desk))
-        let music_heard = appears(std.path.join(folder, "assets/music/bgm.ogg.played"))
-        // The track ends at once. Looking in again starts it over: that is the loop.
-        let looped = until_tracks(mut desk, mut app, 2)
+        assert desk.score.file.starts_with("/") && app.sound_note.is_empty()
+        finish_track(mut desk.music)
+        let music_heard = exists_file(std.path.join(folder, "assets/music/bgm.ogg.played"))
+        desk.follow(mut app)
+        let looped = starts_of(desk).0 == 2 && app.sound_note.is_empty()
 
         app.apply(Msg.Advance)
         desk.follow(mut app)
-        let door_heard = appears(std.path.join(folder, "assets/sound/door.ogg.played"))
+        finish_track(mut desk.effect)
+        let door_heard = exists_file(std.path.join(folder, "assets/sound/door.ogg.played"))
         let at_second = starts_of(desk).1
         // The same step looked at again does not play its sound again.
         desk.follow(mut app)
@@ -125,8 +127,8 @@ test "the desk starts the music with the scene, plays a sound once, and stops wi
         assert at_first == (true, true, (1, 0))
         assert music_heard && looped && door_heard
         assert at_second == 1 && again == 1
-        // The music was stopped by the story, and the third line's sound has no file to play.
-        assert at_third == (false, false, 1)
+        // An effect without a recording plays over the silence, and keeps the timer alive.
+        assert at_third == (true, false, 2)
     }
 }
 
@@ -134,7 +136,7 @@ test "the desk starts the music with the scene, plays a sound once, and stops wi
 @target(os: "linux")
 @timeout(ms: 20000)
 test "music that is still playing is stopped when the reader leaves or turns sound off" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
         let tmp = std.test.TempDir.new()?
         defer tmp.close_quiet()
         let folder = tmp.path()
@@ -155,13 +157,20 @@ test "music that is still playing is stopped when the reader leaves or turns sou
         app.apply(Msg.Advance)
         desk.follow(mut app)
         let heard = starts_of(desk).1
+        assert desk.effect.is_some()
         app.prefs.sound = false
         desk.follow(mut app)
-        assert !app.sounding && !desk.has_music()
+        assert !app.sounding && !desk.has_music() && desk.effect.is_none()
         app.prefs.sound = true
         // Sound back on: the music returns, and the line's sound is not played a second time.
         desk.follow(mut app)
         assert desk.has_music() && heard == 1 && starts_of(desk).1 == 1
+        app.prefs.volume = 0
+        desk.follow(mut app)
+        assert !app.sounding && !desk.has_music() && desk.effect.is_none()
+        app.prefs.volume = 30
+        desk.follow(mut app)
+        assert desk.has_music() && starts_of(desk).1 == 1
         app.apply(Msg.Back)
         desk.follow(mut app)
         assert !desk.has_music()
@@ -173,17 +182,129 @@ test "music that is still playing is stopped when the reader leaves or turns sou
 @target(os: "linux")
 @timeout(ms: 20000)
 test "a machine with no player stays silent and says so once" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
         let tmp = std.test.TempDir.new()?
         defer tmp.close_quiet()
         let folder = tmp.path()
         std.sys.Fs.make_dir_all(std.path.join(folder, "assets/music"))?
         std.sys.write_text(std.path.join(folder, "assets/music/bgm.ogg"), "stand-in")?
         let app = sound_app(folder)?
-        let desk = SoundDesk.with_player(Player { program: "blood-vn-no-such-player", args: ["{file}"] })
         app.apply(Msg.Begin(0))
+        let absent = SoundDesk {}
+        absent.follow(mut app)
+        assert !app.sounding && app.sound_note.contains("No player")
+        absent.close()
+        let desk = SoundDesk.with_player(Player { program: "blood-vn-no-such-player", args: ["{file}"] })
         desk.follow(mut app)
-        assert !app.sounding && !desk.has_music()
+        assert !app.sounding && !desk.has_music() && app.sound_note.contains("Cannot start")
         desk.close()
     }
+}
+
+test "a story before music was written has a score, but an opening rest stays silent" {
+    let start = r#"{"do":"music","asset":"bgm"},"#
+    let app = App.new("library")
+    app.show(Book.open(vn.story.from_json(SOUND_STORY.replace(start, ""))?, "old")?)
+    app.apply(Msg.Begin(0))
+    assert wanted_sound(app) == Wanted { step: 1, bed: .Some("") }
+    app.show(Book.open(vn.story.from_json(SOUND_STORY.replace(start, r#"{"do":"music"},"#))?, "rest")?)
+    app.apply(Msg.Begin(0))
+    assert wanted_sound(app) == Wanted { step: 1 }
+    app.apply(Msg.Advance)
+    assert wanted_sound(app).bed.is_none()
+    app.show(Book.open(vn.story.from_json(SOUND_STORY.replace("assets/music/bgm.ogg", ""))?, "pending")?)
+    app.apply(Msg.Begin(0))
+    assert wanted_sound(app) == Wanted { step: 1, bed: .Some("bgm") }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
+test "a missing recording plays a cached WAV outside the story and cleans it up" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let app = sound_app(tmp.path())?
+        let desk = SoundDesk.with_player(Player { program: "sleep", args: ["30"] })
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        let file = desk.score.file.clone()
+        let bytes: Vec<u8> = std.sys.Fs.read(file) ?? []
+        assert app.sounding && app.sound_note.contains("Built-in")
+        assert !file.starts_with(tmp.path()) && file.ends_with(".wav")
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert starts_of(desk) == (1, 1) && desk.effect.is_some()
+        app.prefs.volume = 0
+        desk.follow(mut app)
+        assert !app.sounding && desk.effect.is_none() && app.sound_note.is_empty()
+        app.prefs.volume = 70
+        desk.follow(mut app)
+        assert desk.score.file == file && starts_of(desk) == (2, 1)
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        assert !app.sounding
+        desk.close()
+        assert !exists_file(file)
+        assert std.sys.Fs.list(tmp.path())?.is_empty()
+        let clip = sound.decode(bytes)?
+        assert clip.seconds() > 15.0 && clip.channels == 2
+    }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
+test "a player rejecting a track gets one local fallback, not an endless loop" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "assets/music"))?
+        std.sys.write_text(std.path.join(tmp.path(), "assets/music/bgm.ogg"), "unplayable")?
+        let app = sound_app(tmp.path())?
+        app.apply(Msg.Begin(0))
+        let desk = SoundDesk.with_player(Player { program: "false", args: ["{file}"] })
+        desk.follow(mut app)
+        finish_track(mut desk.music)
+        desk.follow(mut app)
+        finish_track(mut desk.music)
+        desk.follow(mut app)
+        assert !app.sounding && app.sound_note.contains("failed")
+        for _ in 0..10u64 { desk.follow(mut app) }
+        assert starts_of(desk) == (2, 0) && !app.sounding
+        desk.close()
+    }
+}
+
+priv fn cue_energy(samples: [f32]) -> f64 {
+    let energy: f64 = 0.0
+    for x in samples { energy += x.to_f64() * x.to_f64() }
+    std.f64.sqrt(energy / samples.len().to_f64())
+}
+
+test "the instrumental bed is audible with headroom and has quiet seams" {
+    let clip = sound.decode(cue_wav(.Night, 100)?)?
+    let x: [f32] = clip.audio.samples
+    let level = cue_energy(x)
+    assert level > 0.035 && level < 0.2
+    for sample in x { assert sample.abs() < 0.95f32 }
+    assert cue_energy(x[0..32]) < 0.001
+    assert cue_energy(x[(x.len() - 32)..]) < 0.001
+}
+
+test "local effects distinguish rain from trains and knocks from a closing door" {
+    assert effect_cue("sfx_rain") == .Some(Cue.Rain)
+    assert effect_cue("train whistle").is_none()
+    assert effect_cue("door knock") == .Some(Cue.Knock)
+    let full = sound.decode(cue_wav(.Knock, 100)?)?
+    let soft = sound.decode(cue_wav(.Knock, 25)?)?
+    let x: [f32] = full.audio.samples
+    let level = cue_energy(x)
+    let ratio = cue_energy(soft.audio.samples) / level
+    assert level > 0.03 && ratio > 0.24 && ratio < 0.26
+    // Three separate impacts, not a continuous tone.
+    assert cue_energy(x[0..1600]) > 0.09 && cue_energy(x[5600..6400]) < 0.01
+    assert cue_energy(x[7000..8500]) > 0.09 && cue_energy(x[15300..16800]) > 0.09
+    let rain = sound.decode(cue_wav(.Rain, 100)?)?
+    assert rain.seconds() > 3.0 && cue_energy(rain.audio.samples) > 0.02
 }
