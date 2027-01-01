@@ -23,9 +23,8 @@ pub struct Root {
 /// Whether the real path `real` is the folder `root` or something inside it. Both are absolute
 /// and already resolved: this compares text and nothing else.
 pub fn within(root: str, real: str) -> bool {
-    if !root.starts_with("/") || !real.starts_with("/") { return false }
-    if root == "/" || real == root { return true }
-    real.len() > root.len() && real.starts_with(root) && real.byte(root.len()) == '/'
+    if root == real { return std.path.is_abs_in(std.path.host_flavor(), root) }
+    vn_host.within(root, real)
 }
 
 /// The path an argument stands for before any link is followed: `path` itself when it is
@@ -37,7 +36,8 @@ pub fn as_written(root: str, path: str) -> str fails { Fault } {
     for b in bytes {
         if b == 0 || b == '\n' || b == '\r' { fail Fault { message: "a path holds a NUL or a line break" } }
     }
-    let joined = if path.starts_with("/") { std.path.normalize(path) } else { std.path.normalize(std.path.join(root, path)) }
+    let flavor = if root.starts_with("/") { std.path.PathFlavor.Posix } else { std.path.PathFlavor.Windows }
+    let joined = std.path.normalize_in(flavor, std.path.join_in(flavor, root, path))
     if !within(root, joined) {
         fail Fault { message: "$path is outside the tool folder $root: paths are relative to that folder and may not leave it" }
     }
@@ -106,7 +106,7 @@ pub fn Root.to_write(r: Root, path: str) -> str needs { std.sys.Fs } fails { Fau
             if !(st.kind is .File) { fail Fault { message: "$path is not an ordinary file and will not be written over" } }
         }
         .Err(_) => {
-            let dir = std.path.parent(real) ?? r.dir.clone()
+            let dir = std.path.parent_in(std.path.host_flavor(), real) ?? r.dir.clone()
             std.sys.Fs.make_dir_all(dir) catch {
                 std.sys.IoError { kind, .. } => fail Fault { message: "the folder for $path cannot be made: ${io_words(kind)}" }
             }
@@ -118,6 +118,13 @@ pub fn Root.to_write(r: Root, path: str) -> str needs { std.sys.Fs } fails { Fau
 /// A real path as the agent should see it: relative to the folder when it is inside.
 pub fn Root.shown(r: Root, real: str) -> str {
     if real == r.dir { return "." }
-    if within(r.dir, real) && r.dir != "/" { return real[(r.dir.len() + 1)..].clone() }
+    if vn_host.within(r.dir, real) {
+        if r.dir.starts_with("/") {
+            let from: u64 = if r.dir == "/" { 1 } else { r.dir.len() + 1 }
+            return real[from..].clone()
+        }
+        let from = if r.dir.ends_with("\\") || r.dir.ends_with("/") { r.dir.len() } else { r.dir.len() + 1 }
+        return real[from..].clone().replace("\\", "/")
+    }
     real.clone()
 }

@@ -224,12 +224,38 @@ priv fn words_flag(args: Vec<str>) -> Vec<vn.story.Word> {
     }
 }
 
+/// For `new stories/night`, the other directories in `stories` are the same shelf the
+/// window would see. Read only their story files; missing or unreadable ones are skipped.
+priv fn sibling_art(library: str) -> vn.gen.Rotation needs { std.sys.Fs } {
+    let history = vn.gen.ArtHistory.new()
+    let entries = std.sys.Fs.list(library) ?? []
+    for e in entries {
+        if e.kind != std.sys.FileKind.Dir { continue }
+        let file = std.path.join(std.path.join(library, e.name), "story.json")
+        let .Ok(meta) = try std.sys.Fs.stat(file) else { continue }
+        if meta.kind != std.sys.FileKind.File { continue }
+        let .Ok(story) = try load(file) else { continue }
+        let figures: Vec<str> = []
+        let places: Vec<str> = []
+        for c in move story.cast {
+            if !c.figure.is_empty() { figures.push(c.figure) }
+        }
+        for a in move story.assets {
+            if a.kind == "background" && !a.place.is_empty() { places.push(a.place) }
+        }
+        history.record(figures, places, meta.modified.ns)
+    }
+    history.rotation()
+}
+
 priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
     let ops = operands(args)
     if ops.len() != 2 { fail Problem { message: "new takes a folder and, in quotes, what you want to read" } }
     let folder = ops[0].clone()
     let file = std.path.join(folder, "story.json")
+    let draft_file = std.path.join(folder, "draft.json")
     if std.sys.Fs.exists(file)? { fail Problem { message: "$file already exists; choose another folder" } }
+    if std.sys.Fs.exists(draft_file)? { fail Problem { message: "$draft_file already exists; choose another folder" } }
 
     let found = agents.installed()
     if found.len() == 0 { fail Problem { message: "no terminal agent is installed; `blood-vn-cli agents` lists the ones this can use" } }
@@ -258,6 +284,8 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.S
     }
     let timeout = number_flag(args, "--timeout", 900)?
     std.sys.Fs.make_dir_all(folder)?
+    let parent = std.path.parent(std.sys.Fs.resolve(folder)?) ?? "."
+    req.rotation = sibling_art(parent)
 
     let round: u64 = 0
     let draft = vn.gen.write(req, vn.jp.Kanji.standard()) { prompt =>
@@ -270,12 +298,13 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.S
     if !draft.text.trim().starts_with("{") {
         fail Problem { message: "${agent.name} did not reply with a story:\n${draft.text}" }
     }
-    std.sys.write_text(file, draft.text)?
     if !draft.ok {
+        std.sys.write_text(draft_file, draft.text)?
         std.sys.Stdio.eprintln("after ${draft.rounds} rounds the story still has problems:\n${draft.problems}")
-        std.sys.Stdio.eprintln("the draft is in $file; `blood-vn-cli check $folder` shows what is left to fix")
+        std.sys.Stdio.eprintln("the draft is in $draft_file; it has not been added to the library")
         return 1
     }
+    std.sys.write_text(file, draft.text)?
     let story = load(folder)?
     let report = vn.story.check(story, vn.jp.Kanji.standard())
     std.sys.Stdio.write_out("${shown(story.title)}  ${story.title_en}\n${report.render()}wrote $file in ${draft.rounds} round(s)\n")?

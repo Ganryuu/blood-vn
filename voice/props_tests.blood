@@ -1,0 +1,20 @@
+namespace voice
+
+@tag("property")
+test "VOICEVOX never accepts a truncated recording even with an updated RIFF size" {
+    verify.property(name: "short WAV", trials: 100) { mut t =>
+        let wav = recording()
+        let length = t.pick(wav.len())
+        if length >= 8 { wav[4] = (length - 8).to_u8() }
+        if length >= 44 { wav[40] = (length - 44).to_u8() }
+        !pcm_wav(wav[..length])
+    }
+}
+
+test "VOICEVOX rejects inconsistent PCM fields, unsupported formats and oversized chunks" {
+    for offset in [16u64, 20, 22, 24, 28, 32, 34, 43] {
+        let wav = recording()
+        wav[offset] = 255
+        assert !pcm_wav(wav)
+    }
+}

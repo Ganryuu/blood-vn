@@ -160,6 +160,67 @@ test "with hand-drawn places on, a background naming one there is not is sent ba
     assert !shortfalls(req, s).contains("unknown_place")
 }
 
+test "a new cast and setting are chosen by the writer, not swapped in after the fact" {
+    let history = ArtHistory.new()
+    history.record(["black-hoodie", "robot", "private-figure"], ["living2:night", "bar", "private-place:day"], 1)
+    let req = Request { hand_drawn: true, rotation: history.rotation(), ..request() }
+    let s = vn.story.from_json(vn.story.tiny_json())?
+    s.cast[0].figure = "black-hoodie"
+    s.assets[0].place = "living2:day"
+    let table = vn.jp.Kanji.standard()
+    let job = Session.begin(move req)
+    assert !job.prompt.contains("black-hoodie") && !job.prompt.contains("living2") && !job.prompt.contains("\"bar\"")
+    assert !job.prompt.contains("private-figure") && !job.prompt.contains("private-place")
+    // There is only one machine in the cast, and it is still available for a robot story.
+    assert job.prompt.contains("  robot: ") && job.prompt.contains("  station_platform: ")
+    job.take(table, vn.story.to_json(s))
+    assert !job.done()
+    assert job.prompt.contains("error[unavailable_figure] character rin") && job.prompt.contains("error[unavailable_place] asset hangar")
+    assert !job.prompt.contains("  black-hoodie: ") && !job.prompt.contains("  living2: ") && !job.prompt.contains("  bar: ")
+    assert vn.story.from_json(job.draft.text)?.cast[0].figure == "black-hoodie"
+    s.cast[0].figure = "robot"
+    s.assets[0].place = "station_platform:night"
+    job.take(table, vn.story.to_json(s))
+    assert job.done() && job.draft.ok && job.draft.rounds == 2
+}
+
+test "when all the students have appeared the least used return, oldest first on a tie" {
+    let history = ArtHistory.new()
+    history.record(["school-uniform-messy"], [], 30)
+    history.record(["school-uniform-neat"], [], 10)
+    let first = brief(Request { hand_drawn: true, rotation: history.rotation(), ..request() })
+    assert first.contains("  school-uniform-neat: ") && !first.contains("  school-uniform-messy: ")
+    // The older one has played two parts now. Frequency comes before recency.
+    history.record(["school-uniform-neat"], [], 20)
+    let next = brief(Request { hand_drawn: true, rotation: history.rotation(), ..request() })
+    assert next.contains("  school-uniform-messy: ") && !next.contains("  school-uniform-neat: ")
+}
+
+test "different lights in a story count just once when the shelf has used every setting" {
+    let places: Vec<str> = []
+    for p in vn.places.all() {
+        if p.id != "living2" { places.push(p.id.clone()) }
+    }
+    let history = ArtHistory.new()
+    history.record(["black-hoodie"], places, 10)
+    history.record([], places, 20)
+    history.record([], ["living2:day", "living2:evening", "living2:night", "bar"], 30)
+    let req = Request { hand_drawn: true, rotation: history.rotation(), ..request() }
+    let shown = brief(req)
+    assert shown.contains("  living2: ") && !shown.contains("  bar: ")
+    let s = vn.story.from_json(vn.story.tiny_json())?
+    s.cast[0].figure = "robot"
+    s.assets[0].place = "living2"
+    assert shortfalls(req, s).is_empty()
+    s.assets[0].place = "bar"
+    assert shortfalls(req, s).contains("error[unavailable_place]")
+    s.cast[1].figure = "black-hoodie"
+    assert shortfalls(req, s).contains("error[unavailable_figure] character kai")
+    // The artist-drawn mode is independent of the hand-drawn lists.
+    let drawn = Request { hand_drawn: false, ..req }
+    assert !brief(drawn).contains("CASTING") && shortfalls(drawn, s).is_empty()
+}
+
 test "every place has its own name and an address on the artist's site for each of its lights" {
     let ids: Set<str> = Set.new()
     let known = vn.places.all()

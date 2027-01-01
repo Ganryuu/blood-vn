@@ -1,0 +1,68 @@
+namespace voice
+
+/// Safe to show to a reader. HTTP errors may carry both the line and the engine's reply;
+/// neither belongs in an error message.
+pub struct Problem {
+    pub message: str
+}
+
+priv const ENGINE: str = "http://127.0.0.1:50021"
+priv const MAX_TEXT: u64 = 2048
+priv const MAX_QUERY: u64 = 1 << 20
+priv const MAX_WAV: u64 = 16 << 20
+
+/// Speak one plain line (up to 2,048 UTF-8 bytes) in the given VOICEVOX style.
+/// Returns a PCM WAV, including the RIFF header. Run outside the window's event loop.
+pub fn synthesize(text: str, speaker: u64) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { Problem } {
+    // Permit cleartext and private addresses only for these two fixed loopback requests.
+    // ClientFetch is single-hop: a redirect cannot forward the line or the audio query.
+    let policy = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { http.ClientFetch(policy) } { speak(text, speaker)? }
+}
+
+priv fn post(move url: str, move payload: http.ClientBody, limit: u64) -> Vec<u8>
+    needs { http.Client } fails { Problem } {
+    let request = http.ClientRequest {
+        method: .Post
+        url: move url
+        body: move payload
+        max_response_bytes: limit
+        timeout: http.ClientTimeout { connect_ms: 2000, headers_ms: 55000, idle_ms: 10000, total_ms: 60000 }
+    }
+    let response = http.Client.execute(request) catch { _ =>
+        fail Problem { message: "No complete reply from VOICEVOX. Check that the engine is running on 127.0.0.1:50021." }
+    }
+    if response.status != 200u16 {
+        fail Problem { message: "VOICEVOX returned HTTP ${response.status}. Check the speaker style ID." }
+    }
+    let http.ClientResponse { body, .. } = move response
+    body
+}
+
+// Leave the engine's pronunciation, tuning and any extra fields byte-for-byte intact.
+priv fn audio_query(data: [u8]) -> bool fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(data)
+    doc.skip_value()?
+    if !doc.at_end() { return false }
+    let phrases = std.json.Cursor.new(data).field("accent_phrases")?
+    phrases.kind()? is .Array
+}
+
+priv fn speak(text: str, speaker: u64) -> Vec<u8> needs { http.Client } fails { Problem } {
+    if text.len() > MAX_TEXT { fail Problem { message: "The line is too long for VOICEVOX (2,048 UTF-8 bytes maximum)." } }
+    if std.text.trim_view(text).is_empty() { fail Problem { message: "There is no text to speak." } }
+    let url = "$ENGINE/audio_query?speaker=$speaker&text="
+    std.enc.push_percent(mut url, text, .Component)
+    let raw = post(move url, .Empty, MAX_QUERY)?
+    if !((try audio_query(raw)) is .Ok(true)) {
+        fail Problem { message: "VOICEVOX returned an invalid audio query." }
+    }
+    let query = std.bytes.Bytes.from_vec(move raw).into_str() catch { _ =>
+        fail Problem { message: "VOICEVOX returned an invalid UTF-8 audio query." }
+    }
+    let wav = post("$ENGINE/synthesis?speaker=$speaker", .Json { data: move query }, MAX_WAV)?
+    if !pcm_wav(wav) { fail Problem { message: "VOICEVOX did not return a complete PCM WAV recording." } }
+    wav
+}

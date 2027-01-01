@@ -19,7 +19,7 @@ registered; `--config` prints how to register it.
                     this is started in). Paths in tool calls are relative to it, and a path
                     that leaves it, by .., an absolute path or a symbolic link, is refused.
   --data DIR        where the dictionaries and saved words are (default:
-                    $$XDG_DATA_HOME/blood-vn/words, else ~/.local/share/blood-vn/words).
+                    blood-vn/words under $$XDG_DATA_HOME or the system's user data folder).
                     Install a dictionary with `blood-vn-words import`.
   --allow-private   let the crawler reach private and loopback addresses, for a site on this
                     machine. Off unless given here; no tool call can turn it on.
@@ -91,16 +91,12 @@ priv fn parse(args: Vec<str>) -> Request fails { Misuse } {
     req
 }
 
-/// Where the dictionaries and saved words live when `--data` does not say: the XDG data
-/// folder, else the usual one under home. The same rule as `blood-vn-words`.
+/// The same dictionaries and saved words as `blood-vn-words`.
 priv fn default_data() -> str needs { std.sys.Env } fails { Misuse } {
-    if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) {
-        if !base.is_empty() { return std.path.join(base, "blood-vn/words") }
-    }
-    let .Some(home) = std.sys.Env.var("HOME") else {
+    let .Some(base) = vn_host.data_dir() else {
         fail Misuse { message: "there is no home folder to keep data in: pass --data DIR" }
     }
-    std.path.join(home, ".local/share/blood-vn/words")
+    std.path.join_in(std.path.host_flavor(), base, "words")
 }
 
 /// What the server works with, from the command line.
@@ -111,20 +107,12 @@ priv fn desk_for(req: Request) -> Desk needs { std.sys.Fs, std.sys.Env } fails {
 }
 
 /// The absolute path of this program, for a configuration to name.
-priv fn own_path() -> str needs { std.sys.Fs, std.sys.Env } {
-    let name: str = match std.os.argv0_bytes() {
-        .Some(bytes) => bytes.to_str() ?? ""
-        .None => ""
-    }
-    if name.contains("/") { return std.sys.Fs.resolve(name) ?? name }
-    if !name.is_empty() {
-        if std.sys.which(name, std.sys.WhichMode.BinaryOnly) is .Some(found) { return std.sys.Fs.resolve(found) ?? found }
-    }
-    "blood-vn-tools"
+priv fn own_path() -> str needs { std.sys.Process } {
+    std.sys.Process.self_path() ?? "blood-vn-tools"
 }
 
 /// How an agent should start this server: this program, with the folders made absolute.
-priv fn launch_for(req: Request) -> Launch needs { std.sys.Fs, std.sys.Env } fails { Fault } {
+priv fn launch_for(req: Request) -> Launch needs { std.sys.Fs, std.sys.Process } fails { Fault } {
     let root = Root.open(if req.root.is_empty() { "." } else { req.root.clone() })?
     let args: Vec<str> = ["--root", root.dir.clone()]
     if !req.data.is_empty() {
@@ -161,7 +149,7 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
 
 /// Carries out one command line and returns the exit status.
 priv fn run(args: Vec<str>) -> u8
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
     fails { Misuse, Fault, mcp.Error, mcp.stdio.Error }
 {
     let req = parse(args)?
@@ -181,7 +169,7 @@ priv fn run(args: Vec<str>) -> u8
 
 /// The program: serves, or answers one of the commands, and returns the exit status.
 pub fn main() -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
 {
     provide { std.tasks.PoolTasks, http.DnsLookup } {
         try { run(std.os.args())? } catch {

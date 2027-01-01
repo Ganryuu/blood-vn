@@ -1,0 +1,6 @@
+/// Desktop conventions shared by the app, its tools and terminal agents.
+Package {
+    name: "vn_host"
+    version: "0.1.0"
+    caps: [.Fs, .Env]
+}

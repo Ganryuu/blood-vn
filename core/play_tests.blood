@@ -202,11 +202,50 @@ test "any run of picks reaches an ending" (seed: u64, mut random: std.Tape) {
     while p.phase != Phase.Ended {
         steps += 1
         assert steps < 100
+        let expected = p.upcoming(8)
+        let said = p.log.len()
         if p.phase == Phase.Choice {
             p.pick(random.pick(p.picks.len()))?
         } else {
             p.advance()?
         }
+        // Whatever the reader does, the line it leads to was among the ones to get ready.
+        if p.log.len() > said { assert expected.contains(p.log[said]) }
     }
     assert p.ending.is_some()
+    assert p.upcoming(8).is_empty()
+}
+
+test "looking ahead passes through a choice, obeys its conditions, and plays nothing" {
+    let s = tiny()?
+    let next = s.scenes[0].next.clone()
+    let .Choice { options, .. } = move next else { return }
+    let p = Player.begin(s.clone(), "rin_route")?
+    assert openings(s, 8)[0] == p.log[0]
+    p.advance()?
+    let seen = (p.log.len(), p.scene_id(), p.flags.len())
+    assert p.phase == Phase.Line && p.upcoming(8).len() == options.len()
+    assert p.upcoming(1).len() == 1 && p.upcoming(0).is_empty()
+    assert seen == (p.log.len(), p.scene_id(), p.flags.len())
+
+    // A flag set on the way, by the option itself, decides the branch behind it.
+    options[0].only_if = [vn.story.Cond { flag: "never", value: 1 }]
+    options[1].effects = [vn.story.Effect { flag: "trust", value: 9 }]
+    options[1].scene = "gate"
+    s.scenes[0].next = vn.story.Next.Choice { options }
+    s.scenes.push(vn.story.Scene { id: "gate", beats: [], next: vn.story.Next.Branch {
+        cases: [vn.story.Case { only_if: [vn.story.Cond { flag: "trust", value: 9 }], scene: "together" }]
+        otherwise: "alone"
+    } })
+    let q = Player.begin(s.clone(), "rin_route")?
+    q.advance()?
+    let only = q.upcoming(8)
+    q.advance()?
+    q.pick(0)?
+    assert q.scene_id() == "together" && only.len() == 1 && only[0] == q.log[q.log.len() - 1]
+
+    // A loop that never says anything ends the search, not the program.
+    s.scenes[0].beats = []
+    s.scenes[0].next = vn.story.Next.Goto("hangar")
+    assert openings(s, 8).is_empty()
 }

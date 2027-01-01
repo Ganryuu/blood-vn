@@ -15,7 +15,7 @@
 # password, and it is the one this project was developed with.
 set -eu
 
-BLOOD_VERSION=0.0.25
+BLOOD_VERSION=$(awk -F '"' '/^[[:space:]]*toolchain:/ {print $2}' "$(dirname "$0")/../workspace.blood")
 LLVM=20
 WGPU_URL=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
 WGPU_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
@@ -79,7 +79,8 @@ if [ -x "$HOME/.blood/bin/blood" ]; then
 else
     say "Installing Blood $BLOOD_VERSION into ~/.blood"
     tmp=$(mktemp -d)
-    curl -fsSL -o "$tmp/install.sh" https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+    curl -fsSL -o "$tmp/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+    echo "274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3  $tmp/install.sh" | sha256sum -c -
     sh "$tmp/install.sh" --version "$BLOOD_VERSION"
     rm -rf "$tmp"
 fi

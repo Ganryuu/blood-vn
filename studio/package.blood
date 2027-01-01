@@ -4,12 +4,13 @@ Package {
     name: "studio"
     version: "0.1.0"
     entry: "studio.main"
-    // The network is used by two modes only, `blood-vn --find-assets` and `blood-vn --read-up`,
-    // which the window starts as second copies of itself: one has a story's pictures drawn and
-    // fetches its sounds, the other reads up on what a request is about.
+    windows: Windows { icon: "icon.ico", product: "blood-vn", description: "Visual novels for learning Japanese" }
+    // Network access stays in workers: --read-up, --find-assets and local --speak.
     caps: [.Fs, .Stdio, .Env, .Process, .Clock, .Net, .Scheduler, .Random]
     deps: [
         Dep { name: "vn" }
+        Dep { name: "vn_host", caps: [.Fs, .Env] }
+        Dep { name: "voice", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "agents", caps: [.Clock, .Env, .Fs, .Process] }
         // Every capability the package declares has to be granted; the library itself only reads and
         // writes files, and its command-line program is what uses the rest.

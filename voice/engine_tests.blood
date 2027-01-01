@@ -1,0 +1,75 @@
+namespace voice
+
+priv const QUERY: str = "{\"accent_phrases\":[], \"speedScale\":1.0, \"kana\":\"ネコ\"}"
+
+// One mono sample at 24 kHz.
+priv fn recording() -> Vec<u8> {
+    b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0\x5d\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x01\x00"
+}
+
+priv fn routes(move reply: http.StubReply) -> http.ClientStubConfig {
+    http.ClientStubConfig {
+        chunk_size: 7
+        routes: [
+            http.StubRoute { method: .Some(.Post), matcher: .Exact { path: "/audio_query" }, reply: move reply }
+            http.StubRoute { method: .Some(.Post), matcher: .Exact { path: "/synthesis" }, reply: .Ok { status: 200, body: recording() } }
+        ]
+    }
+}
+
+test "VOICEVOX sends one encoded line and the unchanged query to the same local style" {
+    let config = routes(.Ok { status: 200, body: std.bytes.of_str(QUERY) })
+    provide { http.Client.Stub(move config) } {
+        let got = speak("猫 +&?=#%", 42)?
+        assert got == recording()
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2
+        assert requests[0].url == "http://127.0.0.1:50021/audio_query?speaker=42&text=%E7%8C%AB%20%2B%26%3F%3D%23%25"
+        assert requests[0].body is .Empty
+        assert requests[1].url == "http://127.0.0.1:50021/synthesis?speaker=42"
+        assert requests[1].body == http.ClientBody.Json { data: QUERY }
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "VOICEVOX refuses empty and oversized lines before sending anything" {
+    provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        assert (try speak(" \n", 1)) is .Err
+        let long: str = ""
+        for _ in 0..700 { long.push("猫") }
+        assert (try speak(long, 1)) is .Err
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "VOICEVOX does not follow redirects or forward invalid queries and keeps errors private" {
+    let headers = http.ClientHeaders.new()
+    headers.set("Location", "https://example.org/secret")?
+    let replies: Vec<http.StubReply> = [
+        .Ok { status: 307, headers: move headers, body: std.bytes.of_str(QUERY) }
+        .Ok { status: 422, body: b"secret" }
+        .Err { kind: .Transport { detail: "secret" } }
+        .Ok { status: 200, body: b"{\"accent_phrases\":[]}secret" }
+        .Ok { status: 200, body: b"{\"accent_phrases\":false}" }
+        .Ok { status: 200, body: b"{\"error\":\"secret\"}" }
+    ]
+    for reply in replies {
+        let config = routes(reply.clone())
+        provide { http.Client.Stub(move config) } {
+            let result = try speak("secret", 0)
+            assert result is .Err
+            if result is .Err(problem) { assert !problem.message.contains("secret") }
+            assert http.ClientStubCtrl.request_count() == 1
+            assert http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+}
+
+test "VOICEVOX refuses a successful synthesis reply containing only a WAV signature" {
+    let config = routes(.Ok { status: 200, body: std.bytes.of_str(QUERY) })
+    config.routes[1].reply = .Ok { status: 200, body: b"RIFF\x04\x00\x00\x00WAVE" }
+    provide { http.Client.Stub(move config) } {
+        assert (try speak("猫", 1)) is .Err
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}

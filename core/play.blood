@@ -169,6 +169,86 @@ pub fn Player.pick(mut p: Player, n: u64) fails { Stuck } {
     run(mut p)?
 }
 
+/// How many beats and jumps looking ahead may pass, over every way on together.
+priv const MAX_LOOK: u64 = 400
+
+/// The line each way on from here leads to first, `most` at most: one after a line, and one for
+/// every option on offer at a choice, now or right after this line. Plays nothing. A front end
+/// can have them spoken before they are needed.
+pub fn Player.upcoming(p: Player, most: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    if p.phase == Phase.Ended { return out }
+    let steps: u64 = 0
+    look(p.story, p.scene, p.beat, p.flags.clone(), most, mut steps, mut out)
+    out
+}
+
+/// The first line of each of the story's starts, `most` at most.
+pub fn openings(story: vn.story.Story, most: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let steps: u64 = 0
+    for st in story.starts {
+        if story.scene_index(st.scene) is .Some(scene) { look(story, scene, 0, Map.new(), most, mut steps, mut out) }
+    }
+    out
+}
+
+/// Follows one way on with flags of its own until it shows a line, and splits at a choice.
+priv fn look(story: vn.story.Story, scene: u64, beat: u64, move flags: Map<str, i64>, most: u64, mut steps: u64, mut out: Vec<Line>) {
+    let at = scene
+    let i = beat
+    while steps < MAX_LOOK && out.len() < most {
+        steps += 1
+        if i < story.scenes[at].beats.len() {
+            match story.scenes[at].beats[i] {
+                .Say { who, text, en, voice, notes, .. } => {
+                    out.push(Line { who: who.clone(), text: text.clone(), en: en.clone(), voice: voice.clone(), notes: notes.clone() })
+                    return
+                }
+                .Narrate { text, en, voice, notes } => {
+                    out.push(Line { who: "", text: text.clone(), en: en.clone(), voice: voice.clone(), notes: notes.clone() })
+                    return
+                }
+                .Set { flag, value } => flags.insert(flag.clone(), value)
+                .Add { flag, by } => {
+                    let have = flags.lookup_str(flag) ?? 0
+                    flags.insert(flag.clone(), have + by)
+                }
+                _ => {}
+            }
+            i += 1
+            continue
+        }
+        let to: str = match story.scenes[at].next {
+            .Goto(target) => target.clone()
+            .Branch { cases, otherwise } => {
+                let target = otherwise.clone()
+                for c in cases {
+                    if vn.story.all_hold(c.only_if, flags) {
+                        target = c.scene.clone()
+                        break
+                    }
+                }
+                target
+            }
+            .Choice { options, .. } => {
+                for o in options {
+                    if !vn.story.all_hold(o.only_if, flags) { continue }
+                    let .Some(next) = story.scene_index(o.scene) else { continue }
+                    let after = flags.clone()
+                    for e in o.effects { e.apply(mut after) }
+                    look(story, next, 0, move after, most, mut steps, mut out)
+                }
+                return
+            }
+            .End(_) => return
+        }
+        let .Some(next) = story.scene_index(to) else { return }
+        at = next
+        i = 0
+    }
+}
+
 priv fn jump(mut p: Player, scene: str) fails { Stuck } {
     let .Some(i) = p.story.scene_index(scene) else { fail Stuck.UnknownScene(scene.clone()) }
     p.scene = i

@@ -1,5 +1,11 @@
 namespace studio
 
+test "a helper can name this executable from a different working folder" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        assert own_program() is .Some(path) && std.path.is_abs_in(std.path.host_flavor(), path) && std.sys.Fs.stat(path)?.kind is .File
+    }
+}
+
 /// A dictionary of a few words in Yomitan's format, added to the data folder `data` the way the
 /// app adds one.
 priv fn install(data: str) needs { std.sys.Fs, std.sys.Clock } fails { zip.Error, words.Problem, std.sys.IoError } {

@@ -14,12 +14,12 @@ priv const NO_WINDOW: u8 = 2
 
 priv const USAGE: str = "usage: blood-vn [FOLDER] [options]
 
-With no FOLDER, opens the library: ./stories when it exists, else ~/.local/share/blood-vn/stories.
+With no FOLDER, opens ./stories when it exists, else the stories in your user data folder.
 FOLDER is a story to open, or a folder of stories to use as the library.
 
   --library DIR    the folder new stories are saved in
   --data DIR       the folder dictionaries and saved words are in (default: the same one
-                   blood-vn-words and blood-vn-tools use, ~/.local/share/blood-vn/words)
+                   blood-vn-words and blood-vn-tools use)
   --dict FILE      fill in the path of a dictionary to add
   --prompt TEXT    fill in what to read          --level N5..N1    fill in the level
   --length NAME    short, medium or long         --words LIST      word:reading:meaning,...
@@ -31,7 +31,9 @@ FOLDER is a story to open, or a folder of stories to use as the library.
   --size WxH       how large the window opens, in points (default: 1280x720)
   --live-input     with --headless-render, act on the test input the window host sends
 
-  --settings FILE  the file the settings are kept in (default: ~/.config/blood-vn/settings.json)
+  --settings FILE  override settings.json in the user configuration folder
+  --speak FILE --out WAV    render a Japanese speech request (JSON: text, speaker) using
+                            the local VOICEVOX engine at 127.0.0.1:50021 and exit
 
 On GNOME's Wayland the window is opened through X11, because GNOME draws a title bar (close,
 minimise, maximise) for X11 windows only. BLOOD_VN_WINDOW=wayland keeps it on Wayland, with
@@ -49,7 +51,7 @@ no title bar; BLOOD_VN_WINDOW=x11 opens it through X11 on any Wayland desktop.
 
 /// Flags whose next argument is their value, ours and the window host's.
 priv fn takes_value(arg: str) -> bool {
-    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--artist", "--read-up", "--plan", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--size", "--headless-render", "--frames"] {
+    for f in ["--library", "--data", "--dict", "--import-dictionary", "--find-assets", "--artist", "--read-up", "--plan", "--settings", "--prompt", "--level", "--length", "--words", "--agent", "--agent-cmd", "--start", "--script", "--size", "--headless-render", "--frames", "--speak", "--out"] {
         if arg == f { return true }
     }
     false
@@ -85,17 +87,13 @@ priv fn exists(path: str) -> bool needs { std.sys.Fs } {
 /// Where stories are kept when no folder is named.
 priv fn default_library() -> str needs { std.sys.Fs, std.sys.Env } {
     if exists("stories") { return "stories" }
-    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(data) { return std.path.join(data, "blood-vn/stories") }
-    let home = std.sys.Env.var_non_empty("HOME") ?? "."
-    std.path.join(home, ".local/share/blood-vn/stories")
+    std.path.join(vn_host.data_dir() ?? ".local/share/blood-vn", "stories")
 }
 
 /// Where dictionaries and saved words are kept when no folder is named: the folder
 /// `blood-vn-words` and `blood-vn-tools` use, so the reader and an agent share one list.
 priv fn default_data() -> str needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(data) { return std.path.join(data, "blood-vn/words") }
-    let home = std.sys.Env.var_non_empty("HOME") ?? "."
-    std.path.join(home, ".local/share/blood-vn/words")
+    std.path.join(vn_host.data_dir() ?? ".local/share/blood-vn", "words")
 }
 
 priv fn index_of(names: [str], name: str) -> Option<u64> {
@@ -236,6 +234,11 @@ pub fn main() -> u8
         }
         return 0
     }
+    if args.contains("--speak") {
+        let input = flag_value(args, "--speak") ?? ""
+        let output = flag_value(args, "--out") ?? ""
+        return provide { http.DnsLookup } { speak_file(input, output) }
+    }
     let data: str = flag_value(args, "--data") ?? default_data()
     // The app runs itself this way to add a dictionary while its window keeps drawing.
     if flag_value(args, "--import-dictionary") is .Some(file) {
@@ -322,7 +325,7 @@ pub fn main() -> u8
         // (anomalyco/blood#2727; measured in docs/upstream/timer).
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
-        r.font(ui.FACE_USER, "Noto Sans CJK JP", 0)
+        r.font(ui.FACE_USER, vn_host.japanese_font(), 0)
         let held: Vec<ui.ImageId> = []
         let trace = std.sys.Env.var_non_empty("BLOOD_VN_TRACE").is_some()
         let opened_window = false

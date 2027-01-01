@@ -1,0 +1,41 @@
+namespace voice
+
+// VOICEVOX exports ordinary 16-bit integer PCM. Check the frame layout before any
+// desktop player sees it, without allocating or decoding a second copy of the samples.
+priv fn frame_bytes(fmt: [u8]) -> u64 {
+    if fmt.len() != 16 && fmt.len() != 18 { return 0 }
+    if fmt.len() == 18 && std.bytes.load_u16_le(fmt, 16) != 0u16 { return 0 }
+    if std.bytes.load_u16_le(fmt, 0) != 1u16 || std.bytes.load_u16_le(fmt, 14) != 16u16 { return 0 }
+    let channels = std.bytes.load_u16_le(fmt, 2).to_u64()
+    let rate = std.bytes.load_u32_le(fmt, 4).to_u64()
+    if channels < 1 || channels > 2 || rate < 8000 || rate > 192000 { return 0 }
+    let frame = 2 * channels
+    if std.bytes.load_u16_le(fmt, 12).to_u64() != frame || std.bytes.load_u32_le(fmt, 8).to_u64() != rate * frame { return 0 }
+    frame
+}
+
+priv fn pcm_wav(wav: [u8]) -> bool {
+    if wav.len() < 12 || !(std.bytes.cmp(wav[..4], "RIFF") is .Equal) || !(std.bytes.cmp(wav[8..12], "WAVE") is .Equal) { return false }
+    if std.bytes.load_u32_le(wav, 4).to_u64() + 8 != wav.len() { return false }
+    let frame: u64 = 0
+    let samples = false
+    let at: u64 = 12
+    while at + 8 <= wav.len() {
+        let size = std.bytes.load_u32_le(wav, at + 4).to_u64()
+        let start = at + 8
+        let end = start + size
+        if end > wav.len() { return false }
+        let tag = wav[at..at + 4]
+        if std.bytes.cmp(tag, "fmt ") is .Equal {
+            if frame != 0 { return false }
+            frame = frame_bytes(wav[start..end])
+            if frame == 0 { return false }
+        } else if std.bytes.cmp(tag, "data") is .Equal {
+            if samples || frame == 0 || size == 0 || size % frame != 0 { return false }
+            samples = true
+        }
+        // Ancillary RIFF chunks can be odd-sized and have a pad byte not in their size.
+        at = end + (size & 1)
+    }
+    samples && at == wav.len()
+}

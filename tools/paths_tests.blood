@@ -36,6 +36,16 @@ test "a path as written stays in the folder or is refused" {
     assert refusal("/srv/stories", "a\0b.png").contains("NUL")
 }
 
+test "Windows tool paths stay on the same volume and below the same folder" {
+    let root = "C:\\Documents\\本"
+    assert as_written(root, "cover/../bg/a.png")? == "C:\\Documents\\本\\bg\\a.png"
+    assert refusal(root, "..\\outside").contains("outside")
+    assert refusal(root, "D:\\Documents\\本\\a.png").contains("outside")
+    assert refusal(root, "C:\\Documents\\本棚\\a.png").contains("outside")
+    let drive = Root { dir: "D:\\" }
+    assert drive.shown("D:\\album\\one.png") == "album/one.png"
+}
+
 priv fn located(r: Root, path: str) -> str needs { std.sys.Fs } {
     try { r.locate(path)?; "" } catch { Fault { message } => message }
 }

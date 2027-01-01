@@ -39,7 +39,7 @@ measuring
   bench-scan FILE [--rounds N]     time a scan at every character of every line of FILE
 
 Output is JSON on standard output, on one line unless --pretty is given or it goes to a terminal.
-Data lives in --data DIR, else $$XDG_DATA_HOME/blood-vn/words, else ~/.local/share/blood-vn/words.
+Data lives in --data DIR, else blood-vn/words under $$XDG_DATA_HOME or the system's user data folder.
 Exit status: 0 done, 1 could not be done, 2 the command line was wrong.
 "
 
@@ -116,16 +116,13 @@ priv fn operand(args: Vec<str>, what: str) -> str fails { Misuse } {
     all[1].clone()
 }
 
-/// Where the data lives: `--data`, else the XDG data folder, else the usual one under home.
+/// Where the data lives: `--data`, else the same folder as the desktop app.
 priv fn data_dir(args: Vec<str>) -> str needs { std.sys.Env } fails { Misuse } {
     if flag_value(args, "--data") is .Some(dir) { return dir }
-    if std.sys.Env.var("XDG_DATA_HOME") is .Some(base) {
-        if !base.is_empty() { return std.path.join(base, "blood-vn/words") }
-    }
-    let .Some(home) = std.sys.Env.var("HOME") else {
+    let .Some(base) = vn_host.data_dir() else {
         fail misuse("there is no home folder to keep data in: pass --data DIR")
     }
-    std.path.join(home, ".local/share/blood-vn/words")
+    std.path.join_in(std.path.host_flavor(), base, "words")
 }
 
 /// Seconds since 1970.

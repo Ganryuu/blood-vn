@@ -5,6 +5,7 @@ Package {
     entry: "words.main"
     caps: [.Fs, .Stdio, .Env, .Clock]
     deps: [
+        Dep { name: "vn_host", caps: [.Fs, .Env] }
         Dep { name: "kv", source: .Blood, caps: [.Fs] }
         Dep { name: "zip", source: .Blood }
     ]

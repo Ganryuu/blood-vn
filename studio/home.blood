@@ -2,24 +2,28 @@
 /// while an agent writes. See `look.blood` for the grid and the controls they share.
 namespace studio
 
-/// The narrowest a story's card gets before the shelf has one column fewer.
-priv const CARD_MIN: f32 = 310.0
-/// Between the parts of the form, and how high the button at its end is.
-priv const FIELD_GAP: f32 = GAP_XL - 4.0
+/// Below this width two titles would crowd their illustrations.
+priv const CARD_MIN: f32 = 344.0
+/// How high the button at the end of the form is.
 priv const MAIN_BUTTON_H: f32 = 40.0
 
 /// The form for a new story. Everything in it is as wide as the form.
 priv fn form(mut v: ui.View<Msg>, s: App, wide: f32) {
     let inner = wide - 2.0 * CARD_PAD
-    column_head(mut v, "New story", 0)
+    let gap = if v.height() < 660.0 { GAP_SM } else { GAP_XL - GAP_XS }
+    v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center }) { mut v =>
+        v.text("title", "New story", title_style(mut v))
+        v.space()
+        if s.can_write() { key_hint(mut v, "write", "Ctrl + Enter", "to write") }
+    }
     v.scroll("form", ui.Box { h: .Fill }) { mut v =>
-        v.col("card", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(CARD_PAD), ..plate() }) }) { mut v =>
+        v.col("card", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(CARD_PAD), radius: ui.tokens.RADIUS_XL, ..plate() }) }) { mut v =>
             v.stack("in", ui.Box { h: .Hug }) { mut v =>
-                v.col("fields", ui.Box { gap: FIELD_GAP }) { mut v => fields(mut v, s, inner) }
+                v.col("fields", ui.Box { gap }) { mut v => fields(mut v, s, inner) }
                 if s.choosing_writer {
                     // The list opens upwards: under the field is the end of the form, and often
                     // the end of the window.
-                    let under = MAIN_BUTTON_H + FIELD_GAP + CONTROL_H + GAP_XS
+                    let under = MAIN_BUTTON_H + gap + CONTROL_H + GAP_XS
                     v.col("above", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: under } }) { mut v =>
                         ui.kit.menu(mut v, "writers", writer_names(s), KIT, { i => Msg.Writer(i) })
                     }
@@ -37,20 +41,20 @@ priv fn writer_names(s: App) -> Vec<str> {
 
 priv fn fields(mut v: ui.View<Msg>, s: App, inner: f32) {
     labelled(mut v, "ask", "What do you want to read?") { mut v =>
-        passage_box(mut v, "prompt", "A sad story about giant robots, with some action in the middle", s.form.prompt, inner, { move edit, place => Msg.Prompt { edit, place } })
+        passage_box(mut v, "prompt", "Two strangers meet on the last train out of Tokyo. Only one remembers yesterday.", s.form.prompt, inner, { move edit, place => Msg.Prompt { edit, place } })
         // Enter begins a new line in the box, so there it takes Control as well to write. It is
         // ignored while there is nothing to write.
         v.on_key(ui.KeyIn.Enter, ui.Mods { cmd: true }, Msg.Write)
     }
-    labelled(mut v, "level", "Your JLPT level") { mut v =>
+    labelled(mut v, "level", "JLPT level") { mut v =>
         picker(mut v, "pick", LEVELS, s.form.level, inner, { i => Msg.Level(i) })
     }
     labelled(mut v, "length", "Length") { mut v =>
         picker(mut v, "pick", LENGTHS, s.form.length, inner, { i => Msg.Length(i) })
     }
     v.col("practise", ui.Box { gap: GAP_SM }) { mut v =>
-        labelled(mut v, "words", "Words to practise (optional)") { mut v =>
-            entry_field(mut v, "field", "約束, 守る", s.form.words, CONTROL_H, { move text => Msg.Words(text) })
+        labelled(mut v, "words", "Practice words (optional)") { mut v =>
+            entry_field(mut v, "field", "約束, 守る, 電車", s.form.words, CONTROL_H, { move text => Msg.Words(text) })
         }
         if s.saved.len() > 0 {
             ui.kit.button(mut v, "mine", "Use my hardest words", ui.kit.ButtonStyle { size: .Sm, fill: true }, KIT, Msg.UseHardest)
@@ -68,38 +72,79 @@ priv fn fields(mut v: ui.View<Msg>, s: App, inner: f32) {
     }
 }
 
-/// One story on the shelf, `wide` across. Every card has the same lines at the same heights,
-/// whatever the story's texts are, so that cards side by side line up.
-priv fn story_card(mut v: ui.View<Msg>, s: App, i: u64, wide: f32) {
-    let e = s.shelf[i]
+/// The artwork runs to the right edge. A slow fade behind the type keeps white skies from
+/// washing out the text, then clears before the actor's face.
+priv fn jacket(mut v: ui.View<Msg>, s: App, e: Entry, wide: f32, high: f32) {
     let t = palette()
-    let inner = wide - 2.0 * CARD_PAD
-    let bad = !e.trouble.is_empty()
-    let cover_h = wide * COVER_H.to_f32() / COVER_W.to_f32()
-    let tile = v.style(ui.Style { pad: ui.Insets.all(0.0), clip_children: true, ..clickable() })
-    v.col_ix(i, ui.Box { w: .Fixed(wide), style: tile }) { mut v =>
-        v.on_click(Msg.Open(i))
-        if s.covers.lookup_str(e.cover_key()) is .Some(kept) && kept is .Some(id) {
-            v.image_styled("cover", ui.Size { w: wide, h: cover_h }, id, v.style(ui.Style { fade_enter: true }))
-        } else {
-            v.rect("cover", ui.Box { h: .Fixed(cover_h), style: v.style(ui.Style {
-                gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(t.bg, ink(.Link), 0.24), to: t.bg, vertical: true })
+    let paper = ui.Color.mix_srgb(t.surface, ink(.Link), 0.055)
+    if s.covers.lookup_str(e.cover_key()) is .Some(kept) && kept is .Some(id) {
+        let size = ui.Size { w: high * COVER_W.to_f32() / COVER_H.to_f32(), h: high }
+        v.row("picture", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.image_styled("art", size, id, v.style(ui.Style { fade_enter: true }))
+        }
+    } else {
+        v.row("blank", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { right: wide * 0.12 }, style: v.style(ui.Style {
+            gradient: .Some(ui.Gradient { from: paper, to: ui.Color.mix_srgb(paper, t.accent, 0.24) })
+        }) }) { mut v =>
+            book_mark(mut v, high * 0.34)
+        }
+    }
+    v.row("shade", ui.Box { h: .Fill }) { mut v =>
+        v.decorative()
+        v.rect("solid", ui.Box { w: .Fixed(wide * 0.40), h: .Fill, style: v.style(ui.Style { bg: .Some(paper) }) })
+        let stops: [f32; 4] = [1.0, SHADE, 0.75, 0.0]
+        for i in 0..3u64 {
+            v.rect("fade$i", ui.Box { w: .Fixed(wide * 0.115), h: .Fill, style: v.style(ui.Style {
+                gradient: .Some(ui.Gradient { from: paper.with_alpha(stops[i]), to: paper.with_alpha(stops[i + 1]) })
             }) })
         }
-        v.col("about", ui.Box { gap: GAP_XS, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
-            v.text_box("title", fitted(mut v, vn.jp.strip(e.title), jp(19.0), inner, 1), .Fixed(inner), .Fixed(28.0), jp_style(mut v, 19.0))
-            let english = ui.Font.sized(13.0, ui.FACE_MEDIUM)
-            v.text_box("en", fitted(mut v, e.title_en, english, inner, 1), .Fixed(inner), .Fixed(18.0), v.style(ui.Style { color: .Some(t.text), font: english }))
-            let told: str = if bad { e.trouble.clone() } else { e.synopsis.clone() }
-            let small = jp(12.0)
-            v.text_box("told", fitted(mut v, told, small, inner - 4.0, 2), .Fixed(inner), .Fixed(38.0), v.style(ui.Style { color: .Some(if bad { ink(.Danger) } else { t.muted }), font: small }))
-            v.row("facts", ui.Box { gap: GAP_SM, align: .Center, h: .Fixed(26.0) }) { mut v =>
-                if bad {
-                    ui.kit.badge(mut v, "bad", "Cannot be opened", .Danger, KIT)
-                } else {
-                    ui.kit.badge(mut v, "level", e.level, .Accent, KIT)
-                    v.text("size", "${e.scenes} scenes  ·  ${e.endings} endings", v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+    }
+}
+
+priv fn details(mut v: ui.View<Msg>, e: Entry, featured: bool) {
+    let level: str = if featured { "JLPT ${e.level}" } else { e.level.clone() }
+    let scenes: str = if e.scenes == 1 { "1 scene" } else { "${e.scenes} scenes" }
+    let endings: str = if e.endings == 1 { "1 ending" } else { "${e.endings} endings" }
+    v.row("facts", ui.Box { gap: GAP_SM, align: .Center }) { mut v =>
+        tag(mut v, "level", level, .Accent)
+        v.text("size", "$scenes  ·  $endings", v.style(ui.Style { color: .Some(palette().muted), font: ui.Font.sized(if featured { 13.0 } else { 12.0 }, ui.FACE_REGULAR) }))
+    }
+}
+
+/// A full-width jacket for the most recently updated story and smaller ones below it.
+priv fn story_card(mut v: ui.View<Msg>, s: App, i: u64, wide: f32, featured: bool) {
+    let e = s.shelf[i]
+    let t = palette()
+    let pad = if featured { GAP_XL } else { CARD_PAD }
+    let high = if featured { std.num.max<f32>(224.0, wide * 0.325) } else { std.num.max<f32>(120.0, wide * 0.33) }
+    let inner = wide * 0.56 - pad
+    let tile = v.style(ui.Style {
+        pad: ui.Insets.all(0.0), clip_children: true, radius: ui.tokens.RADIUS_XL
+        hover_border: .Some(t.text.with_alpha(0.58)), pressed_border: .Some(t.accent)
+        ..clickable()
+    })
+    v.stack_ix(i, ui.Box { w: .Fixed(wide), h: .Fixed(high), style: tile }) { mut v =>
+        v.on_click(Msg.Open(i))
+        jacket(mut v, s, e, wide, high)
+        v.col("about", ui.Box { h: .Fill, justify: .Center, gap: if featured { GAP_MD } else { GAP_SM }, pad: ui.Insets { left: pad } }) { mut v =>
+            if featured { details(mut v, e, true) }
+            let size: f32 = if !featured { 17.0 } else if wide < 670.0 { 23.0 } else { 29.0 }
+            v.col("name", ui.Box { gap: GAP_XS }) { mut v =>
+                v.text("title", fitted(mut v, vn.jp.strip(e.title), jp(size), inner, 1), jp_style(mut v, size))
+                if !e.title_en.is_empty() {
+                    let english = ui.Font.sized(if featured { 16.0 } else if wide < 420.0 { 12.0 } else { 13.0 }, ui.FACE_MEDIUM)
+                    v.text("en", fitted(mut v, e.title_en, english, inner, 1), v.style(ui.Style { color: .Some(ui.Color.mix_srgb(t.text, t.muted, 0.42)), font: english }))
                 }
+            }
+            if featured {
+                if !e.synopsis.is_empty() {
+                    v.text_box("told", fitted(mut v, e.synopsis, jp(13.0), inner - GAP_XS, 2), .Fixed(inner), .Fixed(40.0), jp_muted(mut v, 13.0))
+                }
+                ui.kit.button(mut v, "read", "Read story", ui.kit.ButtonStyle { kind: .Primary }, KIT, Msg.Open(i))
+            } else if e.trouble.is_empty() {
+                details(mut v, e, false)
+            } else {
+                v.text("bad", fitted(mut v, e.trouble, jp(12.0), inner, 1), v.style(ui.Style { color: .Some(ink(.Danger)), font: jp(12.0) }))
             }
         }
     }
@@ -107,17 +152,35 @@ priv fn story_card(mut v: ui.View<Msg>, s: App, i: u64, wide: f32) {
 
 priv fn shelf(mut v: ui.View<Msg>, s: App, wide: f32) {
     let n = s.shelf.len()
-    column_head(mut v, "Your stories", n)
+    v.row("head", ui.Box { h: .Fixed(HEAD_H), gap: GAP_SM, align: .Center }) { mut v =>
+        v.text("title", "Library", title_style(mut v))
+        if n > 0 { ui.kit.badge(mut v, "count", "$n", .Neutral, KIT) }
+        if n > 1 {
+            v.space()
+            v.text("order", "Recently updated", muted_style(mut v))
+        }
+    }
     if n == 0 {
-        nothing_yet(mut v, "No stories yet", "Say what you want to read, and it appears here when it is written.", wide)
+        let t = palette()
+        v.col("empty", ui.Box { h: .Fixed(340.0), justify: .Center, align: .Center, gap: GAP_MD, style: v.style(ui.Style {
+            radius: ui.tokens.RADIUS_XL
+            gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(t.surface, ink(.Link), 0.10), to: t.surface, vertical: true })
+        }) }) { mut v =>
+            book_mark(mut v, 60.0)
+            v.text("title", "Your first story starts here", title_style(mut v))
+            v.text("detail", "Describe a scene or character and choose your reading level.", muted_style(mut v))
+        }
         return
     }
-    let columns = std.num.max<u64>(1, ((wide + GAP_LG) / (CARD_MIN + GAP_LG)).to_u64())
+    let columns: u64 = if wide >= 2.0 * CARD_MIN + GAP_LG { 2 } else { 1 }
     let card = (wide - GAP_LG * (columns - 1).to_f32()) / columns.to_f32()
+    let first: u64 = if s.shelf[0].trouble.is_empty() { 1 } else { 0 }
     v.scroll("list", ui.Box { h: .Fill, gap: GAP_LG }) { mut v =>
-        for r in 0..((n + columns - 1) / columns) {
-            v.row_ix(r, ui.Box { gap: GAP_LG }) { mut v =>
-                for i in (r * columns)..std.num.min<u64>(n, (r + 1) * columns) { story_card(mut v, s, i, card) }
+        if first == 1 { story_card(mut v, s, 0, wide, true) }
+        for r in 0..((n - first + columns - 1) / columns) {
+            let start = first + r * columns
+            v.row_ix(start, ui.Box { gap: GAP_LG }) { mut v =>
+                for i in start..std.num.min<u64>(n, start + columns) { story_card(mut v, s, i, card, false) }
             }
         }
     }

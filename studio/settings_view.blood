@@ -23,7 +23,7 @@ pub fn volume_step(volume: u64) -> u64 {
 
 /// What each page of `SETTINGS_PAGES` is about.
 priv const ABOUT: [str; 4] = [
-    "Volume, and where a story's music comes from",
+    "Japanese voices, music and volume",
     "The characters and places of a new story",
     "What is looked up before a story is written",
     "Which model each agent uses",
@@ -98,12 +98,14 @@ priv fn outcome(mut v: ui.View<Msg>, key: str, tone: ui.kit.FeedbackTone, text: 
 
 priv fn sound_page(mut v: ui.View<Msg>, s: App, wide: f32) {
     group(mut v, "playing", "While you read") { mut v =>
-        switch_row(mut v, "on", "Play music and sounds", "The M key does the same while you read.", s.prefs.sound, wide, Msg.ToggleSound)
+        switch_row(mut v, "on", "Play audio", "Press M while reading to mute voices, music and effects.", s.prefs.sound, wide, Msg.ToggleSound)
         between(mut v, "d1")
         let loud_w = std.num.min<f32>(320.0, wide * 0.56)
-        control_row(mut v, "volume", "Volume", "How loud music and sounds are.", wide, loud_w) { mut v =>
+        control_row(mut v, "volume", "Volume", "Applies to all audio.", wide, loud_w) { mut v =>
             picker(mut v, "pick", VOLUME_NAMES, volume_step(s.prefs.volume), loud_w, { i => Msg.Volume(VOLUMES[i]) })
         }
+        between(mut v, "d2")
+        switch_row(mut v, "speech", "Read Japanese aloud", "Start VOICEVOX on this computer or set a custom speech provider. Recorded lines play first.", s.prefs.speech, wide, Msg.ToggleSpeech)
         outcome(mut v, "note", .Warn, s.sound_note, wide)
     }
     group(mut v, "finding", "Recordings for new stories") { mut v =>
@@ -118,6 +120,10 @@ priv fn sound_page(mut v: ui.View<Msg>, s: App, wide: f32) {
         outcome(mut v, "note", .Info, s.settings_note, wide)
         between(mut v, "d2")
         text_row(mut v, "get", "A key is free: sign in at freesound.org, open freesound.org/apiv2/apply, name an application and copy its “Client secret/Api key”. It is kept in ${s.prefs_file}, which only you can read, and sent to freesound.org and nowhere else.", wide)
+    }
+    if s.prefs.speech {
+        let credits = "VOICEVOX: 九州そら、四国めたん、玄野武宏、春日部つむぎ、青山龍星、冥鳴ひまり、白上虎太郎、ずんだもん"
+        v.text_box("credits", fitted(mut v, credits, jp(12.0), wide, 2), .Fixed(wide), .Hug, jp_muted(mut v, 12.0))
     }
 }
 

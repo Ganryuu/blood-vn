@@ -59,6 +59,8 @@ pub enum Msg {
     ToggleFindOnline
     /// Turn music and sounds on or off.
     ToggleSound
+    /// Read unrecorded lines aloud using the local speech provider.
+    ToggleSpeech
     /// Set how loud music and sounds are, 0 to 100.
     Volume(u64)
     /// Open the settings screen.
@@ -362,7 +364,7 @@ pub fn App.is_saved(s: App, word: str) -> bool {
 
 /// Applies the messages that change only what the app knows. The ones that need the machine
 /// (`Write`, `Open`, `Tick`, `Cancel`, `Lookup`, `Keep`, `Forget`, `Import`, `RemoveDict`,
-/// `FindAssets`, `ToggleSound`, `ToggleDraw`, `ToggleFindOnline`, `ToggleReadUp`, `Volume`, `SaveKey`, `ForgetKey`,
+/// `FindAssets`, `ToggleSound`, `ToggleSpeech`, `ToggleDraw`, `ToggleFindOnline`, `ToggleReadUp`, `Volume`, `SaveKey`, `ForgetKey`,
 /// `SaveXToken`, `ForgetXToken`, `Artist`, `SaveModel`, `ForgetModel` and `Quit`) are left to the
 /// caller.
 pub fn App.apply(mut s: App, msg: Msg) {

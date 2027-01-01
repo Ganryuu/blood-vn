@@ -1,0 +1,46 @@
+namespace vn_host
+
+test "XDG overrides each desktop's settings and data independently" {
+    let env = std.sys.EnvMap.from([("XDG_DATA_HOME", "/shared"), ("XDG_CONFIG_HOME", ""), ("HOME", "/home/me")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        assert directory(.Linux, false) == .Some("/shared/blood-vn")
+        assert directory(.Linux, true) == .Some("/home/me/.config/blood-vn")
+        assert directory(.MacOs, false) == .Some("/shared/blood-vn")
+        assert directory(.MacOs, true) == .Some("/home/me/Library/Application Support/blood-vn")
+    }
+    let only_config = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/config"), ("HOME", "/home/me")])?
+    provide { std.sys.Env.Fixed(move only_config) } {
+        assert directory(.Linux, false) == .Some("/home/me/.local/share/blood-vn")
+        assert directory(.Linux, true) == .Some("/config/blood-vn")
+    }
+    provide { std.sys.Env.Empty } {
+        assert data_dir().is_none() && config_dir().is_none() && home().is_empty()
+    }
+}
+
+test "Windows respects redirected AppData folders and does not use a shell's HOME over the user profile" {
+    let env = std.sys.EnvMap.from([("HOME", "/shell"), ("USERPROFILE", "C:\\Users\\A B"), ("APPDATA", "Z:\\Profile"), ("LOCALAPPDATA", "D:\\Local")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        assert user_home(.Windows) == "C:\\Users\\A B"
+        assert directory(.Windows, false) == .Some("D:\\Local\\blood-vn")
+        assert directory(.Windows, true) == .Some("Z:\\Profile\\blood-vn")
+    }
+    let profile = std.sys.EnvMap.from([("HOMEDRIVE", "C:"), ("HOMEPATH", "\\Users\\葵")])?
+    provide { std.sys.Env.Fixed(move profile) } {
+        assert directory(.Windows, false) == .Some("C:\\Users\\葵\\AppData\\Local\\blood-vn")
+        assert directory(.Windows, true) == .Some("C:\\Users\\葵\\AppData\\Roaming\\blood-vn")
+    }
+}
+
+test "a resolved file must be below the folder, not a sibling with a longer name" {
+    assert within("/", "/a") && within("/本", "/本/章/a.wav")
+    assert !within("", "/a") && !within(".", "./a") && !within("/a", "/a")
+    assert !within("/本", "/本棚/a.wav") && !within("/a", "/a\\file")
+    assert within("C:\\", "C:\\a") && within("c:/本", "C:\\本\\章\\a.wav")
+    assert !within("C:\\a", "D:\\a\\b") && !within("C:\\a", "C:\\ab\\b")
+    assert !within("C:a", "C:a\\file") && !within("C:\\A", "C:\\a\\file")
+    assert within("\\\\server\\share", "\\\\server\\share\\a")
+    assert !within("\\\\server", "\\\\server\\share\\a")
+    assert !within("\\\\server\\share", "\\\\server\\share2\\a")
+    assert within("\\\\?\\C:\\本", "\\\\?\\C:\\本\\a.wav")
+}

@@ -97,7 +97,18 @@ pub fn begin_writing(mut s: App, mut running: Option<agents.Running>) needs { st
             return
         }
     }
-    let session = vn.gen.Session.begin(vn.gen.Request { hand_drawn: s.prefs.hand_drawn, ..s.form.request() })
+    let req = s.form.request()
+    req.hand_drawn = s.prefs.hand_drawn
+    if req.hand_drawn {
+        let history = vn.gen.ArtHistory.new()
+        // The shelf is newest first. Keep the entries and the counts out of the request.
+        for i in 0..s.shelf.len() {
+            let book = s.shelf[i]
+            history.record(book.figures, book.places, (s.shelf.len() - i).to_i64())
+        }
+        req.rotation = history.rotation()
+    }
+    let session = vn.gen.Session.begin(move req)
     // With reading up on, the writer is first asked what in the request should be looked up;
     // it knows what the words mean. The story is asked for once that has been read.
     let stage: Stage = if s.prefs.read_up { Stage.Planning } else { Stage.Drafting }
@@ -132,9 +143,12 @@ pub fn cancel_writing(mut s: App, mut running: Option<agents.Running>) needs { s
 }
 
 /// Has the writer write the story, with `read` as what was read about the request.
-priv fn begin_drafting(mut s: App, mut running: Option<agents.Running>, move job: Writing, read: str) needs { std.sys.Fs, std.sys.Process } {
+priv fn begin_drafting(mut s: App, mut running: Option<agents.Running>, move job: Writing, move read: str) needs { std.sys.Fs, std.sys.Process } {
     let draft = job
-    draft.session = vn.gen.Session.begin(vn.gen.Request { context: read.clone(), ..draft.session.req.clone() })
+    if !read.is_empty() {
+        draft.session.req.context = read
+        draft.session.prompt = vn.gen.brief(draft.session.req)
+    }
     draft.stage = Stage.Drafting
     let started = agents.start(draft.writer, draft.session.prompt, draft.folder, TIMEOUT_S) catch {
         agents.Failed { why, .. } => {
@@ -210,7 +224,7 @@ pub fn poll_writing(mut s: App, mut running: Option<agents.Running>) needs { std
             .Err(agents.Failed { why, .. }) => ("Nothing could be read about it first: ${find_trouble(why)}", "")
         }
         job.read_note = told
-        begin_drafting(mut s, mut running, move job, read)
+        begin_drafting(mut s, mut running, move job, move read)
         return
     }
     let reply = agent.reply() catch {
@@ -378,6 +392,10 @@ pub fn handle(mut s: App, msg: Msg, mut running: Option<agents.Running>) needs {
                 s.prefs.sound = !s.prefs.sound
             }
             let _ = save_prefs(s.prefs_file, s.prefs)
+        }
+        .ToggleSpeech => {
+            s.prefs.speech = !s.prefs.speech
+            s.sound_note = if save_prefs(s.prefs_file, s.prefs) { "" } else { "Speech preference could not be saved." }
         }
         .ToggleDraw => {
             s.prefs.draw = !s.prefs.draw

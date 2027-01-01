@@ -1,0 +1,36 @@
+name: Desktop
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential fonts-noto-cjk mesa-vulkan-drivers libdbus-1-3 libwayland-client0 libxkbcommon0 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6
+      - name: Bootstrap and build
+        run: sh scripts/setup.sh
+      - name: Start native binary and run offline checks
+        run: |
+          . ./env.sh
+          if [ "$RUNNER_OS" = Windows ]; then export PATH="$(cygpath -u "$LOCALAPPDATA")/Programs/Blood/bin:$PATH"; fi
+          bin/blood-vn --help
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -NoProfile -Command "if ((Get-Item bin/blood-vn.exe).VersionInfo.ProductName -ne 'blood-vn') { exit 1 }"
+          fi
+          blood check --frozen
+          blood lint
+          blood test host voice core
+          blood test studio --tag screen --timeout 90

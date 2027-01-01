@@ -48,6 +48,24 @@ test "a key is kept only when it is plain, and however it is written at most fou
     }
 }
 
+@tag("property")
+test "a broken speech request cannot be mistaken for another line" {
+    provide { std.sys.MemFs } {
+        verify.property(name: "speech files", trials: 120) { mut t =>
+            let text = typed(mut t, 24)
+            let u = Utterance { text, speaker: t.pick(50) }
+            let json = std.json.encode(u)
+            let cut = t.pick(json.len())
+            if (try std.sys.Fs.write("voice", std.bytes.of_str(json))).is_err() { return false }
+            if read_utterance("voice") != .Some(u) { return false }
+            let bytes = std.bytes.of_str(json)
+            bytes.truncate(cut)
+            if (try std.sys.Fs.write("voice", bytes)).is_err() { return false }
+            read_utterance("voice").is_none()
+        }
+    }
+}
+
 /// What a settings file is made of after a careless edit.
 priv const FILE_BITS: [str; 14] = ["", "{", "}", "\"", ",", ":", "null", "-1", "900", "true", "\\u00e9", "freesound_key", "volume", "0.5"]
 

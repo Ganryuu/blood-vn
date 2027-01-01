@@ -96,7 +96,7 @@ pub fn wayland_environment(move env: std.sys.EnvMap) -> Option<std.sys.EnvMap> f
 
 /// Starts this program again with `env`, in place of the running one. Comes back only when
 /// that could not be done, with why.
-priv fn start_again(env: std.sys.EnvMap) -> str needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+priv fn start_again(env: std.sys.EnvMap) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
     let .Some(program) = own_program() else { return "its own file could not be found" }
     let argv: Vec<str> = [program.clone()]
     for a in std.os.args() { argv.push(a.clone()) }
@@ -108,7 +108,8 @@ priv fn start_again(env: std.sys.EnvMap) -> str needs { std.sys.Env, std.sys.Fs,
 
 /// Called before the window opens. On a desktop that would leave the window without a title
 /// bar, starts the app again as an X11 program and never comes back; otherwise does nothing.
-pub fn settle_window() needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Stdio } {
+pub fn settle_window() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } {
+    if !(std.os.target() is .Linux) { return }
     let here = Desktop.of(std.sys.Env.snapshot())
     if here.stays_bare() {
         std.sys.Stdio.eprintln("blood-vn: this desktop draws no title bar for the window, and there is no X11 display to open it on instead")
@@ -124,7 +125,8 @@ pub fn settle_window() needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys
 
 /// Called when no window could be opened. A copy that was started for X11 goes back to Wayland
 /// and never comes back; any other copy does nothing.
-pub fn unsettle_window() needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Stdio } {
+pub fn unsettle_window() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } {
+    if !(std.os.target() is .Linux) { return }
     let back = wayland_environment(std.sys.Env.snapshot()) catch {
         std.Malformed { .. } => return
     }

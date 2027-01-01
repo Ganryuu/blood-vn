@@ -42,6 +42,59 @@ test "what should be heard follows the story, and only while it is read with sou
     assert wanted_sound(app) == Wanted {}
 }
 
+priv const VOICE_STORY: str = r#"{"title":"こえ",
+ "cast":[{"id":"rin","name":"リン","voice":"actor"}],
+ "assets":[{"id":"actor","kind":"voice","path":"-リン 1; {percent}.WAV"},
+           {"id":"answer","kind":"voice","path":"answer.ogg"},
+           {"id":"wind","kind":"sound","path":"wind.wav"},
+           {"id":"bgm","kind":"music","path":"theme.wav"}],
+ "starts":[{"id":"s","scene":"one"}],
+ "scenes":[{"id":"one","beats":[
+    {"do":"music"},{"do":"narrate","text":"はい。","voice":"actor"},
+    {"do":"music","asset":"bgm"},{"do":"sound","asset":"wind"},
+    {"do":"say","who":"rin","text":"はい。","voice":"actor"}],
+    "next":{"kind":"choice","options":[{"text":"いいえ。","scene":"two"}]}},
+   {"id":"two","beats":[{"do":"music"},{"do":"narrate","text":"いいえ。","voice":"answer"}],
+    "next":{"kind":"end","ending":"e"}}],
+ "endings":[{"id":"e","title":"おわり"}]}"#
+
+priv fn voice_app(folder: str) -> App fails { std.json.Bad, vn.play.Stuck } {
+    let app = App.new("library")
+    app.show(Book.open(vn.story.from_json(VOICE_STORY)?, folder)?)
+    app.apply(Msg.Begin(0))
+    app
+}
+
+test "only a current line's voice id names a recording, never a cast voice, effect or path" {
+    let app = voice_app("stories/a")?
+    assert wanted_sound(app) == Wanted { step: 1, voice: "stories/a/-リン 1; {percent}.WAV" }
+    app.apply(Msg.Advance)
+    assert wanted_sound(app) == Wanted {
+        step: 2, voice: "stories/a/-リン 1; {percent}.WAV", effect: "stories/a/wind.wav", track: "stories/a/theme.wav"
+    }
+    app.apply(Msg.Advance)
+    assert wanted_sound(app).voice.is_empty()
+    app.apply(Msg.Pick(0))
+    assert wanted_sound(app) == Wanted { step: 3, voice: "stories/a/answer.ogg" }
+    app.apply(Msg.Advance)
+    assert wanted_sound(app).voice.is_empty()
+
+    let story = vn.story.from_json(VOICE_STORY)?
+    for id in ["", "wind", "missing", "answer.ogg"] {
+        story.scenes[0].beats[4] = .Say { who: "rin", text: "はい。", voice: id.clone(), notes: [] }
+        app.show(Book.open(story.clone(), "stories/a")?)
+        app.apply(Msg.Begin(0))
+        app.apply(Msg.Advance)
+        assert wanted_sound(app).voice.is_empty()
+    }
+    for path in ["", "/outside.wav", "../other.wav", "a/../line.wav", "a\\b.wav", "file:voice.wav", "a\0b.wav"] {
+        story.assets[0].path = path.clone()
+        app.show(Book.open(story.clone(), "stories/a")?)
+        app.apply(Msg.Begin(0))
+        assert wanted_sound(app).voice.is_empty()
+    }
+}
+
 test "a player's arguments carry the file and the loudness its own way" {
     let all = players()
     assert all[0].fill("/a b/x.ogg", 42) == ["--volume", "0.42", "/a b/x.ogg"]
@@ -198,6 +251,140 @@ test "a machine with no player stays silent and says so once" {
         desk.follow(mut app)
         assert !app.sounding && !desk.has_music() && app.sound_note.contains("Cannot start")
         desk.close()
+    }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
+test "speech plays once per line at full reader volume, alongside the quieter music and effect" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let here = std.sys.Fs.resolve(".")?
+        let tmp = std.test.TempDir.new_in(here, "studio-voice-")?
+        defer tmp.close_quiet()
+        let folder = std.path.relative(here, std.sys.Fs.resolve(tmp.path())?)
+        let app = voice_app(folder)?
+        app.prefs.volume = 40
+        let line = wanted_sound(app).voice
+        std.sys.write_text(line, "stand-in")?
+        std.sys.write_text(std.path.join(folder, "theme.wav"), "stand-in")?
+        std.sys.write_text(std.path.join(folder, "wind.wav"), "stand-in")?
+        let desk = SoundDesk.with_player(Player { program: "touch", args: ["{file}.{percent}"] })
+        desk.follow(mut app)
+        assert app.sounding && !desk.has_music() && desk.effect.is_none()
+        finish_track(mut desk.voice)
+        assert exists_file("$line.40")
+        app.apply(Msg.ToggleEnglish)
+        desk.follow(mut app)
+        desk.follow(mut app)
+        assert !app.sounding && desk.voice.is_none()
+
+        // A different line can repeat the very same recording.
+        app.prefs.volume = 60
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        finish_track(mut desk.voice)
+        finish_track(mut desk.music)
+        finish_track(mut desk.effect)
+        desk.close()
+        assert exists_file("$line.60")
+        assert exists_file(std.path.join(folder, "wind.wav.60"))
+        assert exists_file(std.path.join(folder, "theme.wav.33"))
+    }
+}
+
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 20000)
+test "speech stops at mute, history, title, choice and ending without replay on resume" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let app = voice_app(tmp.path())?
+        std.sys.write_text(wanted_sound(app).voice, "stand-in")?
+        for name in ["theme.wav", "wind.wav", "answer.ogg"] {
+            std.sys.write_text(std.path.join(tmp.path(), name), "stand-in")?
+        }
+        let desk = SoundDesk.with_player(Player { program: "sleep", args: ["30"] })
+        desk.follow(mut app)
+        assert app.sounding && desk.voice.is_some()
+        app.prefs.sound = false
+        desk.follow(mut app)
+        assert !app.sounding && desk.voice.is_none()
+        app.prefs.sound = true
+        desk.follow(mut app)
+        assert !app.sounding
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        assert desk.voice.is_some()
+        app.apply(Msg.History)
+        desk.follow(mut app)
+        assert !app.sounding && desk.voice.is_none()
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        assert !app.sounding
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.voice.is_some() && desk.effect.is_some() && desk.has_music()
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.voice.is_none() && desk.effect.is_some() && desk.has_music()
+        app.apply(Msg.Pick(0))
+        desk.follow(mut app)
+        assert desk.voice.is_some() && !desk.has_music()
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.voice.is_none()
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        app.prefs.volume = 0
+        desk.follow(mut app)
+        assert !app.sounding && desk.voice.is_none()
+        app.prefs.volume = 60
+        desk.follow(mut app)
+        assert !app.sounding
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.voice.is_some()
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        assert !app.sounding && desk.voice.is_none()
+        desk.close()
+    }
+}
+
+test "voice playback needs a local recording and the WAV-only player gets a private quieter copy" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = std.path.join(tmp.path(), "story")
+        std.sys.Fs.make_dir_all(std.path.join(folder, "folder.wav"))?
+        let outside = std.path.join(tmp.path(), "story-other")
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.write_text(std.path.join(outside, "line.wav"), "outside")?
+        std.sys.Fs.symlink(outside, std.path.join(folder, "away"))?
+        std.sys.write_text(std.path.join(folder, "list.m3u"), "not audio")?
+        std.sys.write_text(std.path.join(folder, "line.ogg"), "stand-in")?
+        let all = players()
+        let cache: str = ""
+        for path in ["folder.wav", "missing.wav", "away/line.wav", "list.m3u"] {
+            assert voice_file(mut cache, all[0], folder, std.path.join(folder, path), 70).is_empty()
+        }
+        let aplay = all[all.len() - 1]
+        assert voice_file(mut cache, aplay, folder, std.path.join(folder, "line.ogg"), 70).is_empty()
+        let file = std.path.join(folder, "line.wav")
+        let wav = sound.encode(sound.Clip.from_mono(24000, [0.5f32, -0.5f32]), .Wav, .Pcm16)?
+        std.sys.Fs.write(file, wav)?
+        let quiet = voice_file(mut cache, aplay, folder, file, 25)
+        let bytes: Vec<u8> = std.sys.Fs.read(quiet) ?? []
+        if !cache.is_empty() { let _ = clear_desk(cache) }
+        assert std.sys.Fs.read(file)? == wav && !exists_file(quiet)
+        let clip = sound.decode(bytes)?
+        assert (clip.audio.samples[0] - 0.125f32).abs() < 0.001f32
     }
 }
 

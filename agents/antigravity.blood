@@ -92,6 +92,7 @@ priv fn picture_in(store: str, reply: str) -> Vec<u8> needs { std.sys.Fs } fails
 
 /// The picture an artist that `Gives.Kept` made, found by its `reply`.
 pub fn kept_picture(reply: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } fails { Failed } {
-    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    let home = vn_host.home()
+    if home.is_empty() { fail Failed { agent: "agy", why: "No home folder was found for Antigravity's pictures" } }
     picture_in(std.path.join(home, ".gemini/antigravity-cli/brain"), reply)?
 }

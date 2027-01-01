@@ -1,0 +1,194 @@
+namespace studio
+
+test "the narrator speaks readings and the cast keeps its own style across lines" {
+    let story = vn.story.from_json(SOUND_STORY)?
+    story.cast[0].voice = "voicevox:0"
+    let book = Book.open(story, "library/book")?
+    let _ = book.apply(Msg.Begin(0))
+    assert utterance(book) == .Some(Utterance { text: "よる。", speaker: 16 })
+    let _ = book.apply(Msg.Advance)
+    assert utterance(book) == .Some(Utterance { text: "だれ？", speaker: 0 })
+    let _ = book.apply(Msg.History)
+    assert utterance(book).is_none()
+    let cast = vn.story.from_json(vn.story.tiny_json())?
+    cast.cast[0].figure = "oversized-hoodie"
+    cast.cast[1].figure = "black-hoodie"
+    assert speaker_for(cast, "rin") != speaker_for(cast, "kai")
+    cast.cast[1].voice = "13"
+    assert speaker_for(cast, "kai") == 13
+}
+
+/// A desk whose player leaves `FILE.played` behind, and whose provider copies the request into
+/// the recording, so that a test can read there which line was spoken.
+priv fn speaking_desk() -> SoundDesk {
+    let desk = SoundDesk.with_player(Player { program: "touch", args: ["{file}.played"] })
+    desk.provider = ["sh", "-c", "cp \"$2\" \"$4\"", "provider"]
+    desk
+}
+
+/// Lets the provider finish everything it has been asked for.
+priv fn finish_speech(mut desk: SoundDesk, mut app: App)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.test.Asserts }
+{
+    for _ in 0..8u64 {
+        if desk.pending.is_none() { return }
+        finish_track(mut desk.pending)
+        desk.follow(mut app)
+    }
+}
+
+/// The line whose recording is with the player.
+priv fn heard_line(mut desk: SoundDesk) -> str needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    finish_track(mut desk.voice)
+    for c in desk.clips {
+        if exists_file("${c.file}.played") {
+            assert (try std.sys.Fs.remove("${c.file}.played")).is_ok()
+            return match read_utterance(c.file) {
+                .Some(u) => u.text
+                .None => "unreadable"
+            }
+        }
+    }
+    ""
+}
+
+@target(os: "linux")
+@tag("process")
+@timeout(ms: 30000)
+test "a line made while the one before was read is spoken the moment it is shown, once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let app = sound_app("nowhere")?
+        app.prefs.speech = true
+        let desk = speaking_desk()
+        // The title page makes the opening line, and plays nothing.
+        desk.follow(mut app)
+        assert app.sounding && desk.pending.is_some() && desk.voice.is_none()
+        finish_speech(mut desk, mut app)
+        assert !app.sounding && desk.clips.len() == 1
+
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        assert desk.voice.is_some() && desk.pending.is_some()
+        assert heard_line(mut desk) == "よる。"
+        finish_speech(mut desk, mut app)
+        assert desk.clips.len() == 2
+
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.voice.is_some()
+        assert heard_line(mut desk) == "だれ？"
+        desk.follow(mut app)
+        finish_speech(mut desk, mut app)
+        desk.follow(mut app)
+        assert desk.voice.is_none() && desk.pending.is_none()
+
+        // The same route again is heard again, and nothing is made twice.
+        let made = desk.made
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        assert heard_line(mut desk) == "よる。" && desk.made == made
+        let cache = desk.cache.clone()
+        desk.close()
+        assert !exists_file(cache)
+    }
+}
+
+@target(os: "linux")
+@tag("process")
+@timeout(ms: 30000)
+test "a reader who is faster than the engine hears the line on screen and no other" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let app = sound_app("nowhere")?
+        app.prefs.speech = true
+        let desk = speaking_desk()
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        // Gone before it was made: the provider is taken off it.
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.making is .Some(u) && u.text == "だれ？" && desk.voice.is_none()
+        // Made, but the reader has moved on to the next one meanwhile.
+        finish_track(mut desk.pending)
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.voice.is_none() && desk.due.is_some()
+        finish_speech(mut desk, mut app)
+        assert heard_line(mut desk) == "しずか。"
+
+        // The history, sound off and the library are silent, and the last two stop the work.
+        app.apply(Msg.Back)
+        app.apply(Msg.Begin(0))
+        desk.clips = []
+        desk.follow(mut app)
+        app.apply(Msg.History)
+        desk.follow(mut app)
+        finish_speech(mut desk, mut app)
+        assert desk.voice.is_none() && desk.due.is_none()
+        app.apply(Msg.History)
+        app.apply(Msg.Advance)
+        desk.clips = []
+        desk.follow(mut app)
+        assert desk.pending.is_some()
+        app.prefs.sound = false
+        desk.follow(mut app)
+        assert desk.pending.is_none() && desk.queue.is_empty() && !app.sounding
+        desk.close()
+    }
+}
+
+test "every way out of a choice is got ready before it is offered, and a recorded line is not" {
+    provide { std.sys.MemFs } {
+        let book = Book.open(vn.story.from_json(vn.story.tiny_json())?, "s")?
+        let _ = book.apply(Msg.Begin(0))
+        let _ = book.apply(Msg.Advance)
+        let before = to_come(book)
+        let _ = book.apply(Msg.Advance)
+        assert book.player.phase == vn.play.Phase.Choice && before.len() == book.player.picks.len()
+        assert to_come(book) == before
+        let _ = book.apply(Msg.Pick(1))
+        assert utterance(book) is .Some(u) && before.contains(u)
+
+        let spoken = Book.open(vn.story.from_json(VOICE_STORY)?, "s")?
+        let _ = spoken.apply(Msg.Begin(0))
+        let _ = spoken.apply(Msg.Advance)
+        assert to_come(spoken).len() == 1
+        std.sys.Fs.make_dir_all("s")?
+        std.sys.Fs.write("s/answer.ogg", b"recorded")?
+        assert to_come(spoken).is_empty()
+    }
+}
+
+@target(os: "linux")
+@tag("process")
+test "speech is optional, a failed engine does not loop, and recordings take precedence" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let app = voice_app(tmp.path())?
+        let desk = SoundDesk.with_player(Player { program: "true", args: [] })
+        desk.provider = ["false"]
+        desk.follow(mut app)
+        assert !app.sounding && desk.pending.is_none()
+        app.apply(Msg.Back)
+        desk.follow(mut app)
+        app.prefs.speech = true
+        // Failing behind the title page is no news to a reader who has not begun.
+        desk.follow(mut app)
+        finish_track(mut desk.pending)
+        desk.follow(mut app)
+        assert app.sound_note.is_empty() && desk.pending.is_none()
+        app.apply(Msg.Begin(0))
+        desk.follow(mut app)
+        finish_track(mut desk.pending)
+        desk.follow(mut app)
+        desk.follow(mut app)
+        assert !app.sounding && app.sound_note.contains("Speech unavailable") && desk.made == 2
+        assert (try std.sys.write_text(wanted_sound(app).voice, "local recording")).is_ok()
+        app.apply(Msg.Advance)
+        desk.follow(mut app)
+        assert desk.due.is_none() && desk.voice.is_some()
+        desk.close()
+    }
+}

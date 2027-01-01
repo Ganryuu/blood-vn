@@ -195,6 +195,17 @@ test "the home screen's controls send what they say: a level, an agent, the word
 }
 
 @tag("screen")
+test "the featured cover and both cards below it open the right stories even with missing art" {
+    let p = at_home()
+    p.app.shelf.push(Entry { folder: "stories/c", title: "朝", level: "N3", scenes: 2, endings: 1 })
+    let w = shown(p)
+    click(mut w, mut p, 1100.0, 250.0)
+    click(mut w, mut p, 600.0, 450.0)
+    click(mut w, mut p, 1100.0, 450.0)
+    assert p.got == [Msg.Open(0), Msg.Open(1), Msg.Open(2)]
+}
+
+@tag("screen")
 test "the list of agents opens over the form, takes a choice, and closes on anything else" {
     let p = at_home()
     p.app.writers = agents.builtin()
@@ -294,6 +305,7 @@ test "the settings screen's controls turn sound and searching on and off, set th
     let w = shown(p)
     sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
     assert p.got.contains(Msg.ToggleSound) && p.got.contains(Msg.ToggleFindOnline) && p.got.contains(Msg.Back)
+    assert p.got.contains(Msg.ToggleSpeech)
     for loud in VOLUMES { std.test.assert_msg(p.got.contains(Msg.Volume(loud)), "no control sets the loudness to $loud") }
     // Nothing is typed and no key is kept, so neither button does anything.
     assert !p.got.contains(Msg.SaveKey) && !p.got.contains(Msg.ForgetKey)

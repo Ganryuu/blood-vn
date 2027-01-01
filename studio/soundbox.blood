@@ -1,4 +1,4 @@
-/// Playing a story's music and sounds.
+/// Playing a story's music, effects and recorded lines.
 ///
 /// Blood has no package that reaches a sound card, so each file is handed to a player the
 /// desktop already has: PipeWire's, PulseAudio's, or one of the common media players. Every
@@ -26,6 +26,7 @@ pub fn players() -> Vec<Player> {
         Player { program: "ffplay", args: ["-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", "{percent}", "{file}"] },
         Player { program: "mpv", args: ["--no-video", "--really-quiet", "--volume={percent}", "{file}"] },
         Player { program: "gst-play-1.0", args: ["--no-interactive", "-q", "--volume={volume}", "{file}"] },
+        Player { program: "afplay", args: ["-v", "{volume}", "{file}"] },
         Player { program: "aplay", args: ["-q", "{file}"], any_format: false },
     ]
 }
@@ -82,6 +83,7 @@ pub struct Wanted {
     /// Story files to try first, when the story assigns a path.
     pub track: str = ""
     pub effect: str = ""
+    pub voice: str = ""
     /// For a track with no path, its id. Some("") is the accompaniment before any cue.
     /// None with an empty track means the story explicitly asked for silence.
     priv bed: Option<str> = .None
@@ -92,12 +94,20 @@ pub struct Wanted {
     pub step: u64 = 0
 }
 
-priv fn file_of(book: Book, asset: str) -> str {
+priv fn file_of(book: Book, asset: str, voice: bool) -> str {
     if asset.is_empty() { return "" }
-    match book.story.asset(asset) {
-        .Some(a) => if a.path.is_empty() { "" } else { std.path.join(book.folder, a.path) }
-        .None => ""
-    }
+    let .Some(a) = book.story.asset(asset) else { return "" }
+    // The story checker only warns about a wrong kind. Never speak a sound effect or
+    // loop a voice as music.
+    if (a.kind == "voice") != voice { return "" }
+    sound_path(book.folder, a.path)
+}
+
+priv fn sound_path(folder: str, path: str) -> str {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains(":") { return "" }
+    if path == ".." || path.starts_with("../") || path.contains("/../") || path.ends_with("/..") { return "" }
+    if path.contains("\0") || path.contains("\n") || path.contains("\r") { return "" }
+    std.path.join(folder, path)
 }
 
 /// What the app's state says should be heard: the open story's music and this step's sound
@@ -109,13 +119,17 @@ pub fn wanted_sound(s: App) -> Wanted {
     if book.page != Page.Reading { return Wanted {} }
     let step = book.player.log.len()
     if !s.prefs.sound || s.prefs.volume == 0 { return Wanted { step } }
-    let track = file_of(book, book.player.music)
-    let effect = file_of(book, book.player.sound)
+    let track = file_of(book, book.player.music, false)
+    let effect = file_of(book, book.player.sound, false)
+    // A choice keeps the previous line on screen, but it is no longer being spoken.
+    let voice: str = if !book.history && book.player.phase == vn.play.Phase.Line && book.player.line is .Some(line) {
+        file_of(book, line.voice, true)
+    } else { "" }
     let bed: Option<str> = if track.is_empty() && (!book.player.music_cued || !book.player.music.is_empty()) {
         .Some(book.player.music.clone())
     } else { .None }
     let accent: str = if effect.is_empty() { book.player.sound.clone() } else { "" }
-    Wanted { track, effect, bed, accent, step }
+    Wanted { track, effect, voice, bed, accent, step }
 }
 
 /// Music plays under the words, so it is quieter than the sounds.
@@ -144,6 +158,21 @@ pub struct SoundDesk {
     priv score: Score = Score {}
     priv effect: Option<std.sys.IoChild> = .None
     priv effect_note: str = ""
+    priv voice: Option<std.sys.IoChild> = .None
+    /// The program that makes speech, and the arguments it is always given.
+    priv provider: Vec<str> = []
+    /// The line on screen, until it has been played.
+    priv due: Option<Utterance> = .None
+    /// The provider at work, on which line, and since when.
+    priv pending: Option<std.sys.IoChild> = .None
+    priv making: Option<Utterance> = .None
+    priv requested_ns: u64 = 0
+    /// Lines to make while the reader reads, the next one last, and the place in the story they were listed for.
+    priv queue: Vec<Utterance> = []
+    priv place: str = ""
+    priv clips: Vec<Clip> = []
+    priv made: u64 = 0
+    priv speech_note: str = ""
     /// Private temporary folder, shared by all the local cues for the life of the window.
     priv cache: str = ""
     /// How many times music and a sound have been started, for tests.
@@ -159,9 +188,17 @@ pub fn SoundDesk.with_player(move player: Player) -> SoundDesk {
 }
 
 /// A desk that plays with whatever this machine has, or stays silent when it has nothing.
-pub fn SoundDesk.open() -> SoundDesk needs { std.sys.Env, std.sys.Fs } {
+pub fn SoundDesk.open() -> SoundDesk needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match find_player() {
-        .Some(player) => SoundDesk.with_player(player)
+        .Some(player) => {
+            let desk = SoundDesk.with_player(player)
+            if std.sys.Env.var_non_empty("BLOOD_VN_SPEECH") is .Some(program) {
+                desk.provider = [program]
+            } else if own_program() is .Some(program) {
+                desk.provider = [program]
+            }
+            desk
+        }
         .None => SoundDesk {}
     }
 }
@@ -183,29 +220,73 @@ priv fn start_player(p: Player, file: str, volume: u64) -> Option<std.sys.IoChil
     .Some(child)
 }
 
-/// Resolve relative names from where the app runs. Even a name starting with a dash is
-/// handed to the player as a whole path, never an option.
-priv fn playable(p: Player, path: str) -> str needs { std.sys.Fs } {
-    if path.is_empty() || !p.plays(path) || !exists_file(path) { return "" }
-    std.sys.Fs.resolve(path) ?? ""
+/// Hand the player a whole path, never an option. Follow links before checking the
+/// boundary, and don't hand it a directory, pipe or device.
+priv fn playable(p: Player, folder: str, path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() || !p.plays(path) { return "" }
+    let root = std.sys.Fs.resolve(folder) ?? ""
+    let file = std.sys.Fs.resolve(path) ?? ""
+    if !vn_host.within(root, file) { return "" }
+    let st = std.sys.Fs.stat(file) catch { std.sys.IoError { .. } => return "" }
+    if !(st.kind is .File) || !p.plays(file) { return "" }
+    file
+}
+
+priv fn prepare_cache(mut cache: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    if !cache.is_empty() { return true }
+    let salt = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => return false }
+    let dir = std.path.join(std.sys.temp_dir(), "blood-vn-audio-${std.text.to_hex(salt)}")
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return false }
+    cache = std.sys.Fs.resolve(dir) ?? ""
+    !cache.is_empty()
+}
+
+priv fn controls_volume(player: Player) -> bool {
+    player.args.any({ a => a.contains("{percent}") || a.contains("{volume}") || a.contains("{pulse}") })
 }
 
 priv fn cue_file(mut cache: str, cue: Cue, player: Player, volume: u64) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Random }
 {
-    if cache.is_empty() {
-        let salt = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => return "" }
-        let dir = std.path.join(std.sys.temp_dir(), "blood-vn-audio-${std.text.to_hex(salt)}")
-        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return "" }
-        cache = std.sys.Fs.resolve(dir) ?? ""
-        if cache.is_empty() { return "" }
-    }
-    let controls_volume = player.args.any({ a => a.contains("{percent}") || a.contains("{volume}") || a.contains("{pulse}") })
-    let gain: u64 = if controls_volume { 100 } else { volume }
+    if !prepare_cache(mut cache) { return "" }
+    let gain: u64 = if controls_volume(player) { 100 } else { volume }
     let file = std.path.join(cache, "$cue-$gain.wav")
     if !exists_file(file) {
         let bytes = cue_wav(cue, gain) catch { sound.Error { .. } => return "" }
         std.sys.Fs.write_atomic(file, bytes) catch { std.sys.IoError { .. } => return "" }
+    }
+    file
+}
+
+/// The WAV-only player (aplay) has no volume switch. Keep just one attenuated
+/// line, private to the reader, and bound the work done on the window thread.
+priv fn quiet_voice(mut cache: str, file: str, volume: u64) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, sound.Error }
+{
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 16 * 1024 * 1024)?
+    let clip = sound.decode(bytes.view_of())?
+    sound.gain(mut clip, sound.gain_to_db(volume.to_f64() / 100.0))
+    sound.settle(mut clip, .Pcm16)?
+    let wav = sound.encode(clip, .Wav, .Pcm16)?
+    if !prepare_cache(mut cache) { return "" }
+    let path = std.path.join(cache, "voice.wav")
+    write_private(path, wav)?
+    path
+}
+
+priv fn voice_file(mut cache: str, player: Player, folder: str, path: str, volume: u64) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random }
+{
+    let file = playable(player, folder, path)
+    // A playlist isn't a local recording: it can send a player to other files or URLs.
+    let .Some(ext) = std.path.extension_view(file) else { return "" }
+    match ext.lower() {
+        "wav" | "flac" | "ogg" | "oga" | "opus" | "mp3" | "m4a" | "aac" | "aiff" | "aif" | "webm" | "wma" => {}
+        _ => return ""
+    }
+    if !player.any_format && volume < 100 && !controls_volume(player) {
+        return quiet_voice(mut cache, file, volume) ?? ""
     }
     file
 }
@@ -217,19 +298,20 @@ priv fn cue_words(book: Book, id: str) -> str {
     }
 }
 
-priv fn stop_child(mut slot: Option<std.sys.IoChild>) needs { std.sys.Process } {
-    match slot.take() {
+priv fn abort_player(move child: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move child {
         .Some(c) => c.abort()
         .None => {}
     }
 }
 
+priv fn stop_child(mut slot: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    abort_player(slot.take())
+}
+
 /// Puts `child` in `slot`, stopping whichever was there.
 priv fn seat_child(mut slot: Option<std.sys.IoChild>, move child: Option<std.sys.IoChild>) needs { std.sys.Process } {
-    match std.mem.replace(mut slot, move child) {
-        .Some(old) => old.abort()
-        .None => {}
-    }
+    abort_player(std.mem.replace(mut slot, move child))
 }
 
 @derive(Copy, Eq)
@@ -263,7 +345,7 @@ priv fn play_score(mut d: SoundDesk, book: Book, changed: bool)
 {
     let .Some(p) = d.player else { return }
     if changed {
-        d.score.file = playable(p, d.score.track)
+        d.score.file = playable(p, book.folder, d.score.track)
     } else {
         let state = reap(mut d.music)
         if state == Playback.Unchanged { return }
@@ -300,13 +382,9 @@ priv fn play_effect(mut d: SoundDesk, book: Book, want: Wanted, volume: u64)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random }
 {
     let .Some(p) = d.player else { return }
-    if reap(mut d.effect) == Playback.Failed { d.effect_note = "Sound effect failed" }
-    let step = (want.step, book.player.phase)
-    if d.heard == .Some(step) { return }
-    d.heard = .Some(step)
     d.effect_note = ""
     if want.effect.is_empty() && want.accent.is_empty() { return }
-    let file = playable(p, want.effect)
+    let file = playable(p, book.folder, want.effect)
     if file.is_empty() {
         let .Some(cue) = effect_cue(cue_words(book, book.player.sound)) else {
             d.effect_note = "Sound effect unavailable"
@@ -326,8 +404,51 @@ priv fn play_effect(mut d: SoundDesk, book: Book, want: Wanted, volume: u64)
     }
 }
 
-/// Makes what is playing agree with what the app wants. Both channels need the window's
-/// timer while alive, even an effect over an explicitly silent passage.
+/// Effects can ring out, but speech ends with its line. A recording has priority over TTS.
+priv fn play_step(mut d: SoundDesk, book: Book, want: Wanted, prefs: Prefs)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock }
+{
+    let .Some(p) = d.player else { return }
+    if reap(mut d.effect) == Playback.Failed { d.effect_note = "Sound effect failed" }
+    let step = (want.step, book.player.phase)
+    let reading = !book.history && book.player.phase == vn.play.Phase.Line
+    let changed = d.heard != .Some(step)
+    if changed || !reading {
+        stop_child(mut d.voice)
+        d.due = .None
+        d.speech_note = ""
+    }
+    if changed {
+        d.heard = .Some(step)
+        play_effect(mut d, book, want, prefs.volume)
+        if reading {
+            let file = if want.voice.is_empty() { "" } else { voice_file(mut d.cache, p, book.folder, want.voice, prefs.volume) }
+            if !file.is_empty() {
+                seat_child(mut d.voice, start_player(p, file, prefs.volume))
+            } else if prefs.speech {
+                d.due = utterance(book)
+            }
+        }
+    } else if reap(mut d.voice) == Playback.Failed {
+        d.speech_note = "Voice playback failed"
+    }
+    if prefs.speech {
+        look_ahead(mut d, book)
+        make_speech(mut d)
+        speak_due(mut d, prefs.volume)
+    }
+}
+
+/// Stops making speech. What has been made is kept.
+priv fn hush(mut d: SoundDesk) needs { std.sys.Process } {
+    stop_child(mut d.pending)
+    d.making = .None
+    d.queue = []
+    d.place = ""
+}
+
+/// Makes what is playing agree with what the app wants. Any live channel needs
+/// the window's timer, even a spoken line over an explicitly silent passage.
 pub fn SoundDesk.follow(mut d: SoundDesk, mut s: App)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock }
 {
@@ -339,19 +460,30 @@ pub fn SoundDesk.follow(mut d: SoundDesk, mut s: App)
     if !reading || !s.prefs.sound || s.prefs.volume == 0 {
         stop_child(mut d.music)
         stop_child(mut d.effect)
+        stop_child(mut d.voice)
+        d.due = .None
+        d.speech_note = ""
         d.score = Score {}
         d.effect_note = ""
         d.heard = .None
         if reading && s.book is .Some(book) { d.heard = .Some((want.step, book.player.phase)) }
-        s.sounding = false
         s.sound_note = ""
+        // Behind the title page the first line is already being made.
+        let opening = s.screen == Screen.Story && s.prefs.speech && s.prefs.sound && s.prefs.volume > 0 && d.player.is_some()
+        if opening && s.book is .Some(book) && book.page == Page.Title {
+            look_ahead(mut d, book)
+            make_speech(mut d)
+        } else {
+            hush(mut d)
+        }
+        s.sounding = d.pending.is_some()
         return
     }
     let .Some(book) = s.book else { return }
     let music = !want.track.is_empty() || want.bed.is_some()
     if d.player.is_none() {
         s.sounding = false
-        s.sound_note = if music || !book.player.sound.is_empty() { "No player · Install pw-play or mpv" } else { "" }
+        s.sound_note = if music || !book.player.sound.is_empty() || !want.voice.is_empty() || s.prefs.speech { "No player · Install mpv" } else { "" }
         return
     }
     let volume = music_volume(s.prefs.volume)
@@ -360,10 +492,10 @@ pub fn SoundDesk.follow(mut d: SoundDesk, mut s: App)
         stop_child(mut d.music)
         d.score = Score { track: want.track.clone(), bed: want.bed.clone(), volume }
     }
+    play_step(mut d, book, want, s.prefs)
     if music { play_score(mut d, book, changed) }
-    play_effect(mut d, book, want, s.prefs.volume)
-    s.sounding = d.has_music() || d.effect.is_some()
-    s.sound_note = if d.effect_note.is_empty() || (music && !d.has_music()) { d.score.note.clone() } else { d.effect_note.clone() }
+    s.sounding = d.has_music() || d.effect.is_some() || d.voice.is_some() || d.pending.is_some()
+    s.sound_note = if !d.speech_note.is_empty() { d.speech_note.clone() } else if d.effect_note.is_empty() || (music && !d.has_music()) { d.score.note.clone() } else { d.effect_note.clone() }
 }
 
 /// How many times `d` has started music, and how many times a sound. For tests.
@@ -378,15 +510,11 @@ pub fn SoundDesk.has_music(d: SoundDesk) -> bool {
 
 /// Stops everything, for good: the app is closing.
 pub fn SoundDesk.close(move d: SoundDesk) needs { std.sys.Process, std.sys.Fs } {
-    let SoundDesk { music, effect, cache, .. } = move d
-    match move music {
-        .Some(c) => c.abort()
-        .None => {}
-    }
-    match move effect {
-        .Some(c) => c.abort()
-        .None => {}
-    }
+    let SoundDesk { music, effect, voice, pending, cache, .. } = move d
+    abort_player(move pending)
+    abort_player(move voice)
+    abort_player(move effect)
+    abort_player(move music)
     if !cache.is_empty() { let _ = clear_desk(cache) }
 }
 

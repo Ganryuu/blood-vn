@@ -1,0 +1,95 @@
+/// Choose the drawings available for a new story before the writer casts it.
+namespace vn.gen
+
+@derive(Copy)
+priv struct Use {
+    count: u64 = 0
+    recent: i64
+}
+
+/// A local tally, not part of the brief. Only catalogue ids can reach the rotation.
+pub struct ArtHistory {
+    priv figures: Map<str, Use>
+    priv places: Map<str, Use>
+}
+
+pub fn ArtHistory.new() -> ArtHistory {
+    ArtHistory { figures: Map.new(), places: Map.new() }
+}
+
+/// Day and night are different assets in one story, but the same setting across stories.
+priv fn place_id(name: str) -> view str {
+    name[..(name.find(":") ?? name.len())]
+}
+
+priv fn count_once(mut used: Map<str, Use>, mut seen: Set<str>, id: str, when: i64) {
+    if id.is_empty() || !seen.insert_str_view(id) { return }
+    let i = used.ensure_str(id, Use { recent: when })
+    used.with_value_mut(i) { mut entry =>
+        entry.count += 1
+        if when > entry.recent { entry.recent = when }
+    }
+}
+
+/// Count each design once per story. A larger `when` means a newer story.
+pub fn ArtHistory.record(mut h: ArtHistory, figures: Vec<str>, places: Vec<str>, when: i64) {
+    let seen: Set<str> = Set.new()
+    for id in figures { count_once(mut h.figures, mut seen, id, when) }
+    seen.clear()
+    for name in places { count_once(mut h.places, mut seen, place_id(name), when) }
+}
+
+/// These drawings sit this story out, through every round of repairs.
+pub struct Rotation {
+    priv figures: Set<str> = Set.new()
+    priv places: Set<str> = Set.new()
+}
+
+/// Rotate similar roles together so a run of school stories cannot use up the students,
+/// or a run of ordinary stories leave only costumes. Some parts have just one possible actor.
+priv fn company(id: str) -> str {
+    match id {
+        "robot" | "ghost" | "teddy-bear" => id.clone()
+        "student-cardigan" | "sailor-long-hair" | "sailor-bob" => "schoolgirls"
+        "school-uniform-messy" | "school-uniform-neat" => "schoolboys"
+        "white-dress" | "red-scarf" | "soft-cardigan" | "traveller" | "future-guide" | "oversized-hoodie" => "everyday women"
+        "grey-cardigan" | "black-hoodie" | "field-coat" | "suspenders" | "knit-vest" | "loose-cardigan" => "everyday men"
+        "green-hair-kimono" | "shrine-kimono" | "blue-kimono" | "fox-kimono" | "yukata-black-hair" | "yukata-white-hair" | "yukata-man-black-hair" | "yukata-man-white-hair" => "traditional dress"
+        _ => "fantasy"
+    }
+}
+
+/// Offer everything new and keep at least a third of each pool. When that means bringing
+/// drawings back, leave out the most used first, then the ones seen most recently.
+priv fn rest(ids: Vec<str>, used: Map<str, Use>, mut omitted: Set<str>) {
+    let limit = ids.len() * 2 / 3
+    if limit == 0 { return }
+    let ranked: Vec<(u64, Use)> = []
+    for i in 0..ids.len() {
+        let .Some(times) = used.lookup_str(ids[i]) else { continue }
+        ranked.push((i, times))
+    }
+    if ranked.len() > limit {
+        ranked.sort_by({ a, b =>
+            if a.1.count == b.1.count { return b.1.recent.cmp(a.1.recent) }
+            b.1.count.cmp(a.1.count)
+        })
+        ranked.truncate(limit)
+    }
+    for item in ranked { let _ = omitted.insert_str_view(ids[item.0]) }
+}
+
+pub fn ArtHistory.rotation(h: ArtHistory) -> Rotation {
+    let out = Rotation {}
+    if !h.figures.is_empty() {
+        let groups: Map<str, Vec<str>> = Map.new()
+        for f in move vn.figures.all() { groups.push_entry(company(f.id), f.id) }
+        groups.for_each { _, ids => rest(ids, h.figures, mut out.figures) }
+    }
+    if !h.places.is_empty() {
+        let ids: Vec<str> = []
+        for p in move vn.places.all() { ids.push(p.id) }
+        rest(ids, h.places, mut out.places)
+    }
+    out
+}

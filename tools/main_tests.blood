@@ -31,14 +31,12 @@ test "a command line that makes no sense says what is wrong" {
     assert misuse_of(["serve"]) == "there is no option `serve`"
 }
 
-test "the data folder follows XDG, then home" {
-    let both = std.sys.EnvMap.from([("XDG_DATA_HOME", "/xdg"), ("HOME", "/home/me")])?
-    let blank = std.sys.EnvMap.from([("XDG_DATA_HOME", ""), ("HOME", "/home/me")])?
+test "the tools use the words folder inside the reader's XDG data directory" {
+    let base = if std.os.target() is .Windows { "D:\\xdg" } else { "/xdg" }
+    let both = std.sys.EnvMap.from([("XDG_DATA_HOME", base), ("HOME", "/home/me")])?
     provide { std.sys.Env.Fixed(move both) } {
-        assert default_data()? == "/xdg/blood-vn/words"
-    }
-    provide { std.sys.Env.Fixed(move blank) } {
-        assert default_data()? == "/home/me/.local/share/blood-vn/words"
+        let expected = if std.os.target() is .Windows { "D:\\xdg\\blood-vn\\words" } else { "/xdg/blood-vn/words" }
+        assert default_data()? == expected
     }
     provide { std.sys.Env.Empty } {
         assert (try default_data()).is_err()

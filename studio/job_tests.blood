@@ -114,6 +114,52 @@ test "an agent that fails is reported, and cancelling stops it and leaves nothin
     }
 }
 
+@tag("process")
+@target(os: "linux")
+@timeout(ms: 30000)
+test "reading up and repairing a draft keep the same shelf artwork out of the writer's choices" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let library = std.path.join(tmp.path(), "stories")
+        let old = std.path.join(library, "private-folder")
+        std.sys.Fs.make_dir_all(old)?
+        let story = vn.story.from_json(std.sys.Fs.read_text("fixtures/last-sky/story.json")?)?
+        story.title_en = "Private shelf title"
+        story.cast[0].figure = "oversized-hoodie"
+        story.cast[1].figure = "black-hoodie"
+        story.cast[2].figure = "red-scarf"
+        story.assets[0].place = "living2:day"
+        let old_file = std.path.join(old, "story.json")
+        let original = vn.story.to_json(story)
+        std.sys.write_text(old_file, original)?
+        // The first draft is otherwise playable, but changing the time of day is not enough.
+        story.title_en = "The New Sky"
+        story.assets[0].place = "living2:night"
+        let plan = std.path.join(tmp.path(), "plan.txt")
+        let reply = std.path.join(tmp.path(), "reply.txt")
+        let seen = std.path.join(tmp.path(), "seen.txt")
+        std.sys.write_text(plan, "{\"subjects\": [{\"en\": \"Giant robot\"}]}")?
+        std.sys.write_text(reply, vn.story.to_json(story))?
+        let app = asking(library, planner(plan, reply, seen))
+        app.shelf = scan(library)
+        app.prefs.hand_drawn = true
+        app.prefs.read_up = true
+        app.reader = .Some(reader_wanting("Giant robot", FOUND_ONE))
+        app.finder = .Some(found_nothing())
+        let running: Option<agents.Running> = .None
+        handle(mut app, Msg.Write, mut running)
+        wait_writing(mut app, mut running)
+        dismiss(move running)
+        assert app.screen == Screen.Home && app.notice.contains("After 3 tries")
+        let prompt = std.sys.Fs.read_text(seen)?
+        assert prompt.contains("error[unavailable_figure] character rin") && prompt.contains("error[unavailable_place] asset bg_hangar")
+        assert !prompt.contains("  black-hoodie: ") && !prompt.contains("  living2: ")
+        assert !prompt.contains("private-folder") && !prompt.contains("Private shelf title")
+        assert scan(library).len() == 1 && std.sys.Fs.read_text(old_file)? == original
+    }
+}
+
 test "the form makes the request, and cannot be sent empty or with no agent" {
     let app = App.new("stories")
     assert !app.can_write()

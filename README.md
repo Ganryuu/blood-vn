@@ -1,3 +1,5 @@
+<img src="studio/icon.svg" alt="" width="96" align="right">
+
 # blood-vn
 
 A visual novel engine for people learning Japanese, written in [Blood](https://github.com/anomalyco/blood).
@@ -6,18 +8,33 @@ the engine checks it and plays it with readings, translations and word notes.
 
 ## Run it
 
+From a checkout on [a prepared desktop](#setting-up-a-machine), use a terminal on Linux or
+macOS, or Git Bash on Windows:
+
 ```sh
-sh scripts/setup-linux.sh                # once per machine: Blood, Clang and the window libraries
-. ./env.sh                               # in each new shell: puts them on PATH
-blood pkg fetch                          # once per machine: downloads the packages in package.lock
-blood build studio.main -o bin/blood-vn  # the app
-bin/blood-vn                             # open it
+sh scripts/setup.sh
+bin/blood-vn fixtures/last-sky    # try a story offline, no agent, key or voice engine
+bin/blood-vn                      # your own library
 ```
+
+On Linux, `sh scripts/install-launcher.sh` adds blood-vn to your applications with its icon, and
+`sh scripts/install-launcher.sh --remove` takes it out again. The Windows program carries its icon.
+
+The example stays outside the library. For development, source `. ./env.sh`, then
+`blood run studio.main -- fixtures/last-sky` to rebuild and run. The native Windows executable
+is `bin/blood-vn.exe`.
+
+Linux is the tested platform. The code compiles for macOS and Windows, but nobody has run the
+app there yet; the [desktop workflow](.github/workflows/desktop.yml) is set up to build and
+check it on all three.
 
 The app opens on the library. On the left, say what you want to read, pick your JLPT level, a
 length and which agent writes, and press **Write my story**; the agent's draft is checked against
 your level, sent back with its problems if it fails, and opened when it passes. On the right are
-the stories you have written; it is empty until the first one. Click a story to read it.
+the stories you have written, most recently updated first. The library is empty until you
+write your first story. Click a cover or **Read story** to open it. Covers use the story's own
+art, choosing a different cast member or location when the same one already appears on the
+shelf. That never changes the scenes you read.
 
 The request can be several lines long, up to 4,000 characters: Enter begins a new line in its
 box, and Ctrl+Enter writes the story. The box grows to six lines and then scrolls.
@@ -78,6 +95,9 @@ whose backgrounds are photographs, has them drawn the same way.
   132 of them, most in day, evening and night. The terms, on each one's page, allow any use in a
   game and forbid handing the files on, so the same goes for them. An older story takes one with
   `"place": "living2:night"` on a background in its `story.json`, from `core/places.blood`.
+- For new stories, the writer gets a selection that favors unused characters and places in
+  your library. Different lighting still counts as the same place. When choices run low, the
+  least-used designs return first. A one-of-a-kind figure such as the robot can appear again.
 - What is not on either list (a spaceship, say) is drawn by a terminal agent you have, in one
   anime style, four at a time; so is everything when **Use hand-drawn characters and places** is
   off in **Settings**. The agent has to be installed and signed in, and each picture counts toward
@@ -109,6 +129,32 @@ whose backgrounds are photographs, has them drawn the same way.
 - All that is sent to these services is the search words, such as "rain window". **Settings**
   has a switch that turns the search off.
 
+**Automatic Japanese speech** is optional, including for existing stories. Start
+[VOICEVOX](https://voicevox.hiroshiba.jp/) or its [standalone engine](https://github.com/VOICEVOX/voicevox_engine/releases)
+on this computer at `127.0.0.1:50021`, then turn on **Settings → Sound → Read Japanese aloud**.
+No account or cloud key is needed. A line takes a second or more to make, so while you read one
+the next is already being made: the opening line behind the title page, and the first line behind
+every option of a choice. The engine receives those lines with their readings and a voice style
+number, nothing else. Advancing, opening history, muting or leaving stops the line being spoken.
+If the engine is unavailable, reading continues. A supplied recording takes priority.
+
+Narration uses VOICEVOX:九州そら. The automatic cast uses VOICEVOX:四国めたん, VOICEVOX:玄野武宏,
+VOICEVOX:春日部つむぎ, VOICEVOX:青山龍星, VOICEVOX:冥鳴ひまり, VOICEVOX:白上虎太郎 and
+VOICEVOX:ずんだもん. To choose a character's style, set `"voice": "voicevox:2"` on that
+**cast member**, using a `styles[].id` from `http://127.0.0.1:50021/speakers`. Credit the
+voices you use and check [the terms](https://voicevox.hiroshiba.jp/term/) before sharing.
+The engine, voices and downloaded art are not redistributed with this project.
+
+**Recorded voices** can be added to individual lines. [VOICEVOX](https://voicevox.hiroshiba.jp/)
+runs locally. In its editor, choose a speaker, enter plain Japanese without the `{漢字|かんじ}`
+markup, and use [File → 音声書き出し](https://voicevox.hiroshiba.jp/how_to_use/) to export WAV
+files. Save a clip inside the story folder, for example `assets/voice/rin_01.wav`. In
+`story.json`, add an entry to `assets` with `"id": "rin_01"`, `"kind": "voice"` and
+`"path": "assets/voice/rin_01.wav"`. Record its source and license, [credit VOICEVOX and
+follow the speaker's terms](https://voicevox.hiroshiba.jp/term/). Set `"voice": "rin_01"` on
+the corresponding `say` or `narrate` beat, then reopen the story. Advancing stops the clip;
+`M` also mutes voices. This works without a speech engine.
+
 **Your own character art** takes priority. In a story folder put a transparent, upright 2:3
 PNG (800 × 1200 works well) at `assets/cast/<id>/neutral.png`, using the character's `id`
 from `story.json`, not their display name. Reopen the story. This stops the artist from drawing
@@ -122,7 +168,7 @@ longer speech and leaves room for choices. Older dialogue with no directions can
 brief reaction from the words of a line. A change of location clears bystanders.
 
 **Sound** is played by the player your desktop already has: the first found of `pw-play`
-(PipeWire), `paplay` (PulseAudio), `ffplay`, `mpv`, `gst-play-1.0` and `aplay` (WAV only). To use
+(PipeWire), `paplay` (PulseAudio), `ffplay`, `mpv`, `gst-play-1.0`, `afplay` (macOS) and `aplay` (WAV only). To use
 another, set `BLOOD_VN_PLAYER`, for example `BLOOD_VN_PLAYER="mpv --no-video {file}"`. `M` turns
 sound on and off while you read, and **Settings** has the volume. If the recording is missing,
 the app plays an original instrumental score locally. It also makes rain, knocks, doors,
@@ -130,7 +176,10 @@ keys, footsteps, beeps and alarms when those effects are missing. These need no 
 or network. A `music` beat with no asset still asks for silence.
 
 Stories are kept in `./stories` when the app is started from a folder that has one, and otherwise
-in `~/.local/share/blood-vn/stories`. `bin/blood-vn FOLDER` opens one story directly, or uses
+in `stories` under the user data folder. Data and settings live under `blood-vn` in
+`~/.local/share` and `~/.config` on Linux, `~/Library/Application Support` on macOS, and
+`%LOCALAPPDATA%` and `%APPDATA%` on Windows. `XDG_DATA_HOME` and `XDG_CONFIG_HOME` override
+these roots. `bin/blood-vn FOLDER` opens one story directly, or uses
 FOLDER as the library; `bin/blood-vn --help` lists the rest.
 
 **The title bar** (close, minimise, maximise, and dragging the window) is drawn by your desktop,
@@ -154,11 +203,33 @@ bin/blood-vn --find-assets stories/my-story --artist claude  # the same, drawn b
 bin/blood-vn --read-up stories/my-story --prompt "a sad story about gundams"  # what would be read first
 ```
 
+`blood-vn-cli new` looks at the other stories alongside the new folder when choosing art.
+An unsuccessful draft is saved as `draft.json`, not as a story on the shelf.
+
 ## Layout
+
+To build an extension, start with the smallest interface you need:
+
+- **Story engine**: depend on `vn` without UI or host capabilities. Parse with `vn.story.from_json`,
+  check with `vn.story.check`, then drive `vn.play.Player.begin`, `advance` and `pick`. See `cli/`
+  for a complete second front end.
+- **Writer or artist**: start with `--agent-cmd` or add an agent in `agents/`. Keep prompts in
+  `vn.gen` and art preparation in `paint` so every model gets the same checks.
+- **Speech**: depend on `voice` for `voice.synthesize(text, speaker)` or set `BLOOD_VN_SPEECH`
+  to a trusted executable, not a shell command. The same interface works standalone:
+  `bin/blood-vn --speak request.json --out line.wav`. The input is a UTF-8 JSON object like
+  `{"text":"おはよう。","speaker":2}`. Write a PCM WAV to the given path, exit zero, and keep
+  stdout/stderr quiet. Lines that may come next are asked for ahead of time, one at a time; the
+  reader cancels obsolete requests and times out after 30 seconds.
+  The default provider only talks to loopback. A custom executable is responsible for its
+  own privacy and licensing.
+- **Platform**: use `vn_host` for native paths and fonts; keep OS details out of the story format.
 
 | Folder | Package | What it is |
 |---|---|---|
 | `core/` | `vn` | The engine, with no host access: story format, Japanese text, checker, player, and the loop that has an agent write a story |
+| `host/` | `vn_host` | Desktop folders, path boundaries and Japanese fonts |
+| `voice/` | `voice` | Local VOICEVOX client and PCM validation, independent of Studio |
 | `agents/` | `agents` | Runs terminal agents (Claude Code, OpenCode, Codex, Antigravity, Hermes) with no person at the keyboard; one file for each, with how it is run and how it is told to draw |
 | `studio/` | `studio` | The app, on Blood's `ui` toolkit: library, new-story form, the stage a story plays on, click-to-look-up and the saved words |
 | `cli/` | `vncli` | The command-line tool |
@@ -261,13 +332,16 @@ from an empty folder and an empty compiler cache. Besides what it fetches, the m
 `build-essential`, `unzip` (or `busybox`, or `bsdtar`), a Vulkan driver, and the font Noto Sans
 CJK JP (`fonts-noto-cjk`); the script says which of these is missing.
 
-On anything else, install by hand what [Blood's `ui` package asks for](https://github.com/anomalyco/blood/blob/HEAD/pkg/ui/README.md)
-and leave `env.sh` to find Blood alone. Nobody has built this project that way yet:
+`scripts/setup.sh` uses the pinned Blood release, fetches locked packages and builds Studio.
+It reuses the Linux toolchain when installed. For a system toolchain, install the
+[UI prerequisites](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/ui/README.md) and
+set `BLOOD_CC` to its compiler. No speech engine or agent is installed by setup.
 
-| System | Needs |
+| System | Before running setup |
 |---|---|
-| Linux, system-wide | Clang 19 or newer, a Vulkan driver, wgpu-native v29 in `/usr/local`, and the Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig development packages |
-| macOS | Xcode Command Line Tools 16.3 or newer. The app asks for Noto Sans CJK JP by name (`studio/main.blood`), which macOS does not ship |
+| Debian/Ubuntu x86-64 | `build-essential`, `curl`, `unzip`, `fonts-noto-cjk`, a Vulkan driver and apt packages for Clang 20 |
+| macOS Apple silicon | Xcode Command Line Tools 16.3 or newer (`xcode-select --install`); `afplay` is built in |
+| Windows 10/11 x64 | Git Bash, Visual Studio C++ desktop build tools with Windows SDK, LLVM including Clang and lld-link, Japanese fonts and `mpv` or `ffplay` on PATH. Blood's [native Windows backend](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md) is experimental. |
 
 Story writing needs a terminal agent that is installed and signed in on that machine; the app
 lists the ones it finds under "Written by". It knows Claude Code, OpenCode, Codex, Antigravity and
@@ -295,3 +369,12 @@ JLPT kanji levels in `core/jp_kanji_data.blood` come from Jonathan Waller's JLPT
 (tanos.co.uk, CC BY) and KANJIDIC (EDRDG, CC BY-SA 4.0), collected in
 github.com/davidluzgouveia/kanji-data. There is no official JLPT kanji list; these are the
 community's.
+
+## License
+
+The code is under the [MIT license](LICENSE), and the example's pictures are
+[CC0](https://creativecommons.org/publicdomain/zero/1.0/). That does not cover what the app fetches
+or talks to: the characters by [Wataokiba](https://wataokiba.net/) and the places by
+[Minchirie](https://min-chi.material.jp/) are downloaded to your computer from the artists' own sites
+under their terms and may not be passed on with this project, and each VOICEVOX voice has terms of
+its own. A story's `CREDITS.md` says where its pictures and sounds came from.

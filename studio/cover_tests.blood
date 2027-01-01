@@ -37,6 +37,34 @@ test "a cover is the story's place with its character in front, whatever shape t
     }
 }
 
+test "two stories with the same opening room and lead use different covers without losing the cast history" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let story = vn.story.from_json(vn.story.tiny_json())?
+        story.cast[0].figure = "black-hoodie"
+        story.cast[1].figure = "field-coat"
+        story.assets[0].place = "pc_room:night"
+        story.assets.push(vn.story.Asset { id: "street", kind: "background", path: "street.png", place: "urban_street:night" })
+        let text = std.bytes.of_str(std.json.encode(story))
+        let art = flat(4, 4, 0, 0, 120, 255)?
+        for name in ["one", "two"] {
+            let folder = std.path.join(tmp.path(), name)
+            std.sys.Fs.make_dir_all(folder)?
+            for file in ["assets/bg/hangar.png", "street.png", "assets/cast/rin/neutral.png", "assets/cast/kai/neutral.png"] {
+                let path = std.path.join(folder, file)
+                std.sys.Fs.make_dir_all(std.path.parent(path) ?? folder)?
+                std.sys.Fs.write(path, art)?
+            }
+            std.sys.Fs.write(std.path.join(folder, "story.json"), text)?
+        }
+        let shelf = scan(tmp.path())
+        assert shelf[0].cover_place.ends_with("hangar.png") && shelf[0].cover_figure.ends_with("rin/neutral.png")
+        assert shelf[1].cover_place.ends_with("street.png") && shelf[1].cover_figure.ends_with("kai/neutral.png")
+        assert shelf[1].figures == ["black-hoodie", "field-coat"] && shelf[1].places == ["pc_room:night", "urban_street:night"]
+    }
+}
+
 test "covers are put together one at a time, only in the library, and again when their pictures change" {
     let app = App.new("stories")
     app.shelf = [

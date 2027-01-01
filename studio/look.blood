@@ -210,6 +210,29 @@ priv fn page_message(at: u64, i: u64) -> Msg {
     Msg.Back
 }
 
+/// The open book in the bar and on an empty shelf.
+priv fn book_mark(mut v: ui.View<Msg>, size: f32) {
+    let t = palette()
+    v.canvas("book", ui.Size { w: size, h: size }) { mut c, _ =>
+        let mid = size * 0.50
+        let spine = ui.canvas.Pt.new(mid, size * 0.88)
+        let top = ui.canvas.Pt.new(mid, size * 0.30)
+        let edge = ui.canvas.StrokeStyle { width: size * 0.065, ink: t.text }
+        for side in [0.08f32, 0.92] {
+            let x = side * size
+            let bend = (mid + x) * 0.5
+            let a = ui.canvas.Pt.new(x, size * 0.19)
+            let b = ui.canvas.Pt.new(x, size * 0.77)
+            c.quad_bezier(top, ui.canvas.Pt.new(bend, size * 0.12), a, edge)
+            c.line(a, b, edge)
+            c.quad_bezier(b, ui.canvas.Pt.new(bend, size * 0.70), spine, edge)
+        }
+        c.line(top, spine, edge)
+        c.line(ui.canvas.Pt.new(size * 0.72, size * 0.16), ui.canvas.Pt.new(size * 0.72, size * 0.51), ui.canvas.StrokeStyle { width: size * 0.12, ink: t.accent })
+    }
+    v.decorative()
+}
+
 /// A page: the bar with page `at` lit, what went wrong when `trouble` says something, and the two
 /// columns.
 @inline
@@ -217,7 +240,8 @@ pub fn page(mut v: ui.View<Msg>, at: u64, trouble: str, w: f32, side: |mut ui.Vi
     let t = palette()
     let wide = page_width(w)
     v.col("page", ui.Box { h: .Fill, align: .Center }) { mut v =>
-        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(BAR_H), align: .Center }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(BAR_H), align: .Center, gap: GAP_SM }) { mut v =>
+            book_mark(mut v, 26.0)
             v.text("name", "blood-vn", title_style(mut v))
             v.space()
             v.row("pages", ui.Box { w: .Hug }) { mut v =>

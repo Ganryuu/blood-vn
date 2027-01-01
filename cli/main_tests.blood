@@ -1,0 +1,23 @@
+namespace vncli
+
+test "new uses artwork in neighbouring stories, not drafts or stories in other libraries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/shelf/old")?
+        std.sys.Fs.make_dir_all("/shelf/broken")?
+        std.sys.Fs.make_dir_all("/shelf/pending")?
+        std.sys.Fs.make_dir_all("/elsewhere/old")?
+        let story = vn.story.from_json(vn.story.tiny_json())?
+        story.cast[0].figure = "black-hoodie"
+        story.assets[0].place = "living2:day"
+        std.sys.write_text("/shelf/old/story.json", vn.story.to_json(story))?
+        std.sys.write_text("/shelf/broken/story.json", "not a story")?
+        story.cast[0].figure = "field-coat"
+        story.assets[0].place = "cafe:night"
+        std.sys.write_text("/shelf/pending/draft.json", vn.story.to_json(story))?
+        std.sys.write_text("/elsewhere/old/story.json", vn.story.to_json(story))?
+        let req = vn.gen.Request { prompt: "an evening", vocab: [], hand_drawn: true, rotation: sibling_art("/shelf") }
+        let brief = vn.gen.brief(req)
+        assert !brief.contains("  black-hoodie: ") && !brief.contains("  living2: ")
+        assert brief.contains("  field-coat: ") && brief.contains("  cafe: ")
+    }
+}

@@ -132,7 +132,7 @@ pub fn look_up(mut s: App, at: u64) needs { std.sys.Fs, std.sys.Clock } {
 
 /// The last part of a story's folder, which is how a saved word remembers where it came from.
 priv fn folder_name(folder: str) -> str {
-    std.path.file_name(folder) catch {
+    std.path.file_name_in(std.path.host_flavor(), folder) catch {
         std.NotFound { .. } => folder.clone()
     }
 }
@@ -205,21 +205,30 @@ pub fn clean_path(typed: str, home: str) -> str {
     if n >= 2 && ((t.byte(0) == '\'' && t.byte(n - 1) == '\'') || (t.byte(0) == '"' && t.byte(n - 1) == '"')) {
         t = t[1..(n - 1)].trim().clone()
     }
-    if t.starts_with("file://") { t = t[7..].clone() }
+    if t.starts_with("file://") {
+        let path: str = ""
+        std.url.decode_segment(t[7..], mut path) catch {
+            std.Malformed { .. } => return ""
+        }
+        // In a Windows file URL the slash before the drive is not part of the path.
+        if path.starts_with("/") && std.path.parse_win_prefix(path[1..]).kind is .DriveAbs {
+            return path[1..].clone()
+        }
+        return path
+    }
     if t == "~" { return home.clone() }
-    if t.starts_with("~/") && !home.is_empty() {
-        let rest: str = t[2..].clone()
-        return std.path.join(home, rest)
+    if (t.starts_with("~/") || t.starts_with("~\\")) && !home.is_empty() {
+        let flavor = if std.path.parse_win_prefix(home).has_root && !home.starts_with("/") { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+        return std.path.join_in(flavor, home, t[2..].clone())
     }
     t
 }
 
 /// This program's own file, for running a second copy of it.
-priv fn own_program() -> Option<str> needs { std.sys.Fs } {
-    let path = std.sys.Fs.read_link("/proc/self/exe") catch {
-        std.sys.IoError { .. } => return .None
-    }
-    .Some(path)
+priv fn own_program() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let path = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return .None }
+    if std.path.is_abs_in(std.path.host_flavor(), path) { return .Some(path) }
+    .Some(std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return .None })
 }
 
 /// Starts adding the dictionary at the typed path. The work is done by a second copy of this
@@ -231,7 +240,7 @@ pub fn begin_import(mut s: App, mut running: Option<agents.Running>) needs { std
         s.words_note = "A story is being written. Add the dictionary when it is done."
         return
     }
-    let typed = clean_path(s.dict_path, std.sys.Env.var_non_empty("HOME") ?? "")
+    let typed = clean_path(s.dict_path, vn_host.home())
     if typed.is_empty() {
         s.words_note = "Type or paste the path of a dictionary file first."
         return

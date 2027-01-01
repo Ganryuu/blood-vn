@@ -1,0 +1,59 @@
+/// The desktop's folders and its Japanese typeface.
+namespace vn_host
+
+priv fn user_home(os: std.os.Os) -> str needs { std.sys.Env } {
+    if os is .Windows {
+        if std.sys.Env.var_non_empty("USERPROFILE") is .Some(profile) { return profile }
+        if std.sys.Env.var_non_empty("HOMEDRIVE") is .Some(drive) && std.sys.Env.var_non_empty("HOMEPATH") is .Some(path) {
+            return "$drive$path"
+        }
+    }
+    std.sys.Env.var_non_empty("HOME") ?? ""
+}
+
+/// The reader's home folder, or an empty string when no home was supplied.
+pub fn home() -> str needs { std.sys.Env } {
+    user_home(std.os.target())
+}
+
+/// Explicit XDG overrides travel with the reader, even on a different desktop.
+priv fn directory(os: std.os.Os, settings: bool) -> Option<str> needs { std.sys.Env } {
+    let flavor = if os is .Windows { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+    let xdg = if settings { "XDG_CONFIG_HOME" } else { "XDG_DATA_HOME" }
+    if std.sys.Env.var_non_empty(xdg) is .Some(base) {
+        return .Some(std.path.join_in(flavor, base, "blood-vn"))
+    }
+    if os is .Windows {
+        let key = if settings { "APPDATA" } else { "LOCALAPPDATA" }
+        if std.sys.Env.var_non_empty(key) is .Some(base) {
+            return .Some(std.path.join_in(flavor, base, "blood-vn"))
+        }
+    }
+    let user = user_home(os)
+    if user.is_empty() { return .None }
+    let suffix = match os {
+        .Windows => if settings { "AppData\\Roaming\\blood-vn" } else { "AppData\\Local\\blood-vn" }
+        .MacOs => "Library/Application Support/blood-vn"
+        _ => if settings { ".config/blood-vn" } else { ".local/share/blood-vn" }
+    }
+    .Some(std.path.join_in(flavor, user, suffix))
+}
+
+/// The parent of `words` and `stories`. A caller may choose its own fallback without a home.
+pub fn data_dir() -> Option<str> needs { std.sys.Env } {
+    directory(std.os.target(), false)
+}
+
+/// The folder for `settings.json`.
+pub fn config_dir() -> Option<str> needs { std.sys.Env } {
+    directory(std.os.target(), true)
+}
+
+/// A Japanese font family supplied by the desktop or the Linux setup.
+pub fn japanese_font() -> str {
+    match std.os.target() {
+        .Windows => "Yu Gothic UI"
+        .MacOs => "Hiragino Sans"
+        _ => "Noto Sans CJK JP"
+    }
+}

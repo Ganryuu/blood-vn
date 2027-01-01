@@ -8,6 +8,8 @@ pub struct Prefs {
     pub freesound_key: str = ""
     /// Whether music and sounds are played.
     pub sound: bool = true
+    /// Speak unrecorded lines through a local engine. Off until the reader opts in.
+    pub speech: bool = false
     /// Whether a new story's places and characters are drawn, by an artist the reader is signed
     /// in to. Each picture counts toward their plan with it.
     pub draw: bool = true
@@ -31,12 +33,9 @@ pub struct Prefs {
     pub x_token: str = ""
 }
 
-/// Where the settings are kept when no file is named: `$XDG_CONFIG_HOME/blood-vn/settings.json`,
-/// else `~/.config/blood-vn/settings.json`.
+/// Shared native settings directory, unless the reader passed --settings.
 pub fn default_prefs_file() -> str needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(config) { return std.path.join(config, "blood-vn/settings.json") }
-    let home = std.sys.Env.var_non_empty("HOME") ?? "."
-    std.path.join(home, ".config/blood-vn/settings.json")
+    std.path.join(vn_host.config_dir() ?? ".config/blood-vn", "settings.json")
 }
 
 /// The settings in `file`. A file that is missing or cannot be read as settings gives the

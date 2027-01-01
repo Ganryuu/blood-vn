@@ -17,6 +17,9 @@ pub struct Entry {
     /// it does not have.
     pub cover_place: str = ""
     pub cover_figure: str = ""
+    /// Library artwork already assigned to this story, including art not downloaded yet.
+    pub figures: Vec<str> = []
+    pub places: Vec<str> = []
 }
 
 /// What tells this story's cover from every other. It changes when the pictures it is made from
@@ -31,29 +34,59 @@ priv fn on_disk(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// The first of the story's places that has its picture.
-priv fn cover_place(s: vn.story.Story, folder: str) -> str needs { std.sys.Fs } {
-    for a in s.assets {
+/// Prefer a different setting as well as different artwork. Many stories open in "bg_room"
+/// even when the rooms are different drawings. Never replace a file in the story itself.
+priv struct Covers {
+    settings: Set<str> = Set.new()
+    places: Set<str> = Set.new()
+    figures: Set<str> = Set.new()
+}
+
+priv fn Covers.place(mut used: Covers, s: vn.story.Story, folder: str) -> str needs { std.sys.Fs } {
+    let best: u64 = 0
+    let pick: u64 = 0
+    let path: str = ""
+    for i in 0..s.assets.len() {
+        let a = s.assets[i]
         if a.kind != "background" { continue }
+        let fresh = a.place.is_empty() || !used.places.contains(a.place)
+        let score: u64 = if !fresh { 1 } else if used.settings.contains(a.id) { 2 } else { 3 }
+        if score <= best { continue }
+        let file = std.path.join(folder, a.path)
+        if !on_disk(file) { continue }
+        path = move file
+        pick = i
+        best = score
+        if best == 3 { break }
+    }
+    if best > 0 {
+        let _ = used.settings.insert(s.assets[pick].id.clone())
+        if !s.assets[pick].place.is_empty() { let _ = used.places.insert(s.assets[pick].place.clone()) }
+    }
+    path
+}
+
+priv fn portrait(s: vn.story.Story, c: vn.story.Character, folder: str) -> str needs { std.sys.Fs } {
+    if paint.cast_path(c.id, "neutral") is .Some(key) {
+        let path = std.path.join(folder, key)
+        if on_disk(path) { return path }
+    }
+    if c.sprites.lookup_str("neutral") is .Some(id) && s.asset(id) is .Some(a) {
         let path = std.path.join(folder, a.path)
         if on_disk(path) { return path }
     }
     ""
 }
 
-/// The first of its cast who has one: the reader's or the artist's own drawing before the story's.
-priv fn cover_figure(s: vn.story.Story, folder: str) -> str needs { std.sys.Fs } {
+priv fn Covers.figure(mut used: Covers, s: vn.story.Story, folder: str) -> str needs { std.sys.Fs } {
+    let fallback: str = ""
     for c in s.cast {
-        if paint.cast_path(c.id, "neutral") is .Some(key) {
-            let path = std.path.join(folder, key)
-            if on_disk(path) { return path }
-        }
-        if c.sprites.lookup_str("neutral") is .Some(id) && s.asset(id) is .Some(a) {
-            let path = std.path.join(folder, a.path)
-            if on_disk(path) { return path }
-        }
+        let path = portrait(s, c, folder)
+        if path.is_empty() { continue }
+        if c.figure.is_empty() || used.figures.insert(c.figure.clone()) { return path }
+        if fallback.is_empty() { fallback = move path }
     }
-    ""
+    fallback
 }
 
 /// Reads the story in `folder`. Fails with words for the reader when there is none to read.
@@ -68,12 +101,20 @@ pub fn read_story(folder: str) -> vn.story.Story needs { std.sys.Fs } fails { Tr
     }
 }
 
-priv fn entry(folder: str, name: str) -> Entry needs { std.sys.Fs } {
+priv fn entry(folder: str, name: str, mut used: Covers) -> Entry needs { std.sys.Fs } {
     let story = read_story(folder) catch {
         Trouble { message } => return Entry { folder: folder.clone(), title: name.clone(), trouble: message }
     }
     let report = vn.story.check(story, vn.jp.Kanji.standard())
     let trouble: str = if report.ok { "" } else { "has ${report.errors} problems; the checker lists them" }
+    let figures: Vec<str> = []
+    let places: Vec<str> = []
+    for c in story.cast {
+        if !c.figure.is_empty() { figures.push(c.figure.clone()) }
+    }
+    for a in story.assets {
+        if a.kind == "background" && !a.place.is_empty() { places.push(a.place.clone()) }
+    }
     Entry {
         folder: folder.clone()
         title: story.title.clone()
@@ -83,26 +124,33 @@ priv fn entry(folder: str, name: str) -> Entry needs { std.sys.Fs } {
         scenes: story.scenes.len()
         endings: story.endings.len()
         trouble
-        cover_place: cover_place(story, folder)
-        cover_figure: cover_figure(story, folder)
+        figures: move figures
+        places: move places
+        cover_place: if report.ok { used.place(story, folder) } else { "" }
+        cover_figure: if report.ok { used.figure(story, folder) } else { "" }
     }
 }
 
-/// Every story in `library`, by folder name. A library that does not exist yet is empty.
+/// Most recently updated first; folder name breaks ties. A missing library is empty.
 pub fn scan(library: str) -> Vec<Entry> needs { std.sys.Fs } {
-    let names: Vec<str> = []
+    let names: Vec<(i64, str)> = []
     let listed = std.sys.Fs.list(library) catch {
         std.sys.IoError { .. } => return []
     }
     for e in listed {
-        let has = std.sys.Fs.exists(std.path.join(std.path.join(library, e.name), "story.json")) catch {
-            std.sys.IoError { .. } => false
+        let meta = std.sys.Fs.stat(std.path.join(std.path.join(library, e.name), "story.json")) catch {
+            std.sys.IoError { .. } => continue
         }
-        if has { names.push(e.name.clone()) }
+        names.push((meta.modified.ns, e.name.clone()))
     }
-    names.sort()
+    names.sort_by({ a, b =>
+        let time = b.0.cmp(a.0)
+        if time is .Equal { return std.bytes.cmp(a.1, b.1) }
+        time
+    })
+    let used = Covers {}
     let out: Vec<Entry> = []
-    for n in names { out.push(entry(std.path.join(library, n), n)) }
+    for n in names { out.push(entry(std.path.join(library, n.1), n.1, mut used)) }
     out
 }
 

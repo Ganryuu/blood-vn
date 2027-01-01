@@ -1,0 +1,233 @@
+/// The window and a speech provider exchange two files, never Japanese or shell syntax on
+/// the command line. Only the built-in worker knows the VOICEVOX network protocol. A line takes
+/// a second or more to make, so the ones that can come next are made while this one is read.
+namespace studio
+
+/// How many lines are made ahead of the reader, and how many made ones are kept to hear again.
+priv const AHEAD: u64 = 6
+priv const KEPT: u64 = 24
+/// How long a provider may take over one line.
+priv const PATIENCE_NS: u64 = 30000000000
+
+/// A line that has been made, and the recording of it.
+priv struct Clip {
+    said: Utterance
+    file: str
+}
+
+@derive(std.Json, Eq, Show)
+priv struct Utterance {
+    text: str
+    speaker: u64
+}
+
+/// Keep a character's voice across scenes and branches. A story can specify a numeric style
+/// in cast.voice. For older stories, cast from the illustration and position in the cast.
+priv fn speaker_for(story: vn.story.Story, who: str) -> u64 {
+    if who.is_empty() { return 16 }
+    let men: [u64; 3] = [11, 13, 12]
+    let women: [u64; 3] = [2, 8, 14]
+    let ordinary: [u64; 6] = [2, 11, 8, 13, 14, 12]
+    for i in 0..story.cast.len() {
+        let c = story.cast[i]
+        if c.id != who { continue }
+        let style = if c.voice.starts_with("voicevox:") { c.voice[9..] } else { c.voice }
+        let selected: Option<u64> = try std.num.parse_u64(style)
+        if selected is .Some(id) { return id }
+        match c.figure {
+            "robot" => return 3
+            "grey-cardigan" | "black-hoodie" | "blue-kimono" | "school-uniform-messy" | "school-uniform-neat" | "yukata-man-black-hair" | "yukata-man-white-hair" | "vampire-waistcoat" | "field-coat" | "white-tunic" | "fox-kimono" | "suspenders" | "knit-vest" | "loose-cardigan" => return men[i % 3]
+            "" | "cape-turtleneck" => return ordinary[i % 6]
+            _ => return women[i % 3]
+        }
+    }
+    16
+}
+
+priv fn utterance(book: Book) -> Option<Utterance> {
+    if book.history || book.player.phase != vn.play.Phase.Line { return .None }
+    let .Some(line) = book.player.line else { return .None }
+    line_speech(book.story, line)
+}
+
+priv fn line_speech(story: vn.story.Story, line: vn.play.Line) -> Option<Utterance> {
+    let parts = vn.jp.parse(line.text) catch { vn.jp.BadRuby { .. } => return .None }
+    let text = vn.jp.spoken(parts)
+    if text.trim().is_empty() { return .None }
+    .Some(Utterance { text, speaker: speaker_for(story, line.who) })
+}
+
+/// What the reader can hear next: behind the title page the first line of every start, and while
+/// reading the line after this one, or the first behind each option. A line with a recording of
+/// its own needs nothing made.
+priv fn to_come(book: Book) -> Vec<Utterance> needs { std.sys.Fs } {
+    let lines = if book.page == Page.Title { vn.play.openings(book.story, AHEAD) } else { book.player.upcoming(AHEAD) }
+    let out: Vec<Utterance> = []
+    for line in lines {
+        let recorded = file_of(book, line.voice, true)
+        if !recorded.is_empty() && exists_file(recorded) { continue }
+        if line_speech(book.story, line) is .Some(u) && !out.contains(u) { out.push(u) }
+    }
+    out
+}
+
+priv fn write_private(file: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.sys.AtomicFile.create(file, 384)? // 0600
+    out.write_all(bytes) catch {
+        e => {
+            out.abort()
+            fail e
+        }
+    }
+    out.commit()?
+}
+
+priv fn read_utterance(file: str) -> Option<Utterance> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 16384) catch { std.sys.IoError { .. } => return .None }
+    let json = bytes.into_str() catch { std.Malformed { .. } => return .None }
+    match try std.json.decode<Utterance>(json) {
+        .Ok(u) => .Some(u)
+        .Err(_) => .None
+    }
+}
+
+priv fn speak_file(input: str, output: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+{
+    if input.is_empty() || output.is_empty() || input == output {
+        std.sys.Stdio.eprintln("usage: blood-vn --speak REQUEST.json --out FILE.wav")
+        return 2
+    }
+    let .Some(u) = read_utterance(input) else {
+        std.sys.Stdio.eprintln("Expected a UTF-8 JSON request with text and a numeric speaker.")
+        return 2
+    }
+    let audio = voice.synthesize(u.text, u.speaker) catch {
+        voice.Problem { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    write_private(output, audio) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Cannot save speech WAV.")
+            return 1
+        }
+    }
+    0
+}
+
+/// Starts `provider` on one line, to be written to `output`. One works at a time, so they share
+/// the request's file: the one before has been reaped.
+priv fn request_speech(provider: Vec<str>, cache: str, u: Utterance, output: str) -> Option<std.sys.IoChild>
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if provider.is_empty() { return .None }
+    let input = std.path.join(cache, "speech.json")
+    write_private(input, std.bytes.of_str(std.json.encode(u))) catch { std.sys.IoError { .. } => return .None }
+    let cmd = std.sys.command(provider[0])
+    for i in 1..provider.len() { cmd.args.push(provider[i].clone()) }
+    cmd.args.append_move(["--speak", input, "--out", output.clone()])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { own_group: true, ..std.sys.SpawnOptions.piped() }) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    child.close_stdin()
+    .Some(child)
+}
+
+priv fn clip_of(d: SoundDesk, u: Utterance) -> str {
+    for c in d.clips {
+        if c.said == u { return c.file.clone() }
+    }
+    ""
+}
+
+/// Lists what to get ready, once for each place in the story. A line being made that can no
+/// longer come, or that stands in the way of the one on screen, is given up.
+priv fn look_ahead(mut d: SoundDesk, book: Book) needs { std.sys.Fs, std.sys.Process } {
+    let place: str = if book.page == Page.Title { "${book.folder} title" } else { "${book.folder} ${book.player.log.len()} ${book.player.phase}" }
+    if d.place == place { return }
+    d.place = place
+    d.queue = to_come(book)
+    d.queue.reverse()
+    let .Some(making) = d.making else { return }
+    let wanted = match d.due {
+        .Some(u) => making == u || !clip_of(d, u).is_empty() && d.queue.contains(making)
+        .None => d.queue.contains(making)
+    }
+    if !wanted {
+        stop_child(mut d.pending)
+        d.making = .None
+    }
+}
+
+/// The line being made did not come out. Nothing is tried again until the reader moves, and only
+/// the line on screen is worth a word.
+priv fn speech_failed(mut d: SoundDesk, note: str) {
+    if d.due.is_some() && d.due == d.making {
+        d.speech_note = note.clone()
+        d.due = .None
+    }
+    d.making = .None
+    d.queue = []
+}
+
+priv fn keep_clip(mut d: SoundDesk, move said: Utterance, file: str) needs { std.sys.Fs } {
+    // The oldest goes once its file has; one still held by a player waits for the next time.
+    if d.clips.len() >= KEPT {
+        let oldest = d.clips[0].file.clone()
+        if (try std.sys.Fs.remove(oldest)).is_ok() { d.clips.retain({ c => c.file != oldest }) }
+    }
+    d.clips.push(Clip { said, file: file.clone() })
+}
+
+/// Sees to the provider: takes what it has finished, and starts it on the line on screen, or
+/// else on the next one that can come.
+priv fn make_speech(mut d: SoundDesk) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    if d.pending.is_some() {
+        match reap(mut d.pending) {
+            .Unchanged => {
+                if std.sys.Clock.now() <= d.requested_ns + PATIENCE_NS { return }
+                stop_child(mut d.pending)
+                speech_failed(mut d, "Speech timed out")
+            }
+            .Failed => speech_failed(mut d, "Speech unavailable")
+            .Finished => {
+                let file = made_file(d)
+                if exists_file(file) && d.making.take() is .Some(u) { keep_clip(mut d, u, file) } else { speech_failed(mut d, "Speech unavailable") }
+            }
+        }
+    }
+    let next: Option<Utterance> = .None
+    if d.due is .Some(u) && clip_of(d, u).is_empty() { next = .Some(u.clone()) }
+    while next.is_none() && !d.queue.is_empty() {
+        let u = d.queue.pop() ?? break
+        if clip_of(d, u).is_empty() { next = .Some(u) }
+    }
+    let .Some(u) = next else { return }
+    d.making = .Some(u.clone())
+    if prepare_cache(mut d.cache) {
+        d.made += 1
+        d.requested_ns = std.sys.Clock.now()
+        seat_child(mut d.pending, request_speech(d.provider, d.cache, u, made_file(d)))
+    }
+    if d.pending.is_none() { speech_failed(mut d, "Cannot start speech") }
+}
+
+/// Where the line being made goes.
+priv fn made_file(d: SoundDesk) -> str {
+    std.path.join(d.cache, "speech-${d.made}.wav")
+}
+
+/// Plays the line on screen as soon as there is something to play.
+priv fn speak_due(mut d: SoundDesk, volume: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
+    let .Some(p) = d.player else { return }
+    let .Some(u) = d.due else { return }
+    let clip = clip_of(d, u)
+    if clip.is_empty() { return }
+    d.due = .None
+    let root = d.cache.clone()
+    let file = voice_file(mut d.cache, p, root, clip, volume)
+    if !file.is_empty() { seat_child(mut d.voice, start_player(p, file, volume)) }
+    if d.voice.is_none() { d.speech_note = "Voice unavailable" }
+}

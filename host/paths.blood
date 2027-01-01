@@ -1,0 +1,28 @@
+namespace vn_host
+
+priv fn separator(c: u8) -> bool {
+    c == '/' || c == '\\'
+}
+
+/// Is `file` strictly below `root`? Both paths must already have been resolved by the
+/// filesystem. A backslash in a POSIX name is not a boundary. On Windows compare the
+/// drive separately, but keep folder case significant even on a case-insensitive volume.
+pub fn within(root: str, file: str) -> bool {
+    let n = root.len()
+    if n == 0 || file.len() <= n { return false }
+    if root.starts_with("/") {
+        return file.starts_with(root) && (n == 1 || file.byte(n) == '/')
+    }
+    let prefix = std.path.parse_win_prefix(root)
+    if !prefix.has_root || prefix.kind is .Rooted || !std.path.win_prefix_is_complete(root, prefix) { return false }
+    let other = std.path.parse_win_prefix(file)
+    if prefix.kind != other.kind || prefix.drive != other.drive || !other.has_root { return false }
+    if !separator(root.byte(n - 1)) && !separator(file.byte(n)) { return false }
+    let start: u64 = if prefix.kind is .DriveAbs { 2 } else { 0 }
+    for i in start..n {
+        let a = root.byte(i)
+        let b = file.byte(i)
+        if a != b && !(separator(a) && separator(b)) { return false }
+    }
+    true
+}

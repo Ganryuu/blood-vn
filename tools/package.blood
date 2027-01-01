@@ -6,6 +6,7 @@ Package {
     entry: "tools.main"
     caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net]
     deps: [
+        Dep { name: "vn_host", caps: [.Fs, .Env] }
         Dep { name: "crawl", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler, .Random, .Process, .Net] }
         Dep { name: "pix", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
         Dep { name: "sound", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler] }
