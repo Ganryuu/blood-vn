@@ -45,7 +45,7 @@ case "$(blood --version)" in
     "blood $version "*) ;;
     *) fail "Install Blood $version and put it first on PATH." ;;
 esac
-blood pkg fetch --frozen
+blood pkg fetch
 mkdir -p bin
 blood build studio.main --frozen -o "bin/$name"
 printf 'Library: bin/%s\nTry the example: bin/%s fixtures/last-sky\n' "$name" "$name"
