@@ -42,7 +42,7 @@ test "a character with a figure gets it in every expression, credited, and is no
             asked.push(url.clone())
             stock.Reply { status: 200, body: bytes.clone() }
         })?
-        assert asked.len() == 4 && asked.all({ u => u.starts_with(vn.figures.SITE) })
+        assert asked.len() == 4 && asked.all({ u => u.starts_with("https://wataokiba.net/wp-content/") })
         assert uncast(story, folder).is_empty()
         assert std.sys.Fs.read_text(std.path.join(folder, "assets/cast/aki/sad.png"))? == "the reader's own"
         let made = image.decode(std.sys.Fs.read(std.path.join(folder, "assets/cast/aki/neutral.png"))?, image.Caps.default())?
@@ -50,7 +50,7 @@ test "a character with a figure gets it in every expression, credited, and is no
         // Clear at the corner, solid where the character stands.
         let middle = ((600 * FIGURE_W + 400) * 4).to_u64()
         assert made.pixels[3] == 0 && made.pixels[middle] == 200 && made.pixels[middle + 3] == 255
-        assert std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?.contains(vn.figures.ARTIST)
+        assert std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?.contains("わたおび (わたおきば)")
     }
 }
 
@@ -81,11 +81,39 @@ test "a background that is a place from the list is fetched, credited, and never
         assert asked == "https://min-chi.material.jp/mc/materials/background-c/living2/living2_3.jpg"
         let now = stock.load_story(folder)?
         assert unplaced(now, folder).is_empty()
-        assert now.assets[0].author == vn.places.ARTIST && now.assets[0].title == ""
+        assert now.assets[0].author == "みんちり (みんちりえ)" && now.assets[0].title == ""
         assert std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?.contains("https://min-chi.material.jp/fm/bg_c/living2/#night")
         // Another light is another picture.
         now.assets[0].place = "living2:day"
         assert unplaced(now, folder) == ["bg_found"]
+    }
+}
+
+test "a figure whose files are only named on its page is found through the page" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.test.TempDir.new()?
+        defer tmp.close_quiet()
+        let folder = tmp.path()
+        seed_cast(folder)?
+        let cast = std.sys.Fs.read_text(std.path.join(folder, "story.json"))?.replace("black-hoodie", "detective")
+        std.sys.write_text(std.path.join(folder, "story.json"), cast)?
+        // A page that was rebuilt fails, rather than casting whatever is there now.
+        let moved = try cast_figure(folder, "aki", { _url, _limit => stock.Reply { status: 200, body: std.bytes.of_str("<html>moved</html>") } })
+        assert moved == .Err(Spoiled { why: "https://www.kuroshiroya.com/2026/11/Detective.html no longer shows the figure" })
+
+        let bytes = standing(200)?
+        let page: str = "<div id='single-content'>"
+        for n in 0..9 { page.push("<a href=\"https://blogger.googleusercontent.com/img/$n.png\"><img></a>") }
+        let asked: Vec<str> = []
+        cast_figure(folder, "aki", { url, _limit =>
+            asked.push(url.clone())
+            stock.Reply { status: 200, body: if url.ends_with(".html") { std.bytes.of_str(page) } else { bytes.clone() } }
+        })?
+        // The page once, and the neutral face last.
+        assert asked.len() == 6 && asked[0] == "https://www.kuroshiroya.com/2026/11/Detective.html"
+        assert asked[5] == "https://blogger.googleusercontent.com/img/1.png"
+        assert uncast(stock.load_story(folder)?, folder).is_empty()
+        assert std.sys.Fs.read_text(std.path.join(folder, "CREDITS.md"))?.contains("くろしろや, https://www.kuroshiroya.com/2026/11/Detective.html")
     }
 }
 

@@ -135,6 +135,24 @@ priv fn check_who(mut ck: Ck, s: Story, who: str, at: str) {
     }
 }
 
+priv fn check_shot(mut ck: Ck, s: Story, frame: str, on: str, at: str) {
+    if !is_frame(frame) {
+        add(mut ck.issues, .Error, "bad_frame", at.clone(), "`$frame` is not a frame; use wide, two, close, reverse, low, high, detail or edge")
+        return
+    }
+    if frame == "detail" {
+        if !on.is_empty() && on != "left" && on != "center" && on != "right" {
+            add(mut ck.issues, .Error, "bad_detail", at.clone(), "a detail is of the place, not of `$on`; `on` is left, center or right")
+        }
+        return
+    }
+    if !on.is_empty() {
+        check_who(mut ck, s, on, at)
+    } else if frame == "close" || frame == "reverse" || frame == "low" || frame == "high" || frame == "edge" {
+        add(mut ck.issues, .Error, "shot_on_nobody", at.clone(), "a $frame shot needs `on`, the character it is on")
+    }
+}
+
 priv fn check_beat(mut ck: Ck, s: Story, table: vn.jp.Kanji, beat: Beat, at: str) {
     match beat {
         .Say { who, text, en, voice, .. } => {
@@ -161,6 +179,7 @@ priv fn check_beat(mut ck: Ck, s: Story, table: vn.jp.Kanji, beat: Beat, at: str
             }
         }
         .Exit(who) => check_who(mut ck, s, who, at)
+        .Shot { frame, on } => check_shot(mut ck, s, frame, on, at)
         .Music(asset) => {
             if !asset.is_empty() { check_asset_ref(mut ck, s, asset, "music", at) }
         }
@@ -244,6 +263,63 @@ priv fn successors(next: Next, index: Map<str, u64>) -> Vec<u64> {
     out
 }
 
+/// Which scenes some run of choices can reach from the scenes in `stack`, by index. `succ` is
+/// where each scene can lead.
+priv fn walk(succ: Vec<Vec<u64>>, move stack: Vec<u64>) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.filled(succ.len(), false)
+    while stack.len() > 0 {
+        let i = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if seen[i] { continue }
+        seen[i] = true
+        for j in succ[i] {
+            if !seen[j] { stack.push(j) }
+        }
+    }
+    seen
+}
+
+/// For each start, which scenes some run of choices can reach from it, by index. Conditions are
+/// ignored, and a name that does not resolve leads nowhere.
+pub fn Story.reached(s: Story) -> Vec<Vec<bool>> {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..s.scenes.len() { index.insert(s.scenes[i].id.clone(), i) }
+    let succ = s.scenes.map({ sc => successors(sc.next, index) })
+    let out: Vec<Vec<bool>> = []
+    for st in s.starts {
+        let from: Vec<u64> = []
+        if index.lookup_str(st.scene) is .Some(i) { from.push(i) }
+        out.push(walk(succ, move from))
+    }
+    out
+}
+
+/// Shots on a character who is never drawn there, because every start that leads to the scene is
+/// seen through their eyes.
+priv fn check_eyes(mut ck: Ck, s: Story) {
+    if s.starts.all({ st => st.eyes.is_empty() }) { return }
+    for st in s.starts {
+        if !st.eyes.is_empty() { check_who(mut ck, s, st.eyes, "start ${st.id}, eyes") }
+    }
+    let reached = s.reached()
+    for i in 0..s.scenes.len() {
+        // The one pair of eyes this scene is seen through, or "" when there is none or several.
+        let eyes: str = ""
+        let first = true
+        for k in 0..s.starts.len() {
+            if !reached[k][i] { continue }
+            if first { eyes = s.starts[k].eyes.clone() } else if eyes != s.starts[k].eyes { eyes = "" }
+            first = false
+        }
+        if eyes.is_empty() { continue }
+        for j in 0..s.scenes[i].beats.len() {
+            if s.scenes[i].beats[j] is .Shot { frame, on } && frame != "detail" && on == eyes {
+                add(mut ck.issues, .Warning, "shot_on_eyes", "scene ${s.scenes[i].id}, beat ${j + 1}", "the scene is seen through the eyes of `$on`, so a shot on them shows nobody")
+            }
+        }
+    }
+}
+
 priv fn safe_path(path: str) -> bool {
     if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains(":") { return false }
     for part in path.split("/") {
@@ -293,20 +369,11 @@ priv fn check_graph(mut ck: Ck, s: Story, index: Map<str, u64>) {
     let succ: Vec<Vec<u64>> = []
     for sc in s.scenes { succ.push(successors(sc.next, index)) }
 
-    let seen: Vec<bool> = Vec.filled(n, false)
-    let stack: Vec<u64> = []
+    let from: Vec<u64> = []
     for st in s.starts {
-        if index.lookup_str(st.scene) is .Some(i) { stack.push(i) }
+        if index.lookup_str(st.scene) is .Some(i) { from.push(i) }
     }
-    while stack.len() > 0 {
-        let i = stack[stack.len() - 1]
-        stack.truncate(stack.len() - 1)
-        if seen[i] { continue }
-        seen[i] = true
-        for j in succ[i] {
-            if !seen[j] { stack.push(j) }
-        }
-    }
+    let seen = walk(succ, move from)
 
     // A scene can finish when some path from it reaches a scene that ends the story.
     let can_finish: Vec<bool> = Vec.filled(n, false)
@@ -411,6 +478,7 @@ pub fn check(s: Story, table: vn.jp.Kanji) -> Report {
         check_next(mut ck, s, table, index, sc.next, "scene ${sc.id}, next")
     }
     check_graph(mut ck, s, index)
+    check_eyes(mut ck, s)
 
     for f in ck.flags_read.items_view() {
         if !ck.flags_set.contains(f) {

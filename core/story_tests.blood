@@ -55,6 +55,25 @@ pub fn tiny_json() -> str {
 }"##
 }
 
+/// The tiny story with a camera: four shots in four frames, as a newly written story needs.
+pub fn directed_json() -> str {
+    tiny_json()
+        .replace(r#"{"do": "narrate", "text": "{夜"#, r#"{"do": "shot", "frame": "wide"}, {"do": "narrate", "text": "{夜"#)
+        .replace(r#"{"do": "sound""#, r#"{"do": "shot", "frame": "close", "on": "rin"}, {"do": "sound""#)
+        .replace(r#"{"do": "say", "who": "kai""#, r#"{"do": "shot", "frame": "two"}, {"do": "say", "who": "kai""#)
+        .replace(r#"{"do": "exit", "who": "rin"}"#, r#"{"do": "exit", "who": "rin"}, {"do": "shot", "frame": "detail", "on": "left"}"#)
+}
+
+test "shots and eyes read from json and survive a round trip, and a story without them says nothing of eyes" {
+    let s = from_json(directed_json().replace(r#""scene": "hangar"}]"#, r#""scene": "hangar", "eyes": "kai"}]"#))?
+    assert s.starts[0].eyes == "kai"
+    assert s.scenes[0].beats[3] == Beat.Shot { frame: "wide", on: "" }
+    assert s.scenes[0].beats[5] == Beat.Shot { frame: "close", on: "rin" }
+    assert s.scenes[2].beats[1] == Beat.Shot { frame: "detail", on: "left" }
+    assert from_json(to_json(s))? == s
+    assert !to_json(from_json(tiny_json())?).contains("\"eyes\"")
+}
+
 test "a story reads from json" {
     let s = from_json(tiny_json())?
     assert s.format == 1

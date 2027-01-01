@@ -16,6 +16,12 @@ pub enum Msg {
     Words(str)
     Level(u64)
     Length(u64)
+    /// Whether the story is in the first or the third person, by its place in `VIEWS`.
+    View(u64)
+    /// Put the idea at this place in `IDEAS` into the request.
+    Idea(u64)
+    /// Show other ideas.
+    MoreIdeas
     Writer(u64)
     /// Open the list of agents to write with, or close it.
     ChooseWriter
@@ -124,6 +130,13 @@ pub const LENGTHS: [str; 3] = ["Short", "Medium", "Long"]
 /// About how many lines a story of each length has.
 pub const LENGTH_LINES: [u64; 3] = [30, 60, 100]
 
+/// Who the reader is in a story: whatever suits it, one of its people, or somebody watching.
+pub const VIEWS: [str; 3] = ["Any", "1st person", "3rd person"]
+/// What the writer is told for each, as `Request.view` has it.
+priv const VIEW_ASKED: [str; 3] = ["", "first", "third"]
+/// How many ideas are offered at a time.
+priv const IDEAS_SHOWN: u64 = 6
+
 /// The pages of the settings screen.
 pub const SETTINGS_PAGES: [str; 4] = ["Sound", "Pictures", "Reading up", "Models"]
 /// The places of those pages in the list.
@@ -141,6 +154,10 @@ pub struct Form {
     pub level: u64 = 1
     /// Index into `LENGTHS`.
     pub length: u64 = 1
+    /// Index into `VIEWS`.
+    pub view: u64 = 0
+    /// How many times other ideas were asked for.
+    pub more: u64 = 0
     /// Index into the app's `writers`.
     pub writer: u64 = 0
 }
@@ -151,6 +168,7 @@ pub fn Form.request(f: Form) -> vn.gen.Request {
         prompt: f.prompt.text.trim()
         level: LEVELS[f.level].clone()
         lines: LENGTH_LINES[f.length]
+        view: VIEW_ASKED[f.view].clone()
         vocab: vn.gen.words(f.words, "")
     }
 }
@@ -326,6 +344,14 @@ pub fn App.new(library: str) -> App {
     App { library: library.clone(), shelf: [], writers: [], artists: [], form: Form {}, writing: .None, book: .None }
 }
 
+/// The ideas on offer, as places in `IDEAS`. They are others after every story written.
+pub fn App.offered(s: App) -> Vec<u64> {
+    let first = (s.shelf.len() + s.form.more) * IDEAS_SHOWN
+    let out: Vec<u64> = []
+    for i in first..(first + IDEAS_SHOWN) { out.push(i % IDEAS.len()) }
+    out
+}
+
 /// The name of whoever draws the next story's pictures, to begin a sentence with.
 pub fn App.artist_name(s: App) -> str {
     match agents.choose_artist(s.artists, s.prefs.artist) {
@@ -386,6 +412,14 @@ pub fn App.apply(mut s: App, msg: Msg) {
         .Words(text) => s.form.words = text.clone()
         .Level(i) => if i < LEVELS.len() { s.form.level = i }
         .Length(i) => if i < LENGTHS.len() { s.form.length = i }
+        .View(i) => if i < VIEWS.len() { s.form.view = i }
+        .Idea(i) => if i < IDEAS.len() {
+            // As if it had been typed over what was there, so that it can be undone.
+            let end = s.form.prompt.text.len()
+            s.form.prompt.apply(Edit.Place { anchor: 0, caret: end, goal: -1.0 })
+            s.form.prompt.apply(Edit.Put { text: IDEAS[i].text.clone() })
+        }
+        .MoreIdeas => s.form.more += 1
         .Writer(i) => if i < s.writers.len() { s.form.writer = i }
         .UseHardest => if s.saved.len() > 0 { s.form.words = words.to_practise(words.hardest(s.saved, PRACTISE_WORDS)) }
         .ShowWords => {

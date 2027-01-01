@@ -35,7 +35,7 @@ test "a story's background fills the stage when its picture is loaded, and witho
 }
 
 @tag("screen")
-test "a lone actor is centred in front of the place even without the requested expression" {
+test "a lone actor is centred when the place comes into view, even without the requested expression" {
     let p = staged()?
     let .Some(book) = p.app.book.take() else {
         assert false
@@ -56,7 +56,7 @@ test "a lone actor is centred in front of the place even without the requested e
     assert sh.core.fb.images[1].image == ui.ImageId.external(rin).raw
     let rect = std.simd.f32x4.to_array(sh.core.fb.images[1].rect)
     let centre = rect[0] + rect[2] * 0.5
-    std.test.assert_msg(centre > 639.0 && centre < 641.0 && rect[1] >= 0.0 && rect[3] > 600.0, "Rin is drawn at ${rect[0]}, ${rect[1]}, ${rect[2]} by ${rect[3]}")
+    std.test.assert_msg(centre > 639.0 && centre < 641.0 && rect[1] >= 0.0 && rect[3] > 500.0, "Rin is drawn at ${rect[0]}, ${rect[1]}, ${rect[2]} by ${rect[3]}")
 }
 
 @tag("screen")
@@ -71,6 +71,7 @@ test "two people on one mark share the frame, then a reaction cuts to the right 
     book.portraits.insert("assets/cast/rin/sad.png", ui.ImageId.external(sad))
     book.player.stage.push(vn.play.Actor { who: "kai", at: "left", mood: "" })
     book.advance()
+    book.player.fresh = true
     p.app.book = .Some(book)
     let pair = ui.Window.headless(.Dark)
     let _ = pair.core.gpu.bind_external(rin)

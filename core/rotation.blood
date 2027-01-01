@@ -45,20 +45,6 @@ pub struct Rotation {
     priv places: Set<str> = Set.new()
 }
 
-/// Rotate similar roles together so a run of school stories cannot use up the students,
-/// or a run of ordinary stories leave only costumes. Some parts have just one possible actor.
-priv fn company(id: str) -> str {
-    match id {
-        "robot" | "ghost" | "teddy-bear" => id.clone()
-        "student-cardigan" | "sailor-long-hair" | "sailor-bob" => "schoolgirls"
-        "school-uniform-messy" | "school-uniform-neat" => "schoolboys"
-        "white-dress" | "red-scarf" | "soft-cardigan" | "traveller" | "future-guide" | "oversized-hoodie" => "everyday women"
-        "grey-cardigan" | "black-hoodie" | "field-coat" | "suspenders" | "knit-vest" | "loose-cardigan" => "everyday men"
-        "green-hair-kimono" | "shrine-kimono" | "blue-kimono" | "fox-kimono" | "yukata-black-hair" | "yukata-white-hair" | "yukata-man-black-hair" | "yukata-man-white-hair" => "traditional dress"
-        _ => "fantasy"
-    }
-}
-
 /// Offer everything new and keep at least a third of each pool. When that means bringing
 /// drawings back, leave out the most used first, then the ones seen most recently.
 priv fn rest(ids: Vec<str>, used: Map<str, Use>, mut omitted: Set<str>) {
@@ -83,7 +69,10 @@ pub fn ArtHistory.rotation(h: ArtHistory) -> Rotation {
     let out = Rotation {}
     if !h.figures.is_empty() {
         let groups: Map<str, Vec<str>> = Map.new()
-        for f in move vn.figures.all() { groups.push_entry(company(f.id), f.id) }
+        // Similar roles take turns together, so a run of school stories cannot use up the students,
+        // or a run of ordinary ones leave only costumes. A cast is by one artist, so each has a
+        // company of their own.
+        for f in move vn.figures.all() { groups.push_entry("${f.by.name()} ${f.company}", f.id) }
         groups.for_each { _, ids => rest(ids, h.figures, mut out.figures) }
     }
     if !h.places.is_empty() {

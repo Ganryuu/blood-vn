@@ -47,7 +47,7 @@ pub fn place_background(folder: str, id: str, get: (str, u64) -> stock.Reply) ne
     }
     let .Some(i) = story.assets.find_index({ a => a.id == id }) else { fail Spoiled { why: "the background is no longer in the story" } }
     let .Some(shot) = vn.places.find(story.assets[i].place) else { fail Spoiled { why: "there is no place called `${story.assets[i].place}`" } }
-    let bytes = body_of(get(shot.url, FIGURE_BYTES), vn.places.SITE)?
+    let bytes = body_of(get(shot.url, FIGURE_BYTES), shot.by.site())?
     let (jpeg, _, _) = stock.backdrop(bytes) catch {
         stock.Unusable { why } => fail Spoiled { why }
     }
@@ -55,8 +55,8 @@ pub fn place_background(folder: str, id: str, get: (str, u64) -> stock.Reply) ne
     write(folder, stock.folder_of(.Picture), path, jpeg)?
     story.assets[i].path = path
     story.assets[i].source = shot.page
-    story.assets[i].license = vn.places.LICENSE
-    story.assets[i].author = vn.places.ARTIST
+    story.assets[i].license = shot.by.terms()
+    story.assets[i].author = shot.by.name()
     story.assets[i].title = ""
     try {
         stock.save_story(folder, story)?
@@ -108,13 +108,20 @@ pub fn cast_figure(folder: str, who: str, get: (str, u64) -> stock.Reply) needs 
     }
     let .Some(c) = story.character(who) else { fail Spoiled { why: "the character is no longer in the cast" } }
     let .Some(f) = vn.figures.find(c.figure) else { fail Spoiled { why: "there is no figure called `${c.figure}`" } }
+    let page: str = if f.on_page() {
+        let text = body_of(get(f.page_url(), FIGURE_BYTES), f.by.site())?
+        text.into_str() catch {
+            std.Malformed { .. } => fail Spoiled { why: "${f.page_url()} is not text" }
+        }
+    } else { "" }
     let n = vn.figures.MOODS.len()
     for i in 0..n {
         let at = n - 1 - i
         let mood = vn.figures.MOODS[at]
         let .Some(path) = cast_path(who, mood) else { fail Spoiled { why: "`$who` cannot name a folder" } }
         if exists(std.path.join(folder, path)) { continue }
-        let bytes = body_of(get(f.url(at), FIGURE_BYTES), vn.figures.SITE)?
+        let .Some(url) = f.url(at, page) else { fail Spoiled { why: "${f.page_url()} no longer shows the figure" } }
+        let bytes = body_of(get(url, FIGURE_BYTES), f.by.site())?
         write(folder, "assets/cast/$who", path, frame_figure(bytes, f)?)?
     }
     stock.save_credits(folder, story) catch {

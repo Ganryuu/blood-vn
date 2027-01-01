@@ -182,6 +182,8 @@ test "the home screen's controls send what they say: a level, an agent, the word
     sweep(mut w, mut p, 20.0, 20.0, 1260.0, 700.0)
     assert p.got.contains(Msg.Level(0)) && p.got.contains(Msg.Level(4))
     assert p.got.contains(Msg.Length(0)) && p.got.contains(Msg.Length(2))
+    assert p.got.contains(Msg.View(0)) && p.got.contains(Msg.View(1)) && p.got.contains(Msg.View(2))
+    assert p.got.contains(Msg.MoreIdeas) && p.app.offered().len() > 3 && p.got.contains(Msg.Idea(p.app.offered()[0]))
     assert p.got.contains(Msg.UseHardest) && p.got.contains(Msg.ShowWords)
     assert p.got.contains(Msg.Open(0)) && p.got.contains(Msg.Open(1))
     // Nothing is asked for yet, so the button is the kit's disabled one and sends nothing.
@@ -190,19 +192,35 @@ test "the home screen's controls send what they say: a level, an agent, the word
     p.app.form.prompt = Passage.of("a sad story about giant robots")
     p.got.clear()
     w = shown(p)
-    sweep(mut w, mut p, 20.0, 300.0, 600.0, 700.0)
+    sweep(mut w, mut p, 820.0, 300.0, 1260.0, 600.0)
     assert p.got.contains(Msg.Write)
 }
 
 @tag("screen")
-test "the featured cover and both cards below it open the right stories even with missing art" {
+test "each card below the form opens its own story even with missing art" {
     let p = at_home()
     p.app.shelf.push(Entry { folder: "stories/c", title: "朝", level: "N3", scenes: 2, endings: 1 })
     let w = shown(p)
-    click(mut w, mut p, 1100.0, 250.0)
-    click(mut w, mut p, 600.0, 450.0)
-    click(mut w, mut p, 1100.0, 450.0)
+    for x in [200.0f32, 600.0, 1000.0] { click(mut w, mut p, x, 650.0) }
     assert p.got == [Msg.Open(0), Msg.Open(1), Msg.Open(2)]
+}
+
+test "an idea replaces the request and can be undone, other ideas differ, and the point of view is asked for" {
+    let app = at_home().app
+    app.form.prompt = Passage.of("my own words")
+    let first = app.offered()
+    app.apply(Msg.Idea(first[0]))
+    assert app.form.request().prompt == IDEAS[first[0]].text && app.form.request().view == ""
+    app.form.prompt.apply(Edit.Undo)
+    assert app.form.prompt.text == "my own words"
+    app.apply(Msg.Idea(IDEAS.len()))
+    assert app.form.prompt.text == "my own words"
+    app.apply(Msg.MoreIdeas)
+    for i in app.offered() { assert !first.contains(i) }
+    app.apply(Msg.View(1))
+    assert app.form.request().view == "first"
+    app.apply(Msg.View(2))
+    assert app.form.request().view == "third"
 }
 
 @tag("screen")
@@ -213,13 +231,13 @@ test "the list of agents opens over the form, takes a choice, and closes on anyt
     assert p.app.choosing_writer
     std.test.assert_msg(layout_findings(p) == "", "list open:\n${layout_findings(p)}")
     let w = shown(p)
-    sweep(mut w, mut p, 40.0, 300.0, 420.0, 700.0)
+    sweep(mut w, mut p, 810.0, 200.0, 1040.0, 700.0)
     for i in 0..5u64 { std.test.assert_msg(p.got.contains(Msg.Writer(i)), "no click chooses agent $i") }
     // All of it is in the window with the longest request in the form too.
     p.app.form.prompt = Passage.of("1\n2\n3\n4\n5\n6\n7\n8\n9\n10")
     p.got.clear()
     let tall = shown(p)
-    sweep(mut tall, mut p, 40.0, 300.0, 420.0, 700.0)
+    sweep(mut tall, mut p, 810.0, 200.0, 1040.0, 700.0)
     for i in 0..5u64 { std.test.assert_msg(p.got.contains(Msg.Writer(i)), "under a long request no click chooses agent $i") }
     assert pressed(mut p, .Escape) == [Msg.ChooseWriter]
 

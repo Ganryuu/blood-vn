@@ -60,6 +60,62 @@ test "a scene jump and a repeated background keep the cast and their direction" 
     assert p.stage == [Actor { who: "rin", at: "center", mood: "angry" }]
 }
 
+test "a shot frames the one line after it, across a jump too, and looking ahead passes it by" {
+    let p = Player.begin(vn.story.from_json(vn.story.directed_json())?, "rin_route")?
+    assert p.shot == .Some(Shot { frame: "wide", on: "" })
+    assert p.upcoming(8).len() == 1
+    p.advance()?
+    assert p.shot == .Some(Shot { frame: "close", on: "rin" }) && p.sound == "door"
+
+    let s = tiny()?
+    s.scenes[1].beats = [
+        vn.story.Beat.Narrate { text: "よる。", notes: [] }
+        vn.story.Beat.Shot { frame: "low", on: "rin" }
+        vn.story.Beat.Shot { frame: "wide", on: "" }
+    ]
+    s.scenes[1].next = vn.story.Next.Goto("alone")
+    s.scenes[2].beats.push(vn.story.Beat.Narrate { text: "あさ。", notes: [] })
+    let q = Player.begin(move s, "rin_route")?
+    q.advance()?
+    q.advance()?
+    q.pick(0)?
+    assert q.shot == .None
+    q.advance()?
+    // The last one before the line counts, and the line after it has none.
+    assert q.scene_id() == "alone" && q.shot == .Some(Shot { frame: "wide", on: "" })
+    q.advance()?
+    assert q.phase == Phase.Line && q.shot == .None
+}
+
+test "a shot after a cut does not lose a speaker who carries on through it" {
+    let s = tiny()?
+    s.scenes[0].beats = [
+        vn.story.Beat.Bg("hangar")
+        vn.story.Beat.Enter { who: "rin", at: "left" }
+        vn.story.Beat.Narrate { text: "よる。", notes: [] }
+        vn.story.Beat.Bg("street")
+        vn.story.Beat.Shot { frame: "close", on: "rin" }
+        vn.story.Beat.Say { who: "rin", text: "あれ？", notes: [] }
+    ]
+    let p = Player.begin(move s, "rin_route")?
+    p.advance()?
+    assert p.bg == "street" && p.stage.len() == 1 && p.stage[0].who == "rin"
+}
+
+test "each start is seen through its own eyes, or nobody's" {
+    let s = tiny()?
+    s.starts[0].eyes = "rin"
+    s.starts.push(vn.story.Start { id: "kai_route", scene: "together", eyes: "kai" })
+    s.starts.push(vn.story.Start { id: "outside", scene: "alone" })
+    let p = Player.begin(s.clone(), "rin_route")?
+    assert p.eyes == "rin"
+    p.advance()?
+    // Theirs are still lines like any other.
+    assert p.eyes == "rin" && p.line is .Some(l) && l.who == "rin"
+    assert Player.begin(s.clone(), "kai_route")?.eyes == "kai"
+    assert Player.begin(move s, "outside")?.eyes == ""
+}
+
 test "a directed silence differs from a story that has not cued any music" {
     let s = tiny()?
     s.scenes[0].beats = [

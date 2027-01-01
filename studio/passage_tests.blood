@@ -37,8 +37,8 @@ priv fn keyed(mut w: ui.Scene<Msg>, mut d: Desk, text: str) {
 /// Clicks `x`, `y` points into the text of the box.
 priv fn tap(mut w: ui.Scene<Msg>, mut d: Desk, x: f32, y: f32) {
     let at = d.app.form.prompt.place
-    send(mut w, mut d, .Down { x: at.x + 10.0 + x, y: at.y + 7.0 + y })
-    send(mut w, mut d, .Up { x: at.x + 10.0 + x, y: at.y + 7.0 + y })
+    send(mut w, mut d, .Down { x: at.x + INSET_X + x, y: at.y + INSET_Y + y })
+    send(mut w, mut d, .Up { x: at.x + INSET_X + x, y: at.y + INSET_Y + y })
 }
 
 /// The home screen after a click in the box, which has `text` in it.
@@ -102,12 +102,12 @@ test "the caret goes up and down between lines and keeps how far across it was" 
 @tag("screen")
 test "a click puts the caret on the line it lands on, two select a word, and a drag selects across lines" {
     let (w, d) = at_box("one two\nthree\n\nfour")
-    tap(mut w, mut d, 300.0, 33.0)
+    tap(mut w, mut d, 300.0, 1.5 * ROW_H)
     std.test.assert_msg(d.app.form.prompt.caret == 13, "at ${d.app.form.prompt.caret}")
     // An empty line, and the space under the last one.
-    tap(mut w, mut d, 40.0, 55.0)
+    tap(mut w, mut d, 40.0, 2.5 * ROW_H)
     assert d.app.form.prompt.caret == 14
-    tap(mut w, mut d, 0.0, 77.0)
+    tap(mut w, mut d, 0.0, 3.5 * ROW_H)
     assert d.app.form.prompt.caret == 15
     let at = d.app.form.prompt.place
     send(mut w, mut d, .Down { x: at.x + 10.0, y: at.y + 17.0 })
@@ -123,12 +123,13 @@ test "a click puts the caret on the line it lands on, two select a word, and a d
 
 @tag("screen")
 test "a long request is broken into lines at spaces, inside a word too long for one, and between kanji" {
-    for text in [
+    for part in [
         "a sad story about giant robots with some action in the middle and a quiet ending by the sea",
         "https://example.com/a/very/long/address/that/has/no/spaces/in/it/and/goes/on/past/the/end/of/the/line",
         "夜の工場で、二人の整備士が最後の飛行機を直している。明日は海へ行くと約束したが、朝になると一人しかいなかった。",
         "robots ロボット and 海の約束 together, one after another, 二人の整備士 until the line is full 夜。",
     ] {
+        let text = part.repeat(3)
         let (w, d) = at_box(text)
         // Every line's start is reached by Home, and going down from the first passes them all.
         chord(mut w, mut d, .Home, HELD)
@@ -169,7 +170,7 @@ test "a request longer than the box scrolls in it, with the caret in sight, and 
     let (w, d) = at_box(text)
     std.test.assert_msg(layout_problems(d) == "", layout_problems(d))
     // The last line is the lowest of the six in sight.
-    tap(mut w, mut d, 200.0, 5.0 * 22.0 + 5.0)
+    tap(mut w, mut d, 200.0, 5.0 * ROW_H + 5.0)
     assert d.app.form.prompt.caret == text.len()
     let at = d.app.form.prompt.place
     send(mut w, mut d, .Wheel { x: at.x + 50.0, y: at.y + 50.0, dy: -1000.0 })

@@ -1,0 +1,138 @@
+/// Where the camera stands for the line on screen: how much of the place it takes in, which part,
+/// and where the people are in the picture. A writer directs it with `shot` beats; every other line
+/// is framed here, so that a conversation cuts from one side of the room to the other instead of
+/// looking at the same picture all through. Nothing here draws (see `backdrop` and `actors`).
+namespace studio
+
+/// One person in the picture.
+@derive(Copy, Eq, Show)
+priv struct Framed {
+    /// Which of the cast in frame.
+    member: u64
+    /// Where the middle of them is, as a share of the window's width.
+    x: f32
+    zoom: f32
+}
+
+/// One picture.
+@derive(Eq, Show)
+priv struct Take {
+    /// How close the camera is to the place, and the point it is close to, as shares of the picture.
+    zoom: f32 = 1.0
+    at_x: f32 = 0.5
+    at_y: f32 = 0.5
+    /// Back to front.
+    people: Vec<Framed> = []
+}
+
+/// No closer than this: the figures' files are small, and go soft beyond it.
+priv const CLOSEST: f32 = 1.70
+
+/// Everyone in frame in a row about the middle, the one called `front` last and largest.
+priv fn together(n: u64, front: Option<u64>, zoom: f32, span: f32) -> Vec<Framed> {
+    let out: Vec<Framed> = []
+    for nearer in [false, true] {
+        for i in 0..n {
+            let speaking = front == .Some(i)
+            if speaking != nearer { continue }
+            let x: f32 = if n == 1 { 0.5 } else { 0.5 - span * 0.5 + span * i.to_f32() / (n - 1).to_f32() }
+            out.push(Framed { member: i, x, zoom: if speaking { zoom + 0.16 } else { zoom } })
+        }
+    }
+    out
+}
+
+/// Which side of the place somebody is on: -1 left, 1 right, 0 in the middle.
+priv fn side_of(at: str) -> f32 {
+    match at {
+        "left" => -1.0
+        "right" => 1.0
+        _ => 0.0
+    }
+}
+
+/// One person alone. Someone who stands on the left is seen with the left of the place behind
+/// them, a little off the middle and with room on the side they are talking to.
+priv fn alone(member: u64, side: f32, zoom: f32, into: f32) -> Take {
+    Take { zoom: into, at_x: 0.5 + side * 0.40, at_y: 0.42, people: [Framed { member, x: 0.5 + side * 0.09, zoom }] }
+}
+
+/// A part of the place with nobody in it.
+priv fn detail(on: str, zoom: f32) -> Take {
+    Take { zoom, at_x: 0.5 + side_of(on) * 0.5, at_y: 0.46 }
+}
+
+/// What a writer asked for. `.None` when it cannot be done: the one it is about is not there.
+priv fn directed(shot: vn.play.Shot, cast: Vec<CastMember>, focus: Option<u64>) -> Option<Take> {
+    let n = cast.len()
+    if shot.frame == "detail" { return .Some(detail(shot.on, 1.62)) }
+    if shot.frame == "wide" { return .Some(Take { people: together(n, .None, 0.80, if n > 2 { 0.62 } else { 0.44 }) }) }
+    if n == 0 { return .None }
+    let named = cast.find_index({ c => c.who == shot.on })
+    let about = if named.is_some() { named } else { focus }
+    if shot.frame == "two" { return .Some(Take { zoom: 1.10, people: together(n, about, 1.10, if n > 2 { 0.58 } else { 0.36 }) }) }
+    let .Some(i) = named else { return .None }
+    let side = side_of(cast[i].at)
+    match shot.frame {
+        "close" => .Some(alone(i, side * 0.5, CLOSEST, 1.52))
+        // The other side of the conversation: whoever stands in the middle gets the right of it.
+        "reverse" => .Some(alone(i, if side == 0.0 { 1.0 } else { side }, 1.26, 1.44))
+        "low" => .Some(Take { zoom: 1.50, at_x: 0.5 + side * 0.2, at_y: 0.0, people: [Framed { member: i, x: 0.5 + side * 0.06, zoom: 1.40 }] })
+        "high" => .Some(Take { zoom: 1.50, at_x: 0.5 + side * 0.2, at_y: 1.0, people: [Framed { member: i, x: 0.5 + side * 0.12, zoom: 0.86 }] })
+        // Looking past them at the part of the place they are not in.
+        "edge" => {
+            let way: f32 = if side > 0.0 { 1.0 } else { -1.0 }
+            .Some(Take { zoom: 1.24, at_x: 0.5 - way * 0.2, at_y: 0.5, people: [Framed { member: i, x: 0.5 + way * 0.34, zoom: 1.16 }] })
+        }
+        _ => .None
+    }
+}
+
+/// A line nobody directed. `turn` counts the lines read, so that the same line is always framed
+/// the same way; `fresh` says the place has just come into view; `held` that the speaker also had
+/// the line before.
+priv fn undirected(cast: Vec<CastMember>, focus: Option<u64>, turn: u64, fresh: bool, held: bool) -> Take {
+    let n = cast.len()
+    if n == 0 {
+        // Nobody there: the whole place first, and then the camera looks about.
+        if fresh { return Take {} }
+        return match turn % 4 {
+            0 => detail("left", 1.34)
+            1 => detail("center", 1.16)
+            2 => detail("right", 1.34)
+            _ => Take {}
+        }
+    }
+    let .Some(i) = focus else {
+        // Told rather than spoken, or said by somebody who is not seen.
+        if fresh { return Take { people: together(n, .None, 0.86, if n > 2 { 0.62 } else { 0.42 }) } }
+        if n == 1 { return alone(0, side_of(cast[0].at), if turn % 2 == 0 { 1.10 } else { 1.22 }, if turn % 2 == 0 { 1.10 } else { 1.30 }) }
+        return Take { zoom: 1.08, people: together(n, .None, 1.08, if n > 2 { 0.58 } else { 0.38 }) }
+    }
+    let side = side_of(cast[i].at)
+    if cast[i].expressive { return alone(i, side * 0.5, CLOSEST, 1.48) }
+    if n == 1 {
+        // One voice: closer as it goes on, and never twice from the same spot.
+        let off: f32 = if side != 0.0 { side } else if turn % 3 == 0 { -0.7 } else if turn % 3 == 1 { 0.0 } else { 0.7 }
+        return alone(i, off, if held { 1.38 } else { 1.26 }, if held { 1.42 } else { 1.24 })
+    }
+    // A conversation: everyone in it now and then, and otherwise whoever is speaking.
+    if fresh || n > 3 || (turn % 3 == 0 && !held) {
+        return Take { zoom: 1.10, people: together(n, .Some(i), 1.10, if n > 2 { 0.58 } else { 0.36 }) }
+    }
+    alone(i, if side == 0.0 { 0.25 } else { side }, if held { 1.40 } else { 1.30 }, if held { 1.50 } else { 1.38 })
+}
+
+/// The picture for the line on screen. With `aside` the right of the window is taken, by the
+/// options of a choice or by a word being looked up, and whoever it concerns stands on the left.
+priv fn take_of(s: Book, cast: Vec<CastMember>, aside: bool) -> Take {
+    let focus = cast.find_index({ c => c.speaking })
+    if aside {
+        if cast.len() == 0 { return Take { zoom: 1.10 } }
+        return Take { zoom: 1.24, at_x: 0.22, at_y: 0.42, people: [Framed { member: focus ?? 0, x: 0.255, zoom: 1.20 }] }
+    }
+    if s.player.shot is .Some(shot) && directed(shot, cast, focus) is .Some(take) { return take }
+    let turn = s.player.log.len()
+    let held = turn >= 2 && focus.is_some() && s.player.log[turn - 2].who == s.player.log[turn - 1].who
+    undirected(cast, focus, turn, s.player.fresh, held)
+}

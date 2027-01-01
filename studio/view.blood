@@ -96,11 +96,14 @@ priv fn text_column(w: f32) -> (f32, f32) {
     ((w - inner) * 0.5, inner)
 }
 
-/// The art fills the window; leave the writer's asset prompts out of the scene.
-priv fn backdrop(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
+/// The art fills the window; leave the writer's asset prompts out of the scene. The camera moves
+/// over it between lines of one place, and cuts to the next.
+priv fn backdrop(mut v: ui.View<Msg>, s: Book, take: Take, w: f32, h: f32) {
     if s.pictures.lookup_str(s.player.bg) is .Some(id) {
-        let dissolve = v.style(ui.Style { fade_enter: true, fade_exit: true })
-        v.image_styled("place-${id.raw}", ui.Size { w, h }, id, dissolve)
+        v.col("place-${id.raw}", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { fade_enter: true, fade_exit: true }) }) { mut v =>
+            let seen = v.style(ui.Style { scale: take.zoom, anchor_x: take.at_x, anchor_y: take.at_y, animate: true })
+            v.image_styled("picture", ui.Size { w, h }, id, seen)
+        }
     } else {
         let t = palette()
         v.rect("night", ui.Box { h: .Fill, style: v.style(ui.Style {
@@ -122,27 +125,29 @@ priv fn sprite_of(s: Book, who: str, mood: str) -> Option<ui.ImageId> {
     .None
 }
 
-/// The order of entrance breaks ties when two people have the same mark.
-@derive(Copy)
+/// Somebody who can be seen.
 priv struct CastMember {
-    index: u64
+    who: str
+    /// "left", "center" or "right", where the story has them stand.
+    at: str
     image: ui.ImageId
     speaking: bool
     expressive: bool
 }
 
+/// From left to right; the order of entrance breaks ties when two people have the same mark.
+/// Whoever the story is seen through is not there to be seen.
 priv fn cast_in_frame(s: Book, speaker: str) -> Vec<CastMember> {
     let cast: Vec<CastMember> = []
     for place in ["left", "center", "right"] {
-        for i in 0..s.player.stage.len() {
-            let a = s.player.stage[i]
-            if a.at != place { continue }
+        for a in s.player.stage {
+            if a.at != place || a.who == s.player.eyes { continue }
             let speaking = speaker == a.who
             let mood = if speaking && a.mood.is_empty() && s.player.line is .Some(line) {
                 vn.play.delivery(line.text, line.en)
             } else { a.mood.clone() }
             if sprite_of(s, a.who, mood) is .Some(id) {
-                cast.push(CastMember { index: i, image: id, speaking, expressive: !mood.is_empty() && mood != "neutral" })
+                cast.push(CastMember { who: a.who.clone(), at: a.at.clone(), image: id, speaking, expressive: !mood.is_empty() && mood != "neutral" })
             }
         }
     }
@@ -155,47 +160,27 @@ priv fn figure(mut v: ui.View<Msg>, who: str, image: ui.ImageId, x: f32, zoom: f
     let height = std.num.min<f32>(h * 0.91, w * 1.50)
     let width = height * 2.0 / 3.0
     let left = std.num.max<f32>(0.0, std.num.min<f32>(w - width, x - width * 0.5))
+    // A figure ends at the thighs: seen from further off it stands lower, so that the cut stays
+    // below the window.
+    let top = std.num.max<f32>(h * 0.09, h - height * zoom)
     let frame = v.style(ui.Style { fade_enter: true, fade_exit: true, enter_dy: 9.0 })
-    v.col("cast-$who", ui.Box { h: .Fill, pad: ui.Insets { left, top: h * 0.09 }, style: frame }) { mut v =>
+    v.col("cast-$who", ui.Box { h: .Fill, pad: ui.Insets { left, top }, style: frame }) { mut v =>
         let stand = v.style(ui.Style { scale: zoom, anchor_y: 0.0, animate: true })
         v.image_styled("portrait", ui.Size { w: width, h: height }, image, stand)
     }
 }
 
-/// An establishing shot for narration, paired shots for exchanges, a close-up when a speaker
-/// holds the floor or reacts. A voice from off stage never summons an actor.
-priv fn actors(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
+/// The place and the people in it, as the camera has them for the line on screen.
+priv fn scene(mut v: ui.View<Msg>, s: Book, w: f32, h: f32) {
     let speaker: str = match s.player.line {
         .Some(l) => l.who.clone()
         .None => ""
     }
     let cast = cast_in_frame(s, speaker)
-    let n = cast.len()
-    if n == 0 { return }
-    let focus = cast.find_index({ a => a.speaking })
-    let turn = s.player.log.len()
-    let sustained = turn >= 2 && s.player.log[turn - 2].who == speaker
-    let choice = s.player.phase == vn.play.Phase.Choice
-    let aside = choice || s.lookup.is_some()
-    let only = n == 1 || aside || n > 3 || (focus is .Some(at) && (cast[at].expressive || sustained))
-    if only {
-        let one = cast[focus ?? 0]
-        let x = if aside { w * 0.255 } else { w * 0.5 }
-        // No closer than this: the figures' files are small, and go soft beyond it.
-        let zoom = if aside { 1.20 } else if !one.speaking { 1.10 } else if one.expressive || sustained { 1.46 } else { 1.32 }
-        figure(mut v, s.player.stage[one.index].who, one.image, x, zoom, w, h)
-        return
-    }
-    // Draw the speaker last. No empty slots: two speakers share the middle of a wide screen.
-    for foreground in [false, true] {
-        for i in 0..n {
-            let member = cast[i]
-            if member.speaking != foreground { continue }
-            let span: f32 = if n == 2 { 0.36 } else { 0.58 }
-            let x = w * (0.5 - span * 0.5 + span * i.to_f32() / (n - 1).to_f32())
-            let zoom = if member.speaking { 1.26 } else { 1.08 }
-            figure(mut v, s.player.stage[member.index].who, member.image, x, zoom, w, h)
-        }
+    let take = take_of(s, cast, s.player.phase == vn.play.Phase.Choice || s.lookup.is_some())
+    v.stack("scene", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        backdrop(mut v, s, take, w, h)
+        for p in take.people { figure(mut v, cast[p.member].who, cast[p.member].image, w * p.x, p.zoom, w, h) }
     }
 }
 
@@ -351,8 +336,7 @@ priv fn history_panel(mut v: ui.View<Msg>, s: Book, w: f32) {
 }
 
 priv fn reading_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32, h: f32) {
-    backdrop(mut v, s, w, h)
-    actors(mut v, s, w, h)
+    scene(mut v, s, w, h)
     if s.history {
         history_panel(mut v, s, w)
         return
@@ -422,7 +406,7 @@ priv fn title_screen(mut v: ui.View<Msg>, s: Book, app: App, w: f32, h: f32) {
     let (margin, inner) = text_column(w)
     let wide = std.num.min<f32>(500.0, inner)
     let start = v.style(ui.Style { pad: ui.Insets.xy(GAP_LG, GAP_MD), ..clickable() })
-    backdrop(mut v, s, w, h)
+    backdrop(mut v, s, Take {}, w, h)
     title_cast(mut v, s, w, h)
     v.row("shade", ui.Box { h: .Fill }) { mut v =>
         v.decorative()

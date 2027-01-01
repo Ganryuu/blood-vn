@@ -295,7 +295,7 @@ pub fn credits(story: vn.story.Story) -> str {
     for c in story.cast {
         let .Some(f) = vn.figures.find(c.figure) else { continue }
         n += 1
-        out.push("\n- ${vn.jp.strip(c.name)} is played by a figure by ${vn.figures.ARTIST}, ${f.page_url()} (cropped and resized)")
+        out.push("\n- ${vn.jp.strip(c.name)} is played by a figure by ${f.by.name()}, ${f.page_url()} (cropped and resized)")
         out.push("\n  `assets/cast/${c.id}/`")
     }
     if n == 0 { out.push("\nNone of its files says where it came from.\n") } else { out.push("\n") }

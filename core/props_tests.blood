@@ -201,7 +201,7 @@ priv fn damaged(text: str, mut t: std.Tape) -> str {
 /// Damages the tiny story as `t` says, then reads, checks and plays what is left. False only
 /// when something that must hold did not; a trap fails the test by itself.
 priv fn survives_damage(mut t: std.Tape, table: vn.jp.Kanji) -> bool {
-    let text = vn.story.tiny_json()
+    let text = vn.story.directed_json()
     for _ in 0..(1 + t.pick(3)) { text = damaged(text, mut t) }
     t.show("json", text)
     let .Ok(s) = (try vn.story.from_json(text)) else { return true }

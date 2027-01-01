@@ -8,6 +8,18 @@ namespace vn.story
 /// The format version this code reads and writes.
 pub const FORMAT: u64 = 1
 
+/// How a shot can be framed.
+/// - "wide": the whole place, people small in it.
+/// - "two": the people talking, together.
+/// - "close": the face of `on`.
+/// - "reverse": `on` alone, seen from the other side of the conversation, so that another part of
+///   the place is behind them.
+/// - "low": looking up at `on`, powerful or frightening.
+/// - "high": looking down on `on`, small or lonely.
+/// - "detail": nobody, the camera on one part of the place.
+/// - "edge": `on` at the very side of the picture, with empty room beside them; alone, or watched.
+pub const FRAMES: [str; 8] = ["wide", "two", "close", "reverse", "low", "high", "detail", "edge"]
+
 @derive(std.Json, Eq, Show)
 pub struct Story {
     pub format: u64 = 1
@@ -87,6 +99,10 @@ pub struct Start {
     @std.Json(omit_empty: true)
     pub title: str = ""
     pub scene: str
+    /// The character whose eyes the story is seen through from here, or "". They are never drawn;
+    /// their lines are still spoken.
+    @std.Json(omit_empty: true)
+    pub eyes: str = ""
 }
 
 @derive(std.Json, Eq, Show)
@@ -155,6 +171,9 @@ pub enum Beat {
     Enter { who: str, mood: str = "", at: str = "center" }
     /// Take a character off stage.
     Exit { who: str }
+    /// Frame the one line that follows. `frame` is one of `FRAMES`, and `on` the character it is
+    /// on; for "detail", `on` is the part of the place: "left", "center" or "right".
+    Shot { frame: str, on: str = "" }
     /// Start a music track. An empty asset stops the music.
     Music { asset: str = "" }
     /// Play a sound once.
@@ -262,6 +281,13 @@ pub fn is_cond_op(op: str) -> bool {
 
 pub fn is_effect_op(op: str) -> bool {
     op == "add" || op == "set"
+}
+
+pub fn is_frame(frame: str) -> bool {
+    for known in FRAMES {
+        if known == frame { return true }
+    }
+    false
 }
 
 /// Index of the scene called `id`.

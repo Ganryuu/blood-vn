@@ -233,10 +233,10 @@ priv fn book_mark(mut v: ui.View<Msg>, size: f32) {
     v.decorative()
 }
 
-/// A page: the bar with page `at` lit, what went wrong when `trouble` says something, and the two
-/// columns.
+/// A page: the bar with page `at` lit, what went wrong when `trouble` says something, and under
+/// them `rest`, which is `page_width(w)` wide and has the rest of the height.
 @inline
-pub fn page(mut v: ui.View<Msg>, at: u64, trouble: str, w: f32, side: |mut ui.View<Msg>| -> (), rest: |mut ui.View<Msg>| -> ()) {
+priv fn sheet(mut v: ui.View<Msg>, at: u64, trouble: str, w: f32, rest: |mut ui.View<Msg>| -> ()) {
     let t = palette()
     let wide = page_width(w)
     v.col("page", ui.Box { h: .Fill, align: .Center }) { mut v =>
@@ -251,10 +251,18 @@ pub fn page(mut v: ui.View<Msg>, at: u64, trouble: str, w: f32, side: |mut ui.Vi
         v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.border) }) })
         v.col("body", ui.Box { w: .Fixed(wide), h: .Fill, gap: GAP_LG, pad: ui.Insets { top: GAP_XL, bottom: GAP_XL } }) { mut v =>
             if !trouble.is_empty() { notice(mut v, "notice", .Warn, trouble, wide) }
-            v.row("columns", ui.Box { h: .Fill, gap: GUTTER }) { mut v =>
-                v.col("side", ui.Box { w: .Fixed(side_width(w)), h: .Fill, gap: GAP_MD }) { mut v => side(mut v) }
-                v.col("main", ui.Box { w: .Fixed(main_width(w)), h: .Fill, gap: GAP_MD }) { mut v => rest(mut v) }
-            }
+            rest(mut v)
+        }
+    }
+}
+
+/// A page of two columns.
+@inline
+pub fn page(mut v: ui.View<Msg>, at: u64, trouble: str, w: f32, side: |mut ui.View<Msg>| -> (), rest: |mut ui.View<Msg>| -> ()) {
+    sheet(mut v, at, trouble, w) { mut v =>
+        v.row("columns", ui.Box { h: .Fill, gap: GUTTER }) { mut v =>
+            v.col("side", ui.Box { w: .Fixed(side_width(w)), h: .Fill, gap: GAP_MD }) { mut v => side(mut v) }
+            v.col("main", ui.Box { w: .Fixed(main_width(w)), h: .Fill, gap: GAP_MD }) { mut v => rest(mut v) }
         }
     }
 }

@@ -11,6 +11,15 @@ pub struct Actor {
     pub at: str
 }
 
+/// How the line on screen is framed, when the story says.
+@derive(Eq, Show)
+pub struct Shot {
+    /// One of `vn.story.FRAMES`.
+    pub frame: str
+    /// A character id, the part of the place for a "detail", or "".
+    pub on: str
+}
+
 /// A line of dialogue or narration.
 @derive(Eq, Show)
 pub struct Line {
@@ -101,6 +110,12 @@ pub struct Player {
     pub music_cued: bool = false
     /// A sound to play once with this step, or "".
     pub sound: str
+    /// The framing the story asks for with this step alone. `.None` leaves it to the front end.
+    pub shot: Option<Shot> = .None
+    /// Whether the place has come into view with this step.
+    pub fresh: bool = false
+    /// The character this reading is seen through, who is never drawn, or "".
+    pub eyes: str = ""
     pub stage: Vec<Actor>
     /// The line on screen. It stays up while a choice is shown.
     pub line: Option<Line>
@@ -115,8 +130,12 @@ pub struct Player {
 /// Begins at the start called `start` and plays up to the first line or choice.
 pub fn Player.begin(move story: vn.story.Story, start: str) -> Player fails { Stuck } {
     let scene_id: str = ""
+    let eyes: str = ""
     for st in story.starts {
-        if st.id == start { scene_id = st.scene.clone() }
+        if st.id == start {
+            scene_id = st.scene.clone()
+            eyes = st.eyes.clone()
+        }
     }
     if scene_id.is_empty() { fail Stuck.UnknownStart(start.clone()) }
     let .Some(scene) = story.scene_index(scene_id) else { fail Stuck.UnknownScene(scene_id) }
@@ -129,6 +148,7 @@ pub fn Player.begin(move story: vn.story.Story, start: str) -> Player fails { St
         bg: ""
         music: ""
         sound: ""
+        eyes
         stage: []
         line: .None
         prompt: ""
@@ -299,6 +319,8 @@ priv fn run(mut p: Player) fails { Stuck } {
     // Entrances in the same step as a cut belong to the new shot, even before its bg beat.
     let arrived: Vec<str> = []
     p.sound = ""
+    p.shot = .None
+    p.fresh = p.log.is_empty()
     while true {
         quiet += 1
         if quiet > MAX_QUIET_STEPS { fail Stuck.Runaway }
@@ -321,6 +343,7 @@ priv fn run(mut p: Player) fails { Stuck } {
                         let next_beat = p.beat
                         p.stage.retain({ a => arrived.contains(a.who) || continues(beats, next_beat, asset, a.who) })
                     }
+                    if p.bg != asset { p.fresh = true }
                     p.bg = asset
                 }
                 .Enter { who, mood, at } => {
@@ -333,6 +356,7 @@ priv fn run(mut p: Player) fails { Stuck } {
                     p.music = asset
                 }
                 .Sound(asset) => p.sound = asset
+                .Shot { frame, on } => p.shot = .Some(Shot { frame, on })
                 .Set { flag, value } => p.flags.insert(flag, value)
                 .Add { flag, by } => {
                     let have = p.flags.lookup_str(flag) ?? 0

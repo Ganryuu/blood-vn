@@ -26,6 +26,9 @@ pub struct Request {
     /// Whether the story is told with the hand-drawn figures and places in `vn.figures` and
     /// `vn.places`. Without it, each is described for an artist to draw.
     pub hand_drawn: bool = false
+    /// Whose eyes the story is seen through: "first" for one of its characters' at every start,
+    /// "third" for nobody's, "" for the writer to decide.
+    pub view: str = ""
     /// The hand-drawn options for this job depend on what is already on the shelf.
     pub rotation: Rotation = Rotation {}
 }
@@ -64,6 +67,7 @@ A scene plays its beats in order, then follows "next". Each beat is one of:
   {"do": "sound", "asset": "sfx_alarm"}              heard once, with the line that follows it
   {"do": "enter", "who": "rin", "at": "center", "mood": "happy"}
   {"do": "exit", "who": "rin"}
+  {"do": "shot", "frame": "close", "on": "rin"}      frames the one line that follows it
   {"do": "set", "flag": "met_kai", "value": 1}
   {"do": "add", "flag": "trust", "by": 1}
 
@@ -71,6 +75,26 @@ On "enter", "at" is "left", "center" or "right". Another "enter" for the same pe
 them or changes their face without adding a second copy. On "enter" and "say", "mood" is one
 of "neutral", "happy", "sad", "angry", "surprised". It lasts until changed. A "say" alone
 does not bring anyone on stage. Write no sprite files or sprite ids; the artist draws those.
+
+On "shot", "frame" is one of:
+
+  "wide"     the whole place, the people small in it
+  "two"      the people talking, together
+  "close"    the face of "on"
+  "reverse"  "on" alone, seen from the other side of the conversation, with another part of the
+             place behind them
+  "low"      looking up at "on": powerful or frightening
+  "high"     looking down on "on": small or lonely
+  "detail"   nobody, one part of the place: here "on" is "left", "center" or "right"
+  "edge"     "on" at the very side of the picture, with empty room beside them: alone, or watched
+
+"close", "reverse", "low", "high" and "edge" need "on", the id of someone who is on stage. "wide"
+and "two" can leave it out. A shot goes just before its line and is over when that line is.
+
+A start may carry "eyes", the id of a character: {"id": "rin", "title": "リンの{夜|よる}",
+"scene": "hangar_night", "eyes": "rin"}. From there the story is in the first person: the reader
+sees what that character sees. They are never drawn, and their "say" lines are still spoken.
+Leave "eyes" out to watch everyone from outside.
 
 "next" is one of:
 
@@ -96,6 +120,8 @@ RULES THE CHECKER ENFORCES
   reading in hiragana. Never nest braces. Mark a reading on EVERY word written with kanji, in
   "text", titles, names, prompts and options. A kanji above the reader's level with no reading
   is an error.
+- Every "frame" is one of the eight above. "on" names someone in the cast, or for a "detail"
+  "left", "center" or "right". "eyes" names someone in the cast.
 - "en" is the English translation. Every say, narrate and option needs one.
 - An asset "path" stays inside the story folder: no leading slash and no "..".
 - An asset "kind" is "background", "music" or "sound", and each is used by the beat of its
@@ -159,6 +185,25 @@ DIRECTING THE STAGE
 - Directions between two lines happen together. To let a change land, give it its own line.
   Put a sound immediately before its impact, one per line. Let music carry across scenes;
   change it at a turn, or stop it for a moment of silence and cue it back in.
+
+THE CAMERA
+
+- Direct the lines that matter with a "shot", about one in three, and never fewer than four
+  shots in three different frames. A line without one is framed automatically.
+- Open a new place "wide", or on a "detail" that makes the reader wonder where they are.
+  Cross-cut a conversation: "reverse" on one speaker, then "reverse" on the other, and a "two"
+  when something passes between them.
+- Go "close" on the turn and not before: the lie, the admission, the face that gives it away.
+  A close shot spent on a greeting is gone when you need it.
+- Keep "low", "high" and "edge" rare and earned: the one who has the power now, the one left
+  behind, the moment the ground goes.
+- Cut to a "detail" for a silence, or when somebody notices something, with a line of narration
+  that says what is there. Never use the same frame three lines running.
+- In the first person, the "eyes" character never gets an "enter" and no shot is on them. The
+  narration is their own voice, ぼく or わたし as fits them: what they notice, what they don't
+  say aloud. The others look at the reader and talk to the reader.
+- When there are several starts in the first person, give them different eyes. A scene is seen
+  by one person, so each needs scenes of its own; only the events and the endings are shared.
 "##
 
 /// The figures a writer may cast, and how. "" when the cast is to be drawn.
@@ -172,13 +217,21 @@ priv fn casting(req: Request) -> str {
     out.push("  that plays them. If nobody on the list fits a part, change the part.\n")
     out.push("- One figure plays one character. Pick figures a reader can tell apart at a glance, and dress\n")
     out.push("  the cast for the same world: no kimono in an office without a reason in the story.\n")
+    out.push("- Take the whole cast from one artist's list, whichever suits the story: each draws in their\n")
+    out.push("  own way, and a mixed cast looks like a mistake.\n")
+    out.push("- Look past the students. These lists have an old king, a nurse, a man of sixty, a ghost: a\n")
+    out.push("  story is better for people of different ages and trades.\n")
     out.push("- Reserve a non-human figure for a part that needs that particular form.\n")
     out.push("- Nothing in the text may contradict what the figure shows (hair, eyes, clothes). It wears the\n")
     out.push("  same clothes all through.\n")
     out.push("- Someone only heard or only told about needs no figure, and never gets an \"enter\".\n\n")
     let known = vn.figures.all()
-    for f in known {
-        if !req.rotation.figures.contains(f.id) { out.push("  ${f.id}: ${f.look}\n") }
+    for hand in vn.figures.HANDS {
+        out.push("BY ${hand.name()}\n")
+        for f in known {
+            if f.by == hand && !req.rotation.figures.contains(f.id) { out.push("  ${f.id}: ${f.look}\n") }
+        }
+        out.push("\n")
     }
     out.push(locations(req.rotation))
     out
@@ -187,14 +240,15 @@ priv fn casting(req: Request) -> str {
 /// The places a writer may set scenes in, and how.
 priv fn locations(rotation: Rotation) -> str {
     let out: str = "\nLOCATIONS\n\n"
-    out.push("The backgrounds are finished pictures too, all by one artist. Give each background asset\n")
+    out.push("The backgrounds are finished pictures too, drawn by hand. Give each background asset\n")
     out.push("\"place\": an id from the list below, a colon and one of its lights (\"id:light\").\n")
     out.push("Use just the id when no lights are listed.\n\n")
     out.push("- Choose the places first and set the scenes in them. Adapt the setting to the pictures.\n")
+    out.push("- Move about: most stories want four places or more, and not all of them rooms or schools.\n")
     out.push("- The same place in another light is another asset. Use that to show time passing.\n")
     out.push("- Nothing in the text may contradict the picture. A light called \"dark\" has the lamps off.\n")
     out.push("- Still give each one \"wanted\". Only when the story cannot be told without a place that\n")
-    out.push("  nothing here could be (a spaceship, a castle), leave \"place\" out and it is drawn from that.\n\n")
+    out.push("  nothing here could be (the deck of a ship, the surface of Mars), leave \"place\" out and it is drawn from that.\n\n")
     let known = vn.places.all()
     for p in known {
         if rotation.places.contains(p.id) { continue }
@@ -214,6 +268,12 @@ priv fn assignment(req: Request) -> str {
     out.push("- Use grammar and vocabulary a ${req.level} learner knows. Short sentences. Natural, spoken Japanese.\n")
     out.push("- About ${req.lines} lines of dialogue and narration in all.\n")
     out.push("- Exactly ${req.starts} starts: different characters or points of view on the same events.\n")
+    if req.view == "first" {
+        out.push("- In the first person: every start has \"eyes\", the character the reader is from there on.\n")
+    }
+    if req.view == "third" {
+        out.push("- In the third person: everyone is seen from outside, and no start has \"eyes\".\n")
+    }
     out.push("- At least ${req.endings} endings, of different kinds, including a sad one. Earn them: the\n")
     out.push("  reader's choices set flags, and a branch near the end reads those flags.\n")
     out.push("- Three acts, named in each scene's \"act\": act1 sets up, act2 is the turning point, act3 resolves.\n")
@@ -360,9 +420,16 @@ priv fn misplaced(s: vn.story.Story, rotation: Rotation) -> str {
     out
 }
 
+/// Who drew the figure `id`.
+priv fn by_whom(id: str) -> Option<vn.figures.Hand> {
+    let f = vn.figures.find(id) ?? return .None
+    .Some(f.by)
+}
+
 /// What is wrong with who plays whom, one a line.
 priv fn miscast(s: vn.story.Story, rotation: Rotation) -> str {
     let on_stage = s.on_stage()
+    let hand: Option<vn.figures.Hand> = .None
     let out: str = ""
     for i in 0..s.cast.len() {
         let c = s.cast[i]
@@ -377,11 +444,61 @@ priv fn miscast(s: vn.story.Story, rotation: Rotation) -> str {
         } else if vn.figures.find(c.figure).is_none() {
             out.push("error[unknown_figure] character ${c.id}: there is no figure called `${c.figure}`; choose one from the list\n")
         }
+        if hand.is_none() { hand = by_whom(c.figure) }
+        if hand is .Some(first) && by_whom(c.figure) is .Some(other) && other != first {
+            out.push("error[mixed_cast] character ${c.id}: `${c.figure}` is not by the artist who drew the others, ${first.name()}; take the whole cast from one artist's list\n")
+        }
         for j in 0..i {
             if s.cast[j].figure == c.figure {
                 out.push("error[shared_figure] character ${c.id}: `${c.figure}` already plays ${s.cast[j].id}; choose another\n")
                 break
             }
+        }
+    }
+    out
+}
+
+/// Shots a written story must have, and how many different frames among them.
+priv const LEAST_SHOTS: u64 = 4
+priv const LEAST_FRAMES: u64 = 3
+
+/// What is wrong with how the story is filmed: too few shots, or too much alike. "" when nothing.
+priv fn flat_camera(s: vn.story.Story) -> str {
+    let shots: u64 = 0
+    let frames: Set<str> = Set.new()
+    for sc in s.scenes {
+        for b in sc.beats {
+            if b is .Shot { frame, .. } {
+                shots += 1
+                let _ = frames.insert(frame.clone())
+            }
+        }
+    }
+    if shots >= LEAST_SHOTS && frames.len() >= LEAST_FRAMES { return "" }
+    "error[flat_camera] story: $shots \"shot\" beats in ${frames.len()} different frames; direct the lines that matter, with at least $LEAST_SHOTS shots in at least $LEAST_FRAMES different frames\n"
+}
+
+/// What is wrong with whose eyes the story is seen through, one a line.
+priv fn misviewed(req: Request, s: vn.story.Story) -> str {
+    let out: str = ""
+    for st in s.starts {
+        if req.view == "first" && st.eyes.is_empty() {
+            out.push("error[no_eyes] start ${st.id}: the story is to be told in the first person; give the start \"eyes\", the character it is seen through\n")
+        }
+        if req.view == "third" && !st.eyes.is_empty() {
+            out.push("error[unwanted_eyes] start ${st.id}: the story is to be told in the third person; take \"eyes\" out and bring ${st.eyes} on stage like everyone else\n")
+        }
+    }
+    // Asked for in the third person, the eyes go and the entrances stay.
+    if req.view == "third" || s.starts.all({ st => st.eyes.is_empty() }) { return out }
+    let reached = s.reached()
+    for i in 0..s.scenes.len() {
+        let told: Set<str> = Set.new()
+        for k in 0..s.starts.len() {
+            let eyes = s.starts[k].eyes
+            if eyes.is_empty() || !reached[k][i] { continue }
+            if !s.scenes[i].beats.any({ b => b is .Enter { who, .. } && who == eyes }) || !told.insert(eyes.clone()) { continue }
+            out.push("error[eyes_on_stage] scene ${s.scenes[i].id}: $eyes enters, but start ${s.starts[k].id} leads here and is seen through their eyes, so they are never drawn; take the \"enter\" out, or give that start a scene of its own\n")
         }
     }
     out
@@ -434,6 +551,8 @@ pub fn shortfalls(req: Request, s: vn.story.Story) -> str {
     }
     if played == 0 { out.push("error[no_music] story: nothing starts any music; add music assets and a \"music\" beat where each mood begins\n") }
     if heard == 0 { out.push("error[no_sounds] story: nothing is ever heard; add sound assets and a \"sound\" beat before the lines they go with\n") }
+    out.push(flat_camera(s))
+    out.push(misviewed(req, s))
     let has_choice = false
     let flags = tested_flags(s)
     for sc in s.scenes {

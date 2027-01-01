@@ -1,32 +1,59 @@
-/// Characters drawn by a person: the free standing figures of Wataokiba (わたおきば), drawn by
-/// わたおび from 2018 on, each with the same face in several expressions. A writer picks one for
-/// each part and builds the character around it, so the whole cast is by one hand.
+/// Characters drawn by people: free standing figures, each with the same face in several
+/// expressions. A writer picks one for each part and builds the character around it, and takes a
+/// whole cast from one artist, so that the people of a story look like they belong together.
 ///
-/// This is only the list. The artist's terms allow a figure in a game, cropped and resized, but
+/// This is only the list. The artists' terms allow a figure in a game, cropped and resized, but
 /// not handing the files on: so none may be kept in this repository or shipped with the app.
 /// Each reader's copy fetches the ones its stories use from the artist's own site
-/// (`paint.cast_figure`). Terms: https://wataokiba.net/利用規約/ (read on 2026-12-31).
+/// (`paint.cast_figure`).
+///
+/// - わたおび, of わたおきば (Wataokiba), from 2018 on. https://wataokiba.net/利用規約/ (read on
+///   2026-12-31).
+/// - くろしろや (Kuroshiroya). https://www.kuroshiroya.com/p/blog-page_6.html (read on 2027-01-01).
 namespace vn.figures
 
-/// Who drew them, as the terms ask to be credited.
-pub const ARTIST: str = "わたおび (わたおきば)"
-/// The artist's site. Every address in the list is on it.
-pub const SITE: str = "https://wataokiba.net/"
-priv const FILES: str = "https://wataokiba.net/wp-content/uploads/"
+/// Somebody who draws figures.
+@derive(Copy, Eq, Show)
+pub enum Hand { Wataokiba, Kuroshiroya }
+
+pub const HANDS: [Hand; 2] = [Hand.Kuroshiroya, Hand.Wataokiba]
+
+/// What they ask to be credited as.
+pub fn Hand.name(h: Hand) -> str {
+    match h {
+        .Wataokiba => "わたおび (わたおきば)"
+        .Kuroshiroya => "くろしろや"
+    }
+}
+
+/// Their own site. The page of every figure is on it.
+pub fn Hand.site(h: Hand) -> str {
+    match h {
+        .Wataokiba => "https://wataokiba.net/"
+        .Kuroshiroya => "https://www.kuroshiroya.com/"
+    }
+}
 
 /// The expressions every figure has, in the order of `Figure.moods`.
 pub const MOODS: [str; 5] = ["neutral", "happy", "sad", "angry", "surprised"]
 
 pub struct Figure {
     pub id: str
+    pub by: Hand = Hand.Wataokiba
     /// What it shows, for the writer who chooses.
     pub look: str
-    /// The start of each file's address after the site's upload folder, and the end.
-    priv stem: str
-    priv tail: str
-    /// The letter the artist gave the file for each of `MOODS`.
+    /// Whether a man's voice suits it.
+    pub man: bool = false
+    /// The kind of part it plays. Stories take turns with the figures of one company.
+    pub company: str
+    /// Wataokiba's files have addresses that can be written down: the start of each after the
+    /// site's upload folder, and the end.
+    priv stem: str = ""
+    priv tail: str = ""
+    /// Which file shows each of `MOODS`: the letter in its name, or for the others the number of
+    /// the picture on the page, counted from 0.
     priv moods: str
-    /// The page it is offered on, after `SITE`.
+    /// The page it is offered on, after the artist's site.
     priv page: str
     /// The part shown on the stage, from the head to the thighs, in the file's own pixels:
     /// `w` wide and half as tall again. It may reach past the picture, which is clear there.
@@ -37,42 +64,113 @@ pub struct Figure {
 
 pub fn all() -> Vec<Figure> {
     [
-        Figure { id: "student-cardigan", look: "a teenage girl, long straight brown hair, brown eyes, school uniform with a beige sweater, red bow and green skirt", stem: "2019/05/josei_01_", tail: ".png", moods: "abedf", page: "2018/02/06/7000244/", x: 10, y: 4, w: 389 }
-        Figure { id: "white-dress", look: "a young woman, dark blue bobbed hair, reddish eyes, a simple white summer dress", stem: "2019/05/josei_03_", tail: ".png", moods: "abedf", page: "2018/02/11/7026278/", x: 82, y: 16, w: 394 }
-        Figure { id: "red-scarf", look: "a young woman, short pink-brown hair, red eyes, a navy winter coat and a thick red scarf", stem: "2019/05/josei_04_", tail: ".png", moods: "dhfeb", page: "2018/02/15/7093679/", x: 71, y: 39, w: 385 }
-        Figure { id: "green-hair-kimono", look: "a young woman, long pale green hair with a black bow, a black kimono jacket over dark red hakama", stem: "2019/05/josei_05_", tail: ".png", moods: "abedf", page: "2018/02/24/7207999/", x: 27, y: 1, w: 398 }
-        Figure { id: "sailor-long-hair", look: "a teenage girl, very long straight black hair, violet eyes, a black sailor school uniform", stem: "2019/05/josei_06_", tail: ".png", moods: "abedf", page: "2018/03/10/7729482/", x: -26, y: 39, w: 389 }
-        Figure { id: "sailor-bob", look: "a teenage girl, fluffy light brown bob, green eyes, a black sailor school uniform", stem: "2019/05/josei_07_", tail: ".png", moods: "abedf", page: "2018/03/24/7831830/", x: -6, y: 3, w: 397 }
-        Figure { id: "elf", look: "an elf woman, very long pale blonde hair, pointed ears, blue eyes, an olive green dress and a black choker", stem: "2019/05/josei_08_", tail: ".png", moods: "ahfdb", page: "2018/05/19/9331637/", x: 32, y: 6, w: 417 }
-        Figure { id: "yukata-black-hair", look: "a young woman, black bob, violet eyes, a white summer yukata with purple flowers", stem: "2019/05/josei_09_b_", tail: ".png", moods: "abfdg", page: "2018/06/20/josei09/", x: 33, y: 0, w: 418 }
-        Figure { id: "yukata-white-hair", look: "a young woman, white bob, blue eyes, a black summer yukata with blue flowers", stem: "2019/05/josei_09_w_", tail: ".png", moods: "abfdg", page: "2018/06/20/josei09/", x: 33, y: 0, w: 418 }
-        Figure { id: "cat-girl", look: "a young woman with black cat ears and a tail, short black hair, red eyes, a black dress and gloves", stem: "2019/05/josei_10_", tail: ".png", moods: "acfgb", page: "2018/10/08/josei10/", x: 129, y: -4, w: 438 }
-        Figure { id: "soft-cardigan", look: "a young woman, short pale pink-brown hair, a loose mauve cardigan over a beige dress", stem: "2019/05/josei_11_", tail: ".png", moods: "cbefg", page: "2019/03/07/josei11/", x: 15, y: 2, w: 401 }
-        Figure { id: "china-dress", look: "a young woman, long grey hair with small black bows, bright blue eyes, a short navy Chinese-style dress", stem: "2019/05/josei_12_", tail: ".png", moods: "abheg", page: "2019/03/16/josei12/", x: -64, y: -6, w: 409 }
-        Figure { id: "shrine-kimono", look: "a young woman, very long white hair in two tails with red bows and bells, amber eyes, a dark kimono with a red sash", stem: "2019/06/josei_14_", tail: ".png", moods: "abfeg", page: "2019/06/15/josei14/", x: 34, y: 10, w: 472 }
-        Figure { id: "traveller", look: "a young woman, short light brown hair, blue eyes, a fitted grey-brown jacket with a high collar", stem: "2019/10/josei_15_02_", tail: ".png", moods: "agfeb", page: "2019/10/08/josei15/", x: 16, y: -6, w: 498 }
-        Figure { id: "knight", look: "a young woman, short light brown hair, blue eyes, steel shoulder and arm armour over a grey-brown jacket, a sword at her side", stem: "2019/10/josei_15_01_", tail: ".png", moods: "agfeb", page: "2019/10/08/josei15/", x: 110, y: -6, w: 499 }
-        Figure { id: "future-guide", look: "a woman, wavy pale green hair, cyan eyes, a sharp dark navy suit with glowing cyan lines and a headset; suits a company, a spaceship or an AI", stem: "2020/01/josei_16_", tail: ".png", moods: "abdcf", page: "2020/01/18/josei16/", x: 29, y: 11, w: 599 }
-        Figure { id: "gothic-red-hair", look: "a young woman, wavy bright red hair, pink eyes, a black gothic dress with a big red bow", stem: "2021/03/josei_19_02_", tail: ".png", moods: "abdce", page: "2021/03/18/josei19/", x: 20, y: 22, w: 506 }
-        Figure { id: "oversized-hoodie", look: "a young woman, black bob with red underneath, red eyes, a choker and a huge white hoodie; suits a programmer or a musician", stem: "2023/05/josei_20_", tail: "-1.png", moods: "abdce", page: "2023/05/01/josei20/", x: 16, y: 0, w: 535 }
-        Figure { id: "grey-cardigan", look: "a teenage boy or young man, short messy brown hair, a dark grey cardigan over a white shirt, a confident stance", stem: "2019/05/dansei_01_", tail: ".png", moods: "abedf", page: "2018/02/07/7001884/", x: 19, y: -8, w: 405 }
-        Figure { id: "cape-turtleneck", look: "a slender adult of either sex, chin-length ash-blond hair, cold blue eyes, a long cape over a black turtleneck; suits a leader or a mage", stem: "2019/05/dansei_02_", tail: ".png", moods: "gfahb", page: "2018/02/10/7011847/", x: 22, y: 22, w: 433 }
-        Figure { id: "black-hoodie", look: "a young man, short dark brown hair, brown eyes, a plain black hoodie; suits an ordinary student or programmer", stem: "2019/05/dansei_03_", tail: ".png", moods: "ahfdb", page: "2018/02/13/7062203/", x: -7, y: 30, w: 427 }
-        Figure { id: "blue-kimono", look: "a man, pale blue hair, narrow blue eyes, a blue kimono over a black high-necked shirt, black gloves", stem: "2019/05/dansei_04_", tail: ".png", moods: "ebfdc", page: "2018/02/17/7148522/", x: -31, y: 10, w: 432 }
-        Figure { id: "school-uniform-messy", look: "a teenage boy, messy dark red-brown hair, blue-green eyes, a black high-collared school uniform", stem: "2019/05/dansei_05_", tail: ".png", moods: "ahfbd", page: "2018/03/03/7236542/", x: -7, y: 37, w: 386 }
-        Figure { id: "school-uniform-neat", look: "a teenage boy, neat navy hair, red-brown eyes, a black high-collared school uniform, arms crossed", stem: "2019/05/dansei_06_", tail: ".png", moods: "ahfdb", page: "2018/03/17/7815662/", x: -64, y: 0, w: 420 }
-        Figure { id: "yukata-man-black-hair", look: "a young man, black hair, dark blue eyes, a striped blue summer yukata", stem: "2019/05/dansei_07_b_", tail: ".png", moods: "abfdg", page: "2018/06/20/dansei07/", x: -4, y: 28, w: 369 }
-        Figure { id: "yukata-man-white-hair", look: "a young man, white hair, red eyes, a striped charcoal summer yukata", stem: "2019/05/dansei_07_w_", tail: ".png", moods: "abfdg", page: "2018/06/20/dansei07/", x: -4, y: 28, w: 369 }
-        Figure { id: "vampire-waistcoat", look: "a man with slightly pointed ears, long grey-green hair in a low ponytail, dark red eyes, a white shirt, black waistcoat and red ribbon; suits a vampire, a butler or a smiling villain", stem: "2019/05/dansei_08_", tail: ".png", moods: "ebhfg", page: "2018/10/09/dansei08/", x: 22, y: -5, w: 458 }
-        Figure { id: "field-coat", look: "a man in his twenties, medium grey-brown hair, green eyes, a long dark green field coat with a fur hood over a white jumper", stem: "2019/05/dansei_09_", tail: ".png", moods: "adhfb", page: "2018/12/09/dansei09/", x: 14, y: -3, w: 461 }
-        Figure { id: "white-tunic", look: "a boy, fluffy white hair, bright blue eyes, a loose white tunic; suits a spirit or someone from another world", stem: "2019/05/dansei_10_w_n_", tail: ".png", moods: "abecf", page: "2019/01/27/dansei10w/", x: 8, y: -9, w: 437 }
-        Figure { id: "fox-kimono", look: "a young man, spiky white hair, amber eyes, small fangs, a dark purple kimono with red cords", stem: "2019/06/dansei_11_", tail: ".png", moods: "dbgef", page: "2019/06/15/dainei11/", x: 60, y: 5, w: 400 }
-        Figure { id: "suspenders", look: "a young man, light brown hair, green eyes, a grey shirt with a black ribbon tie and suspenders; suits an office, a cafe or a detective", stem: "2020/02/dansei_14_", tail: ".png", moods: "agecb", page: "2020/02/17/dansei14/", x: -29, y: -2, w: 423 }
-        Figure { id: "knit-vest", look: "a young man, fluffy blond hair over one eye, pink eyes, a cream knitted vest over a blue shirt with a bolo tie", stem: "2020/12/dansei_15_", tail: ".png", moods: "abfdc", page: "2020/12/07/dansei15/", x: -43, y: -11, w: 479 }
-        Figure { id: "loose-cardigan", look: "a young man, messy ash-grey hair, sleepy blue eyes, a big grey-brown cardigan slipping off his shoulders over a white shirt; suits an artist or an engineer", stem: "2023/05/dansei_16_", tail: ".png", moods: "bgcde", page: "2023/05/03/dansei16/", x: 37, y: -10, w: 531 }
-        Figure { id: "robot", look: "a small floating robot with a round dark screen for a face, a white and grey body marked 01, and thin arms; suits any machine, program or AI", stem: "2019/05/robot_", tail: ".png", moods: "abcef", page: "2019/04/11/sonota02/", x: 38, y: -3, w: 509 }
-        Figure { id: "ghost", look: "a small round white cartoon ghost with a trailing blue tail", stem: "2019/05/obake_", tail: ".png", moods: "agehc", page: "2019/03/10/sonota01/", x: 38, y: 38, w: 414 }
-        Figure { id: "teddy-bear", look: "a white teddy bear with brown ears and a big brown bow", stem: "2020/04/teddybear_brown_", tail: ".png", moods: "abfeg", page: "2020/04/04/sonota03a/", x: 5, y: -9, w: 452 }
+        Figure { id: "student-cardigan", company: "schoolgirls", look: "a teenage girl, long straight brown hair, brown eyes, school uniform with a beige sweater, red bow and green skirt", stem: "2019/05/josei_01_", tail: ".png", moods: "abedf", page: "2018/02/06/7000244/", x: 10, y: 4, w: 389 }
+        Figure { id: "white-dress", company: "everyday women", look: "a young woman, dark blue bobbed hair, reddish eyes, a simple white summer dress", stem: "2019/05/josei_03_", tail: ".png", moods: "abedf", page: "2018/02/11/7026278/", x: 82, y: 16, w: 394 }
+        Figure { id: "red-scarf", company: "everyday women", look: "a young woman, short pink-brown hair, red eyes, a navy winter coat and a thick red scarf", stem: "2019/05/josei_04_", tail: ".png", moods: "dhfeb", page: "2018/02/15/7093679/", x: 71, y: 39, w: 385 }
+        Figure { id: "green-hair-kimono", company: "kimono", look: "a young woman, long pale green hair with a black bow, a black kimono jacket over dark red hakama", stem: "2019/05/josei_05_", tail: ".png", moods: "abedf", page: "2018/02/24/7207999/", x: 27, y: 1, w: 398 }
+        Figure { id: "sailor-long-hair", company: "schoolgirls", look: "a teenage girl, very long straight black hair, violet eyes, a black sailor school uniform", stem: "2019/05/josei_06_", tail: ".png", moods: "abedf", page: "2018/03/10/7729482/", x: -26, y: 39, w: 389 }
+        Figure { id: "sailor-bob", company: "schoolgirls", look: "a teenage girl, fluffy light brown bob, green eyes, a black sailor school uniform", stem: "2019/05/josei_07_", tail: ".png", moods: "abedf", page: "2018/03/24/7831830/", x: -6, y: 3, w: 397 }
+        Figure { id: "elf", company: "fantasy", look: "an elf woman, very long pale blonde hair, pointed ears, blue eyes, an olive green dress and a black choker", stem: "2019/05/josei_08_", tail: ".png", moods: "ahfdb", page: "2018/05/19/9331637/", x: 32, y: 6, w: 417 }
+        Figure { id: "yukata-black-hair", company: "kimono", look: "a young woman, black bob, violet eyes, a white summer yukata with purple flowers", stem: "2019/05/josei_09_b_", tail: ".png", moods: "abfdg", page: "2018/06/20/josei09/", x: 33, y: 0, w: 418 }
+        Figure { id: "yukata-white-hair", company: "kimono", look: "a young woman, white bob, blue eyes, a black summer yukata with blue flowers", stem: "2019/05/josei_09_w_", tail: ".png", moods: "abfdg", page: "2018/06/20/josei09/", x: 33, y: 0, w: 418 }
+        Figure { id: "cat-girl", company: "fantasy", look: "a young woman with black cat ears and a tail, short black hair, red eyes, a black dress and gloves", stem: "2019/05/josei_10_", tail: ".png", moods: "acfgb", page: "2018/10/08/josei10/", x: 129, y: -4, w: 438 }
+        Figure { id: "soft-cardigan", company: "everyday women", look: "a young woman, short pale pink-brown hair, a loose mauve cardigan over a beige dress", stem: "2019/05/josei_11_", tail: ".png", moods: "cbefg", page: "2019/03/07/josei11/", x: 15, y: 2, w: 401 }
+        Figure { id: "china-dress", company: "fantasy", look: "a young woman, long grey hair with small black bows, bright blue eyes, a short navy Chinese-style dress", stem: "2019/05/josei_12_", tail: ".png", moods: "abheg", page: "2019/03/16/josei12/", x: -64, y: -6, w: 409 }
+        Figure { id: "shrine-kimono", company: "kimono", look: "a young woman, very long white hair in two tails with red bows and bells, amber eyes, a dark kimono with a red sash", stem: "2019/06/josei_14_", tail: ".png", moods: "abfeg", page: "2019/06/15/josei14/", x: 34, y: 10, w: 472 }
+        Figure { id: "traveller", company: "everyday women", look: "a young woman, short light brown hair, blue eyes, a fitted grey-brown jacket with a high collar", stem: "2019/10/josei_15_02_", tail: ".png", moods: "agfeb", page: "2019/10/08/josei15/", x: 16, y: -6, w: 498 }
+        Figure { id: "knight", company: "fantasy", look: "a young woman, short light brown hair, blue eyes, steel shoulder and arm armour over a grey-brown jacket, a sword at her side", stem: "2019/10/josei_15_01_", tail: ".png", moods: "agfeb", page: "2019/10/08/josei15/", x: 110, y: -6, w: 499 }
+        Figure { id: "future-guide", company: "everyday women", look: "a woman, wavy pale green hair, cyan eyes, a sharp dark navy suit with glowing cyan lines and a headset; suits a company, a spaceship or an AI", stem: "2020/01/josei_16_", tail: ".png", moods: "abdcf", page: "2020/01/18/josei16/", x: 29, y: 11, w: 599 }
+        Figure { id: "gothic-red-hair", company: "fantasy", look: "a young woman, wavy bright red hair, pink eyes, a black gothic dress with a big red bow", stem: "2021/03/josei_19_02_", tail: ".png", moods: "abdce", page: "2021/03/18/josei19/", x: 20, y: 22, w: 506 }
+        Figure { id: "oversized-hoodie", company: "everyday women", look: "a young woman, black bob with red underneath, red eyes, a choker and a huge white hoodie; suits a programmer or a musician", stem: "2023/05/josei_20_", tail: "-1.png", moods: "abdce", page: "2023/05/01/josei20/", x: 16, y: 0, w: 535 }
+        Figure { id: "grey-cardigan", man: true, company: "everyday men", look: "a teenage boy or young man, short messy brown hair, a dark grey cardigan over a white shirt, a confident stance", stem: "2019/05/dansei_01_", tail: ".png", moods: "abedf", page: "2018/02/07/7001884/", x: 19, y: -8, w: 405 }
+        Figure { id: "cape-turtleneck", company: "fantasy", look: "a slender adult of either sex, chin-length ash-blond hair, cold blue eyes, a long cape over a black turtleneck; suits a leader or a mage", stem: "2019/05/dansei_02_", tail: ".png", moods: "gfahb", page: "2018/02/10/7011847/", x: 22, y: 22, w: 433 }
+        Figure { id: "black-hoodie", man: true, company: "everyday men", look: "a young man, short dark brown hair, brown eyes, a plain black hoodie; suits an ordinary student or programmer", stem: "2019/05/dansei_03_", tail: ".png", moods: "ahfdb", page: "2018/02/13/7062203/", x: -7, y: 30, w: 427 }
+        Figure { id: "blue-kimono", man: true, company: "kimono", look: "a man, pale blue hair, narrow blue eyes, a blue kimono over a black high-necked shirt, black gloves", stem: "2019/05/dansei_04_", tail: ".png", moods: "ebfdc", page: "2018/02/17/7148522/", x: -31, y: 10, w: 432 }
+        Figure { id: "school-uniform-messy", man: true, company: "schoolboys", look: "a teenage boy, messy dark red-brown hair, blue-green eyes, a black high-collared school uniform", stem: "2019/05/dansei_05_", tail: ".png", moods: "ahfbd", page: "2018/03/03/7236542/", x: -7, y: 37, w: 386 }
+        Figure { id: "school-uniform-neat", man: true, company: "schoolboys", look: "a teenage boy, neat navy hair, red-brown eyes, a black high-collared school uniform, arms crossed", stem: "2019/05/dansei_06_", tail: ".png", moods: "ahfdb", page: "2018/03/17/7815662/", x: -64, y: 0, w: 420 }
+        Figure { id: "yukata-man-black-hair", man: true, company: "kimono", look: "a young man, black hair, dark blue eyes, a striped blue summer yukata", stem: "2019/05/dansei_07_b_", tail: ".png", moods: "abfdg", page: "2018/06/20/dansei07/", x: -4, y: 28, w: 369 }
+        Figure { id: "yukata-man-white-hair", man: true, company: "kimono", look: "a young man, white hair, red eyes, a striped charcoal summer yukata", stem: "2019/05/dansei_07_w_", tail: ".png", moods: "abfdg", page: "2018/06/20/dansei07/", x: -4, y: 28, w: 369 }
+        Figure { id: "vampire-waistcoat", man: true, company: "fantasy", look: "a man with slightly pointed ears, long grey-green hair in a low ponytail, dark red eyes, a white shirt, black waistcoat and red ribbon; suits a vampire, a butler or a smiling villain", stem: "2019/05/dansei_08_", tail: ".png", moods: "ebhfg", page: "2018/10/09/dansei08/", x: 22, y: -5, w: 458 }
+        Figure { id: "field-coat", man: true, company: "everyday men", look: "a man in his twenties, medium grey-brown hair, green eyes, a long dark green field coat with a fur hood over a white jumper", stem: "2019/05/dansei_09_", tail: ".png", moods: "adhfb", page: "2018/12/09/dansei09/", x: 14, y: -3, w: 461 }
+        Figure { id: "white-tunic", man: true, company: "fantasy", look: "a boy, fluffy white hair, bright blue eyes, a loose white tunic; suits a spirit or someone from another world", stem: "2019/05/dansei_10_w_n_", tail: ".png", moods: "abecf", page: "2019/01/27/dansei10w/", x: 8, y: -9, w: 437 }
+        Figure { id: "fox-kimono", man: true, company: "kimono", look: "a young man, spiky white hair, amber eyes, small fangs, a dark purple kimono with red cords", stem: "2019/06/dansei_11_", tail: ".png", moods: "dbgef", page: "2019/06/15/dainei11/", x: 60, y: 5, w: 400 }
+        Figure { id: "suspenders", man: true, company: "everyday men", look: "a young man, light brown hair, green eyes, a grey shirt with a black ribbon tie and suspenders; suits an office, a cafe or a detective", stem: "2020/02/dansei_14_", tail: ".png", moods: "agecb", page: "2020/02/17/dansei14/", x: -29, y: -2, w: 423 }
+        Figure { id: "knit-vest", man: true, company: "everyday men", look: "a young man, fluffy blond hair over one eye, pink eyes, a cream knitted vest over a blue shirt with a bolo tie", stem: "2020/12/dansei_15_", tail: ".png", moods: "abfdc", page: "2020/12/07/dansei15/", x: -43, y: -11, w: 479 }
+        Figure { id: "loose-cardigan", man: true, company: "everyday men", look: "a young man, messy ash-grey hair, sleepy blue eyes, a big grey-brown cardigan slipping off his shoulders over a white shirt; suits an artist or an engineer", stem: "2023/05/dansei_16_", tail: ".png", moods: "bgcde", page: "2023/05/03/dansei16/", x: 37, y: -10, w: 531 }
+        Figure { id: "robot", company: "robot", look: "a small floating robot with a round dark screen for a face, a white and grey body marked 01, and thin arms; suits any machine, program or AI", stem: "2019/05/robot_", tail: ".png", moods: "abcef", page: "2019/04/11/sonota02/", x: 38, y: -3, w: 509 }
+        Figure { id: "ghost", company: "ghost", look: "a small round white cartoon ghost with a trailing blue tail", stem: "2019/05/obake_", tail: ".png", moods: "agehc", page: "2019/03/10/sonota01/", x: 38, y: 38, w: 414 }
+        Figure { id: "teddy-bear", company: "toy", look: "a white teddy bear with brown ears and a big brown bow", stem: "2020/04/teddybear_brown_", tail: ".png", moods: "abfeg", page: "2020/04/04/sonota03a/", x: 5, y: -9, w: 452 }
+        Figure { id: "shrine-priest", by: .Kuroshiroya, look: "a middle-aged shrine priest, calm, tall black court cap, white robes, holding a wooden tablet", man: true, company: "faith", moods: "12534", page: "2026/12/guuji.html", x: 27, y: -11, w: 342 }
+        Figure { id: "snow-maiden", by: .Kuroshiroya, look: "a girl of the snow, long silver braid, blue eyes, pale blue coat and cap trimmed with white fur, an ice staff", company: "legend", moods: "17635", page: "2026/12/Snegurochka.html", x: 140, y: 13, w: 380 }
+        Figure { id: "detective", by: .Kuroshiroya, look: "a young detective, messy black hair, brown deerstalker and long caped coat, a pipe and a notebook", man: true, company: "work", moods: "12536", page: "2026/11/Detective.html", x: 53, y: -9, w: 342 }
+        Figure { id: "little-witch", by: .Kuroshiroya, look: "a young apprentice witch, long pale blonde hair, green eyes, big navy hat and robe, a black cat on her shoulder", company: "fantasy", moods: "12536", page: "2026/10/majokko.html", x: 107, y: -44, w: 390 }
+        Figure { id: "nurse", by: .Kuroshiroya, look: "a young nurse, dark hair tied back, white cap and short white uniform", company: "work", moods: "12536", page: "2026/09/blog-post.html", x: 44, y: -3, w: 342 }
+        Figure { id: "sunflower-girl", by: .Kuroshiroya, look: "a cheerful girl, long golden braids, straw hat, white summer dress, holding a sunflower", company: "everyday women", moods: "12536", page: "2026/08/sunflower.html", x: 37, y: 23, w: 342 }
+        Figure { id: "festival-man", by: .Kuroshiroya, look: "a lively young man, brown hair, white headband, dark blue festival coat over black", man: true, company: "kimono", moods: "12645", page: "2026/07/tekiya.html", x: 29, y: -2, w: 342 }
+        Figure { id: "grey-suit", by: .Kuroshiroya, look: "a charming young man, black hair, narrow eyes nearly closed in a smile, light grey suit", man: true, company: "work", moods: "12634", page: "2026/03/gray-suit.html", x: 23, y: 10, w: 342 }
+        Figure { id: "taisho-waitress", by: .Kuroshiroya, look: "a cafe waitress of the 1920s, black bobbed hair, pink kimono, white frilled apron, a tray", company: "kimono", moods: "12634", page: "2026/03/haruiro-jokyu.html", x: 24, y: 13, w: 365 }
+        Figure { id: "ninja", by: .Kuroshiroya, look: "a ninja, black ponytail over one eye, sleeveless black, a long dark red scarf, a sickle", man: true, company: "legend", moods: "12534", page: "2025/12/ninja.html", x: 184, y: 4, w: 342 }
+        Figure { id: "snow-woman", by: .Kuroshiroya, look: "a snow woman, very long ice-blue hair over one eye, pale kimono, cold and elegant", company: "legend", moods: "12634", page: "2025/12/yukionna.html", x: 56, y: 5, w: 370 }
+        Figure { id: "christmas-sweater", by: .Kuroshiroya, look: "a friendly young man, short blond hair, a loud red Christmas sweater with a reindeer", man: true, company: "everyday men", moods: "12536", page: "2025/11/UglyChristmasSweater.html", x: 38, y: 1, w: 342 }
+        Figure { id: "book-girl", by: .Kuroshiroya, look: "a quiet schoolgirl, short purple hair in two low tails, black sailor uniform, holding an open book", company: "schoolgirls", moods: "12635", page: "2025/11/blog-post.html", x: 34, y: 11, w: 342 }
+        Figure { id: "egyptian-priestess", by: .Kuroshiroya, look: "a young woman of ancient Egypt, brown skin, black bobbed hair with cat ears, gold collar, white linen, a staff", company: "legend", moods: "12634", page: "2025/10/egypt.html", x: 129, y: 37, w: 342 }
+        Figure { id: "fan-princess", by: .Kuroshiroya, look: "a noblewoman of old Japan, very long black hair, red eyes, white and red robes, half hidden by a fan of maple leaves", company: "legend", moods: "12634", page: "2025/09/blog-post.html", x: 70, y: 45, w: 342 }
+        Figure { id: "aloha-shirt", by: .Kuroshiroya, look: "a cheerful man on holiday, blond hair, mirrored sunglasses pushed up, green flowered shirt", man: true, company: "everyday men", moods: "12536", page: "2025/08/hawaiian-shirt.html", x: 26, y: 17, w: 342 }
+        Figure { id: "samue-man", by: .Kuroshiroya, look: "a calm young craftsman, black hair, dark blue work kimono; suits a potter, a cook, an innkeeper", man: true, company: "kimono", moods: "12536", page: "2025/06/samue.html", x: 15, y: 4, w: 342 }
+        Figure { id: "apron-woman", by: .Kuroshiroya, look: "a gentle woman, long black hair over one shoulder, white cook's apron over a dark kimono; suits an innkeeper, a shop, a mother", company: "everyday women", moods: "12536", page: "2025/05/kappougi.html", x: 55, y: 49, w: 342 }
+        Figure { id: "doll-girl", by: .Kuroshiroya, look: "a little girl like a doll, long blonde hair with a red ribbon, blue eyes, deep red dress, hugging a toy cat", company: "children", moods: "18532", page: "2025/04/blog-post.html", x: 88, y: 22, w: 400 }
+        Figure { id: "blond-boy", by: .Kuroshiroya, look: "a rich little boy, curly blond hair, violet eyes, cream coat and waistcoat, navy bow", man: true, company: "children", moods: "12536", page: "2025/03/blog-post.html", x: 31, y: -7, w: 385 }
+        Figure { id: "oni-girl", by: .Kuroshiroya, look: "a little ogre girl, black bobbed hair, two red horns, red eyes, short black and red kimono", company: "legend", moods: "12634", page: "2025/01/blog-post.html", x: 12, y: 7, w: 395 }
+        Figure { id: "purple-kimono", by: .Kuroshiroya, look: "a relaxed, worldly man, purple hair, yellow eyes, a loose plum kimono and coat; suits a master, a gambler, a novelist", man: true, company: "kimono", moods: "12834", page: "2024/12/kimono01.html", x: 39, y: 18, w: 342 }
+        Figure { id: "green-parka", by: .Kuroshiroya, look: "a cool young man, ash-brown hair, white sweater under a big green parka with a fur hood", man: true, company: "everyday men", moods: "12536", page: "2024/12/modsparka.html", x: 28, y: 36, w: 342 }
+        Figure { id: "beret-girl", by: .Kuroshiroya, look: "a fashionable girl, orange bobbed hair, blue eyes, cream beret, pink cardigan, green checked skirt", company: "everyday women", moods: "12536", page: "2024/10/beret-girl.html", x: 26, y: 6, w: 342 }
+        Figure { id: "jiangshi", by: .Kuroshiroya, look: "a Chinese hopping ghost, pink hair in a long braid, black hat, a paper charm hanging over his face, arms held out", man: true, company: "legend", moods: "12346", page: "2024/10/blog-post.html", x: 155, y: -2, w: 360 }
+        Figure { id: "white-waistcoat", by: .Kuroshiroya, look: "a stylish young man, green-blond hair, black shirt, white waistcoat and trousers; suits a barman, a host, a musician", man: true, company: "work", moods: "12536", page: "2024/09/vest-man.html", x: 25, y: 13, w: 342 }
+        Figure { id: "lollipop-hoodie", by: .Kuroshiroya, look: "a lazy-looking young man, wavy dark grey hair, blue eyes, lilac hoodie, a pink lollipop", man: true, company: "everyday men", moods: "12536", page: "2024/06/parka02.html", x: 24, y: 2, w: 342 }
+        Figure { id: "hooded-girl", by: .Kuroshiroya, look: "a cool girl, short grey hair, big blue eyes, black choker, oversized black hoodie", company: "everyday women", moods: "27536", page: "2024/05/parka1.html", x: 44, y: 28, w: 342 }
+        Figure { id: "doctor", by: .Kuroshiroya, look: "a young doctor, short black hair, white coat over blue scrubs, a stethoscope and a tablet", man: true, company: "work", moods: "12536", page: "2024/05/labcoat2.html", x: 27, y: 0, w: 342 }
+        Figure { id: "lab-coat-woman", by: .Kuroshiroya, look: "a confident woman, straight blue-black hair to her shoulders, long white lab coat over a black dress; suits a scientist or a doctor", company: "work", moods: "12835", page: "2024/03/labcoat.html", x: 18, y: 27, w: 342 }
+        Figure { id: "church-priest", by: .Kuroshiroya, look: "a young church priest, short pink-purple hair, black cassock, grey stole, an open book", man: true, company: "faith", moods: "12634", page: "2024/02/priest.html", x: 31, y: 18, w: 342 }
+        Figure { id: "nun", by: .Kuroshiroya, look: "a gentle young nun, green eyes, black and white habit, hands folded", company: "faith", moods: "12634", page: "2024/01/nun.html", x: 19, y: 15, w: 342 }
+        Figure { id: "shrine-maiden", by: .Kuroshiroya, look: "a shrine maiden, black bobbed hair, white kimono and red trousers, holding a New Year arrow", company: "faith", moods: "12536", page: "2024/01/miko.html", x: 18, y: 3, w: 342 }
+        Figure { id: "village-man", by: .Kuroshiroya, look: "a village youth, messy brown hair, green eyes, green tunic with a belt", man: true, company: "fantasy", moods: "12536", page: "2023/11/villager2.html", x: 27, y: 4, w: 342 }
+        Figure { id: "village-woman", by: .Kuroshiroya, look: "a village girl, brown braids, green eyes, white blouse, green bodice, long white skirt", company: "fantasy", moods: "12536", page: "2023/10/villager1.html", x: 34, y: -2, w: 342 }
+        Figure { id: "chef", by: .Kuroshiroya, look: "a bold young cook, spiky orange hair, white chef's jacket, a ladle", man: true, company: "work", moods: "12645", page: "2023/10/chef.html", x: 8, y: 25, w: 342 }
+        Figure { id: "diner-girl", by: .Kuroshiroya, look: "a bright waitress, blonde side ponytail, blue eyes, red striped diner uniform, white apron, a tray", company: "work", moods: "12536", page: "2023/08/dinergirl.html", x: 42, y: 14, w: 342 }
+        Figure { id: "butler", by: .Kuroshiroya, look: "a young butler, neat dark purple hair, black tailcoat, white gloves, a cloth over his arm", man: true, company: "work", moods: "12536", page: "2023/07/butler.html", x: 38, y: 16, w: 342 }
+        Figure { id: "maid", by: .Kuroshiroya, look: "a quiet maid, pale hair in rolled braids, green eyes, long black dress and white apron", company: "work", moods: "12534", page: "2023/06/maid.html", x: 29, y: 21, w: 342 }
+        Figure { id: "scholar", by: .Kuroshiroya, look: "a serious student of the 1920s, black hair, shirt under a blue-green kimono and grey trousers, an open book", man: true, company: "kimono", moods: "12534", page: "2023/06/02.html", x: 23, y: -8, w: 342 }
+        Figure { id: "hakama-girl", by: .Kuroshiroya, look: "a schoolgirl of the 1920s, long dark purple hair with a red bow, purple patterned kimono, dark red skirt", company: "kimono", moods: "12634", page: "2022/01/Japanese-style.html", x: 34, y: 17, w: 342 }
+        Figure { id: "vampire-lord", by: .Kuroshiroya, look: "an old, elegant vampire, long wavy white hair, red eyes, grey waistcoat, long black cape", man: true, company: "legend", moods: "12634", page: "2021/12/vampire02.html", x: 27, y: 23, w: 342 }
+        Figure { id: "vampire-lady", by: .Kuroshiroya, look: "a vampire girl, white ringlets, red eyes, tiny top hat with a rose, black and white dress, red-lined cape", company: "legend", moods: "12835", page: "2021/10/vampire01.html", x: 31, y: 8, w: 342 }
+        Figure { id: "senior-man", by: .Kuroshiroya, look: "a man of sixty, grey hair, glasses, light brown suit, arms folded; suits a professor, a boss, a grandfather", man: true, company: "work", moods: "12534", page: "2021/08/suits04.html", x: 16, y: 11, w: 342 }
+        Figure { id: "beige-suit-woman", by: .Kuroshiroya, look: "a soft-spoken woman, wavy brown hair, violet eyes, beige suit with a pink bow; suits a teacher or an office worker", company: "work", moods: "12536", page: "2021/07/suits03.html", x: 24, y: 24, w: 342 }
+        Figure { id: "dark-elf", by: .Kuroshiroya, look: "a dark elf man, dark skin, white hair, long ears, blue earrings, a short black top and gold", man: true, company: "fantasy", moods: "12536", page: "2021/06/elf04.html", x: 26, y: -8, w: 342 }
+        Figure { id: "black-suit", by: .Kuroshiroya, look: "a young man in a black suit and dark blue tie, short black hair; suits an office worker, an agent, a bodyguard", man: true, company: "work", moods: "12345", page: "2021/05/suits02.html", x: 27, y: 6, w: 342 }
+        Figure { id: "mermaid", by: .Kuroshiroya, look: "a spirit of the sea, long pink hair, blue eyes, fins for ears, a body of shining blue scales", company: "legend", moods: "16843", page: "2021/03/amabie.html", x: -44, y: 27, w: 342 }
+        Figure { id: "suit-woman", by: .Kuroshiroya, look: "a sharp woman in a black trouser suit, black hair swept to one side, blue eyes; suits a lawyer, an agent, a detective", company: "work", moods: "12635", page: "2021/03/suits01.html", x: 35, y: 31, w: 342 }
+        Figure { id: "elf-ranger", by: .Kuroshiroya, look: "an elf man, very long pale hair, blue eyes, a thin circlet, green cloak", man: true, company: "fantasy", moods: "12634", page: "2021/02/elf02.html", x: 23, y: 8, w: 342 }
+        Figure { id: "elf-maiden", by: .Kuroshiroya, look: "an elf woman, long golden hair, violet eyes, long ears, a thin white dress with gold", company: "fantasy", moods: "12536", page: "2020/12/elf01.html", x: 28, y: 23, w: 342 }
+        Figure { id: "tracksuit-man", by: .Kuroshiroya, look: "a tired-looking man, wavy grey hair, navy tracksuit; suits a coach, a teacher, somebody out of work", man: true, company: "everyday men", moods: "12536", page: "2020/12/student08.html", x: 47, y: 3, w: 342 }
+        Figure { id: "tracksuit-girl", by: .Kuroshiroya, look: "an energetic girl, short grey-green hair, brown eyes, dark red tracksuit", company: "schoolgirls", moods: "12536", page: "2020/11/student07.html", x: 22, y: 18, w: 342 }
+        Figure { id: "glasses-student", by: .Kuroshiroya, look: "a strict student, blue-black hair, black-rimmed glasses, black high-collared uniform", man: true, company: "schoolboys", moods: "14852", page: "2020/06/student06.html", x: 41, y: 10, w: 342 }
+        Figure { id: "martial-artist", by: .Kuroshiroya, look: "a fighter, spiky dark hair, red headband, dark Chinese jacket with red cuffs", man: true, company: "legend", moods: "12536", page: "2020/06/monk02.html", x: 38, y: 0, w: 342 }
+        Figure { id: "glasses-sailor", by: .Kuroshiroya, look: "a clever schoolgirl, dark blue hair in two low tails, glasses, white sailor uniform with a red scarf", company: "schoolgirls", moods: "12536", page: "2020/06/student05.html", x: 29, y: 39, w: 342 }
+        Figure { id: "yellow-hoodie", by: .Kuroshiroya, look: "an outgoing young man, orange-blond hair, yellow hoodie under a navy jacket, jeans", man: true, company: "everyday men", moods: "12536", page: "2020/06/student04.html", x: 47, y: 5, w: 342 }
+        Figure { id: "sweater-student", by: .Kuroshiroya, look: "a fashionable schoolgirl, long light brown hair, beige sweater, red bow, blue skirt, a phone in her hand", company: "schoolgirls", moods: "12536", page: "2020/06/student03.html", x: 26, y: 38, w: 342 }
+        Figure { id: "blazer-boy", by: .Kuroshiroya, look: "a schoolboy, short dark brown hair, green eyes, navy blazer, red tie", man: true, company: "schoolboys", moods: "12536", page: "2020/06/student02.html", x: 41, y: 10, w: 342 }
+        Figure { id: "blazer-girl", by: .Kuroshiroya, look: "a schoolgirl, dark brown ponytail, green eyes, navy blazer, red bow, grey skirt", company: "schoolgirls", moods: "12536", page: "2020/06/student01.html", x: 37, y: 36, w: 342 }
+        Figure { id: "dumpling-girl", by: .Kuroshiroya, look: "a girl in a yellow Chinese dress with a red sash, black hair in two buns and braids; suits a Chinese restaurant or a fighter", company: "work", moods: "12536", page: "2020/06/monk01.html", x: 32, y: 35, w: 342 }
+        Figure { id: "knight-man", by: .Kuroshiroya, look: "a proud knight, spiky red hair, steel armour, one hand on his sword", man: true, company: "fantasy", moods: "12536", page: "2020/06/warrior02.html", x: -15, y: -13, w: 342 }
+        Figure { id: "knight-woman", by: .Kuroshiroya, look: "a young knight, bright red bobbed hair, blue eyes, light armour, a sword", company: "fantasy", moods: "12536", page: "2020/04/01.html", x: 33, y: 35, w: 342 }
+        Figure { id: "healer", by: .Kuroshiroya, look: "a healer, straight light brown hair, a red jewel on her brow, pale blue robe and shawl, a large book", company: "fantasy", moods: "12536", page: "2020/04/02.html", x: 9, y: 15, w: 372 }
+        Figure { id: "black-witch", by: .Kuroshiroya, look: "a grown witch, long black hair, red eyes, pointed black hat, black dress, a spell book", company: "fantasy", moods: "18536", page: "2020/03/01.html", x: -22, y: -9, w: 365 }
+        Figure { id: "king", by: .Kuroshiroya, look: "an old king, white beard and moustache, gold crown, red cloak with white fur", man: true, company: "fantasy", moods: "12435", page: "2020/03/blog-post_8.html", x: 18, y: 5, w: 382 }
+        Figure { id: "queen", by: .Kuroshiroya, look: "a proud queen, dark purple hair pinned up, violet eyes, black choker, blue gown with a high white collar", company: "fantasy", moods: "12536", page: "2020/03/blog-post.html", x: 33, y: -3, w: 342 }
+        Figure { id: "prince", by: .Kuroshiroya, look: "a gentle prince, lilac hair, blue eyes, white dress uniform with a blue sash", man: true, company: "fantasy", moods: "12836", page: "2020/02/blog-post_25.html", x: 41, y: 5, w: 342 }
+        Figure { id: "princess", by: .Kuroshiroya, look: "a young princess, long wavy blonde hair, turquoise eyes, small tiara, pink and white gown", company: "fantasy", moods: "12538", page: "2020/02/blog-post.html", x: 36, y: 45, w: 342 }
+        Figure { id: "adventurer-man", by: .Kuroshiroya, look: "a young adventurer, spiky black hair, blue eyes, brown leather waistcoat, a strap and gloves", man: true, company: "fantasy", moods: "12836", page: "2020/02/02.html", x: 29, y: -13, w: 342 }
+        Figure { id: "adventurer-woman", by: .Kuroshiroya, look: "a young adventurer, short brown hair, goggles on her head, blue eyes, green laced waistcoat; suits an inventor or a pilot", company: "fantasy", moods: "12536", page: "2020/02/01.html", x: 41, y: 18, w: 342 }
     ]
 }
 
@@ -85,12 +183,37 @@ pub fn find(id: str) -> Option<Figure> {
     .None
 }
 
-/// The address of the picture of `f` in `MOODS[mood]`.
-pub fn Figure.url(f: Figure, mood: u64) -> str {
-    "$FILES${f.stem}${f.moods[mood..(mood + 1)]}${f.tail}"
+/// Whether `f.url` has to be given the page the figure is on.
+pub fn Figure.on_page(f: Figure) -> bool {
+    f.by != Hand.Wataokiba
+}
+
+/// The address of the picture of `f` in `MOODS[mood]`. `page` is the text of its page, needed
+/// when `f.on_page()`. `.None` when the page has changed and no longer shows it.
+pub fn Figure.url(f: Figure, mood: u64, page: str) -> Option<str> {
+    let which = f.moods[mood..(mood + 1)]
+    if !f.on_page() { return .Some("${Hand.Wataokiba.site()}wp-content/uploads/${f.stem}$which${f.tail}") }
+    let n: Option<u64> = try std.num.parse_u64(which)
+    picture_on(page, n ?? return .None)
+}
+
+/// The address of picture number `n` in the text of a post on a Blogger page.
+priv fn picture_on(page: str, n: u64) -> Option<str> {
+    let start = page.find("id='single-content'") ?? return .None
+    let left = n
+    let post: str = page[start..].clone()
+    for part in post.split("href=\"") {
+        if !part.starts_with("https://blogger.googleusercontent.com/img/") { continue }
+        if left == 0 {
+            let end = part.find("\"") ?? return .None
+            return .Some(part[..end].clone())
+        }
+        left -= 1
+    }
+    .None
 }
 
 /// The page the figure is offered on.
 pub fn Figure.page_url(f: Figure) -> str {
-    "$SITE${f.page}"
+    "${f.by.site()}${f.page}"
 }

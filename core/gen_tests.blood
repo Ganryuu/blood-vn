@@ -62,7 +62,7 @@ test "a good first reply is accepted in one round" {
     let asked: u64 = 0
     let d = write(request(), vn.jp.Kanji.standard()) { _prompt =>
         asked += 1
-        "Sure! Here is the story:\n```json\n${vn.story.tiny_json()}\n```"
+        "Sure! Here is the story:\n```json\n${vn.story.directed_json()}\n```"
     }
     assert d.ok && d.rounds == 1 && asked == 1
     assert d.problems == ""
@@ -70,11 +70,11 @@ test "a good first reply is accepted in one round" {
 }
 
 test "problems go back to the agent until the story is sound" {
-    let broken = vn.story.tiny_json().replace("\"ending\": \"lost\"", "\"ending\": \"nowhere\"")
+    let broken = vn.story.directed_json().replace("\"ending\": \"lost\"", "\"ending\": \"nowhere\"")
     let prompts: Vec<str> = []
     let d = write(request(), vn.jp.Kanji.standard()) { prompt =>
         prompts.push(prompt.clone())
-        if prompts.len() == 1 { "I cannot write that." } else if prompts.len() == 2 { broken.clone() } else { vn.story.tiny_json() }
+        if prompts.len() == 1 { "I cannot write that." } else if prompts.len() == 2 { broken.clone() } else { vn.story.directed_json() }
     }
     assert d.ok && d.rounds == 3
     assert prompts[2].contains("error[unknown_ending] scene alone, next: there is no ending called `nowhere`")
@@ -82,7 +82,7 @@ test "problems go back to the agent until the story is sound" {
 }
 
 test "the writer must repair choices that do nothing and endings nobody can reach" {
-    let s = vn.story.from_json(vn.story.tiny_json())?
+    let s = vn.story.from_json(vn.story.directed_json())?
     s.scenes[0].next = vn.story.Next.Choice {
         options: [
             vn.story.Opt { text: "いく", en: "Go", scene: "together", effects: [], only_if: [] }
@@ -96,7 +96,7 @@ test "the writer must repair choices that do nothing and endings nobody can reac
 }
 
 test "choices may rejoin when a flag carries the decision into a later scene" {
-    let s = vn.story.from_json(vn.story.tiny_json().replace("\"scene\": \"alone\"", "\"scene\": \"together\""))?
+    let s = vn.story.from_json(vn.story.directed_json().replace("\"scene\": \"alone\"", "\"scene\": \"together\""))?
     // A flag never read by the story is no consequence.
     assert shortfalls(request(), s).contains("error[empty_choice_effect] scene hangar")
     s.scenes[1].next = vn.story.Next.Branch {
@@ -114,7 +114,7 @@ test "choices may rejoin when a flag carries the decision into a later scene" {
 
 test "a story that falls short of the request is sent back, and the last draft is kept" {
     let req = Request { prompt: "anything", starts: 2, endings: 3, vocab: [], rounds: 2 }
-    let d = write(req, vn.jp.Kanji.standard()) { _ => vn.story.tiny_json() }
+    let d = write(req, vn.jp.Kanji.standard()) { _ => vn.story.directed_json() }
     assert !d.ok && d.rounds == 2
     assert d.problems.contains("error[starts]")
     assert d.problems.contains("error[endings]")
@@ -122,18 +122,18 @@ test "a story that falls short of the request is sent back, and the last draft i
 }
 
 test "a character who comes on stage with nothing to be drawn from is sent back, and one only heard is not" {
-    let bare = vn.story.from_json(vn.story.tiny_json().replace("\"look\": \"a woman of twenty with short black hair and an olive flight suit\", ", ""))?
+    let bare = vn.story.from_json(vn.story.directed_json().replace("\"look\": \"a woman of twenty with short black hair and an olive flight suit\", ", ""))?
     let said = shortfalls(request(), bare)
     assert said.contains("error[no_look] character rin")
     // Kai speaks but never enters, so there is nobody to draw.
     assert !said.contains("character kai")
-    assert !shortfalls(request(), vn.story.from_json(vn.story.tiny_json())?).contains("no_look")
+    assert !shortfalls(request(), vn.story.from_json(vn.story.directed_json())?).contains("no_look")
 }
 
 test "with figures on, the writer is shown them, and a cast without one each is sent back" {
     let req = Request { hand_drawn: true, ..request() }
     assert brief(req).contains("  black-hoodie: ") && !brief(request()).contains("black-hoodie")
-    let plain = vn.story.from_json(vn.story.tiny_json())?
+    let plain = vn.story.from_json(vn.story.directed_json())?
     let said = shortfalls(req, plain)
     assert said.contains("error[no_figure] character rin") && !said.contains("no_look")
     // Kai is only heard, so nobody has to play him.
@@ -152,7 +152,7 @@ test "with figures on, the writer is shown them, and a cast without one each is 
 test "with hand-drawn places on, a background naming one there is not is sent back, and one naming none is drawn" {
     let req = Request { hand_drawn: true, ..request() }
     assert brief(req).contains("  bar: ") && brief(req).contains(" [day, evening, night, dark]") && !brief(request()).contains("LOCATIONS")
-    let s = vn.story.from_json(vn.story.tiny_json())?
+    let s = vn.story.from_json(vn.story.directed_json())?
     assert !shortfalls(req, s).contains("unknown_place")
     s.assets[0].place = "bar:day"
     assert shortfalls(req, s).contains("error[unknown_place] asset hangar")
@@ -160,11 +160,25 @@ test "with hand-drawn places on, a background naming one there is not is sent ba
     assert !shortfalls(req, s).contains("unknown_place")
 }
 
+test "a cast is by one artist, and the brief lists each artist's figures apart" {
+    let req = Request { hand_drawn: true, ..request() }
+    let told = brief(req)
+    let ours = told.find("BY くろしろや\n") ?? fail std.NotFound {}
+    let theirs = told.find("BY わたおび") ?? fail std.NotFound {}
+    assert ours < (told.find("  detective: ") ?? 0) && (told.find("  detective: ") ?? 0) < theirs && theirs < (told.find("  black-hoodie: ") ?? 0)
+    let s = vn.story.from_json(vn.story.directed_json())?
+    s.cast[0].figure = "detective"
+    s.cast[1].figure = "black-hoodie"
+    assert shortfalls(req, s).contains("error[mixed_cast] character ${s.cast[1].id}: `black-hoodie`")
+    s.cast[1].figure = "king"
+    assert !shortfalls(req, s).contains("mixed_cast")
+}
+
 test "a new cast and setting are chosen by the writer, not swapped in after the fact" {
     let history = ArtHistory.new()
     history.record(["black-hoodie", "robot", "private-figure"], ["living2:night", "bar", "private-place:day"], 1)
     let req = Request { hand_drawn: true, rotation: history.rotation(), ..request() }
-    let s = vn.story.from_json(vn.story.tiny_json())?
+    let s = vn.story.from_json(vn.story.directed_json())?
     s.cast[0].figure = "black-hoodie"
     s.assets[0].place = "living2:day"
     let table = vn.jp.Kanji.standard()
@@ -208,7 +222,7 @@ test "different lights in a story count just once when the shelf has used every 
     let req = Request { hand_drawn: true, rotation: history.rotation(), ..request() }
     let shown = brief(req)
     assert shown.contains("  living2: ") && !shown.contains("  bar: ")
-    let s = vn.story.from_json(vn.story.tiny_json())?
+    let s = vn.story.from_json(vn.story.directed_json())?
     s.cast[0].figure = "robot"
     s.assets[0].place = "living2"
     assert shortfalls(req, s).is_empty()
@@ -224,11 +238,11 @@ test "different lights in a story count just once when the shelf has used every 
 test "every place has its own name and an address on the artist's site for each of its lights" {
     let ids: Set<str> = Set.new()
     let known = vn.places.all()
-    assert known.len() == 132
+    assert known.len() == 175
     for p in known {
         assert ids.insert(p.id.clone()) && !p.look.is_empty()
         let any = vn.places.find(p.id) ?? fail std.NotFound {}
-        assert any.url.starts_with("https://min-chi.material.jp/mc/materials/background-c/")
+        assert any.url.starts_with("https://") && !any.url[8..].contains("//") && any.page.starts_with(p.by.site()) && any.by == p.by
         for light in p.lights() { assert vn.places.find("${p.id}:$light").is_some() }
     }
     assert vn.places.find("") == .None && vn.places.find("living2:noon") == .None && vn.places.find("living2:day:x") == .None
@@ -237,14 +251,61 @@ test "every place has its own name and an address on the artist's site for each 
 test "every figure has its own name and an address on the artist's site for each expression" {
     let ids: Set<str> = Set.new()
     let known = vn.figures.all()
-    assert known.len() == 36
+    let page: str = "<a href=\"https://blogger.googleusercontent.com/img/menu\"><div id='single-content'><a href=\"https://example.org/\">"
+    for n in 0..9 { page.push("<a href=\"https://blogger.googleusercontent.com/img/$n\">") }
+    assert known.len() == 107
     for f in known {
         assert ids.insert(f.id.clone()) && f.w > 0 && !f.look.is_empty()
-        assert f.page_url().starts_with("https://wataokiba.net/20")
+        assert f.page_url().starts_with("${f.by.site()}20") && !f.company.is_empty()
         for i in 0..vn.figures.MOODS.len() {
-            assert f.url(i).starts_with("https://wataokiba.net/wp-content/uploads/20") && f.url(i).ends_with(".png")
+            if f.on_page() {
+                // The banner comes first on a page, and then the expressions.
+                assert f.url(i, page) is .Some(url) && url > "https://blogger.googleusercontent.com/img/0" && f.url(i, "moved") == .None
+            } else {
+                assert f.url(i, "") is .Some(url) && url.starts_with("https://wataokiba.net/wp-content/uploads/20") && url.ends_with(".png")
+            }
         }
     }
+}
+
+test "a new story with too few shots, or too few kinds of them, is sent back" {
+    assert shortfalls(request(), vn.story.from_json(vn.story.directed_json())?).is_empty()
+    assert shortfalls(request(), vn.story.from_json(vn.story.tiny_json())?).contains("error[flat_camera] story: 0 \"shot\" beats in 0 different frames")
+    let three = vn.story.directed_json().replace("{\"do\": \"shot\", \"frame\": \"two\"}, ", "")
+    assert shortfalls(request(), vn.story.from_json(three)?).contains("error[flat_camera] story: 3 \"shot\" beats in 3 different frames")
+    let alike = vn.story.directed_json().replace("\"frame\": \"two\"", "\"frame\": \"wide\"").replace("\"frame\": \"detail\", \"on\": \"left\"", "\"frame\": \"wide\"")
+    assert shortfalls(request(), vn.story.from_json(alike)?).contains("error[flat_camera] story: 4 \"shot\" beats in 2 different frames")
+}
+
+test "the view asked for is told to the writer and held to, and left open when none is asked for" {
+    let first = Request { view: "first", ..request() }
+    let third = Request { view: "third", ..request() }
+    assert brief(first).contains("- In the first person: every start has \"eyes\"") && !brief(first).contains("- In the third person:")
+    assert brief(third).contains("- In the third person:") && !brief(third).contains("- In the first person: every")
+    assert !brief(request()).contains("- In the first person: every") && !brief(request()).contains("- In the third person:")
+
+    let outside = vn.story.from_json(vn.story.directed_json())?
+    let inside = outside.clone()
+    inside.starts[0].eyes = "kai"
+    assert shortfalls(first, outside).contains("error[no_eyes] start rin_route") && shortfalls(first, inside).is_empty()
+    assert shortfalls(third, inside).contains("error[unwanted_eyes] start rin_route") && shortfalls(third, outside).is_empty()
+    assert shortfalls(request(), inside).is_empty()
+}
+
+test "the one whose eyes a start is seen through may not come on stage where it leads, and may elsewhere" {
+    let s = vn.story.from_json(vn.story.directed_json())?
+    s.starts[0].eyes = "rin"
+    assert shortfalls(request(), s).contains("error[eyes_on_stage] scene hangar: rin enters, but start rin_route leads here")
+    // Told from outside, it is the eyes that go and the entrance that stays.
+    assert !shortfalls(Request { view: "third", ..request() }, s).contains("eyes_on_stage")
+
+    // Rin's start leads only to the last scene now, and Kai sees her come in from the first.
+    s.starts[0].scene = "alone"
+    s.starts.push(vn.story.Start { id: "kai_route", scene: "hangar", eyes: "kai" })
+    assert !shortfalls(request(), s).contains("eyes_on_stage")
+    s.scenes[2].beats.push(vn.story.Beat.Enter { who: "rin" })
+    let said = shortfalls(request(), s)
+    assert said.contains("error[eyes_on_stage] scene alone: rin enters") && !said.contains("scene hangar: rin")
 }
 
 test "json that is not a story is explained" {

@@ -140,7 +140,7 @@ priv fn artist_text(s: App) -> str {
 
 priv fn pictures_page(mut v: ui.View<Msg>, s: App, wide: f32) {
     group(mut v, "art", "") { mut v =>
-        switch_row(mut v, "hand_drawn", "Use hand-drawn characters and places", "Free art by Wataobi (wataokiba.net) and Minchiri (min-chi.material.jp). CREDITS.md in a story's folder says who made what.", s.prefs.hand_drawn, wide, Msg.ToggleHandDrawn)
+        switch_row(mut v, "hand_drawn", "Use hand-drawn characters and places", "Free art by five people, fetched from their own sites. CREDITS.md in a story's folder says who made what.", s.prefs.hand_drawn, wide, Msg.ToggleHandDrawn)
         between(mut v, "d1")
         switch_row(mut v, "draw", "Have an agent draw the rest", "${s.artist_name()} draws what they have no picture for, on your plan.", s.prefs.draw, wide, Msg.ToggleDraw)
     }

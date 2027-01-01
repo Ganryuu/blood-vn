@@ -18,7 +18,12 @@ pub fn pause_before(url: str) -> i64 {
     if url.starts_with("https://commons.wikimedia.org/w/rest.php/") { return 2000 }
     if url.starts_with("https://freesound.org/apiv2/") || url.starts_with("https://api.openverse.org/") { return 1100 }
     // One person's site, given freely: no faster than someone clicking through it.
-    if url.starts_with(vn.figures.SITE) || url.starts_with(vn.places.SITE) { return 1000 }
+    for hand in vn.figures.HANDS {
+        if url.starts_with(hand.site()) { return 1000 }
+    }
+    for hand in vn.places.HANDS {
+        if url.starts_with(hand.site()) { return 1000 }
+    }
     350
 }
 

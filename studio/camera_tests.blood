@@ -1,0 +1,62 @@
+namespace studio
+
+/// The tiny story with Rin on the left, Kai on the right and `who` speaking line number `turn`.
+priv fn talking(who: str, turn: u64) -> Book fails { std.json.Bad, vn.play.Stuck } {
+    let book = Book.open(vn.story.from_json(vn.story.tiny_json())?, "stories/tiny")?
+    book.player.stage = [vn.play.Actor { who: "kai", at: "right", mood: "" }, vn.play.Actor { who: "rin", at: "left", mood: "" }]
+    for c in ["rin", "kai"] { book.portraits.insert("assets/cast/$c/neutral.png", ui.ImageId.external(ui.ExternalSlot { raw: 4 })) }
+    let line = vn.play.Line { who: who.clone(), text: "はい", en: "Yes.", voice: "", notes: [] }
+    book.player.line = .Some(line.clone())
+    book.player.log = []
+    for _ in 0..turn { book.player.log.push(line.clone()) }
+    book.player.fresh = false
+    book.player.shot = .None
+    book
+}
+
+/// The take for `book`, and who is in it, back to front.
+priv fn seen(book: Book) -> (Take, Vec<str>) {
+    let cast = cast_in_frame(book, match book.player.line { .Some(l) => l.who.clone(), .None => "" })
+    let take = take_of(book, cast, false)
+    let who: Vec<str> = []
+    for p in take.people { who.push(cast[p.member].who.clone()) }
+    (take, who)
+}
+
+test "a conversation cuts between its two sides, with both of them now and then" {
+    let (rin, one) = seen(talking("rin", 1)?)
+    assert one == ["rin"] && rin.people[0].x < 0.5 && rin.at_x < 0.5
+    let (kai, other) = seen(talking("kai", 1)?)
+    assert other == ["kai"] && kai.people[0].x > 0.5 && kai.at_x > 0.5
+    // The camera comes in on somebody who goes on speaking.
+    assert seen(talking("rin", 2)?).0.zoom > rin.zoom
+    // A new place shows everyone in it, whoever speaks: the speaker in front.
+    let entering = talking("kai", 1)?
+    entering.player.fresh = true
+    assert seen(entering).1 == ["rin", "kai"]
+}
+
+test "a shot is taken as directed, and one of somebody who is not there is framed as if it were not" {
+    let book = talking("rin", 1)?
+    for (frame, on, expected) in [("wide", "", 2u64), ("two", "", 2), ("close", "kai", 1), ("reverse", "rin", 1), ("low", "kai", 1), ("high", "rin", 1), ("edge", "kai", 1), ("detail", "right", 0)] {
+        book.player.shot = .Some(vn.play.Shot { frame: frame.clone(), on: on.clone() })
+        let (take, who) = seen(book)
+        std.test.assert_msg(who.len() == expected, "$frame has ${who.len()} people")
+        if expected == 1 { std.test.assert_msg(who[0] == on, "$frame on $on shows ${who[0]}") }
+        for p in take.people { assert p.zoom <= CLOSEST && p.x > 0.1 && p.x < 0.9 }
+        assert take.zoom >= 1.0 && take.at_x >= 0.0 && take.at_x <= 1.0 && take.at_y >= 0.0 && take.at_y <= 1.0
+    }
+    let plain = seen(talking("rin", 1)?)
+    book.player.shot = .Some(vn.play.Shot { frame: "close", on: "nobody" })
+    let (take, who) = seen(book)
+    assert take == plain.0 && who == plain.1
+}
+
+test "whoever the story is seen through is never in the picture, and a choice keeps its side clear" {
+    let book = talking("rin", 3)?
+    book.player.eyes = "rin"
+    assert seen(book).1 == ["kai"]
+    book.player.eyes = ""
+    let take = take_of(book, cast_in_frame(book, "rin"), true)
+    assert take.people.len() == 1 && take.people[0].x < 0.3
+}

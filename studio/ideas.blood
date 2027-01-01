@@ -1,0 +1,38 @@
+/// Stories to start from, for a reader who does not know yet what they want to read.
+namespace studio
+
+priv struct Idea {
+    /// What the button says.
+    name: str
+    /// What goes into the request.
+    text: str
+}
+
+/// In an order that puts different kinds of story side by side: the home screen shows a few at a
+/// time.
+priv const IDEAS: [Idea; 24] = [
+    Idea { name: "The last train", text: "Two strangers meet on the last train out of Tokyo. Only one of them remembers yesterday." }
+    Idea { name: "A knight who won't fight", text: "The king orders his best knight to burn a village. She refuses, and has one night to get everyone out." }
+    Idea { name: "The snow woman's inn", text: "An inn in the mountains, closed in by snow. One of the guests is not human, and the innkeeper knows which." }
+    Idea { name: "Noodles at midnight", text: "A tiny ramen shop that opens at midnight. Every customer has a problem, and the cook only ever says three words." }
+    Idea { name: "Door 9", text: "A space station where nobody is allowed to open door 9. Tonight somebody knocks on it, from the inside." }
+    Idea { name: "The missing exam", text: "A school comedy. The exam papers have vanished, and the worst detective in the class takes the case." }
+    Idea { name: "Letters to the sea", text: "An old man writes a letter to the sea every morning. One day the sea writes back." }
+    Idea { name: "First day at work", text: "My first day at a Japanese company. I misunderstand one polite sentence, and it changes everything." }
+    Idea { name: "The vampire's tenant", text: "A student rents a cheap room from a vampire who is lonely, very old, and terrible with computers." }
+    Idea { name: "Gion, 1925", text: "Kyoto in 1925. A waitress and a young scholar find a diary that describes tomorrow." }
+    Idea { name: "The night nurse", text: "A nurse on the night shift. The patient in room 4 tells her the same dream she had last night." }
+    Idea { name: "The demon's festival", text: "A little oni girl sneaks into a human festival. She has until the last lantern goes out to get home." }
+    Idea { name: "The locked tavern", text: "A storm, a tavern, seven travellers and a dead man. Nobody leaves until the witch has asked her questions." }
+    Idea { name: "Grandfather's recipe", text: "A chef tries to cook his grandfather's last dish. One ingredient is missing, and only his rival knows what it is." }
+    Idea { name: "The robot's birthday", text: "A house robot decides that today is its birthday. The family has never thought about it before." }
+    Idea { name: "Lost at Tokyo Station", text: "I am lost at Tokyo Station with a dead phone, and my friend's wedding starts in an hour." }
+    Idea { name: "The prison cell", text: "Two people in one cell. One is innocent, one is a spy, and the reader has to work out which." }
+    Idea { name: "The girl in the library", text: "Every day at four a girl in the library reads the same page. I finally ask her why." }
+    Idea { name: "Ninja retirement", text: "The last ninja wants to retire and open a flower shop. His old master does not agree." }
+    Idea { name: "The prince's double", text: "A poor boy looks exactly like the prince, and is paid to take his place for one dinner." }
+    Idea { name: "Summer by the river", text: "Three friends, the last summer before one of them moves away, and a promise nobody wants to say aloud." }
+    Idea { name: "The detective's mistake", text: "A famous detective accused the wrong man ten years ago. Tonight that man rings her doorbell." }
+    Idea { name: "Two on a bridge", text: "Two people wait on the same bridge for the same person. Neither knows about the other." }
+    Idea { name: "The quiet signal", text: "A radio operator at the edge of the world picks up a voice speaking old Japanese, from a ship lost long ago." }
+]

@@ -24,15 +24,15 @@ The example stays outside the library. For development, source `. ./env.sh`, the
 `blood run studio.main -- fixtures/last-sky` to rebuild and run. The native Windows executable
 is `bin/blood-vn.exe`.
 
-Linux is the tested platform. The code compiles for macOS and Windows, but nobody has run the
-app there yet; the [desktop workflow](.github/workflows/desktop.yml) is set up to build and
-check it on all three.
+The [desktop workflow](.github/workflows/desktop.yml) builds the app, starts it and runs the
+tests on Linux, macOS and Windows. Only on Linux has somebody also sat down and used it.
 
-The app opens on the library. On the left, say what you want to read, pick your JLPT level, a
-length and which agent writes, and press **Write my story**; the agent's draft is checked against
-your level, sent back with its problems if it fails, and opened when it passes. On the right are
-the stories you have written, most recently updated first. The library is empty until you
-write your first story. Click a cover or **Read story** to open it. Covers use the story's own
+The app opens on a new story. Say what you want to read, or click an idea to start from and change
+it. Pick your JLPT level, a length, a point of view and which agent writes, and press **Write my
+story**; the agent's draft is checked against your level, sent back with its problems if it fails,
+and opened when it passes. In the **1st person** you see through the eyes of somebody in the story,
+who is heard and not seen; in the **3rd** you watch everyone; **Any** leaves it to the writer.
+Below are the stories you have written, most recently updated first. Click one to open it. Covers use the story's own
 art, choosing a different cast member or location when the same one already appears on the
 shelf. That never changes the scenes you read.
 
@@ -47,7 +47,7 @@ to resume where you left off, even in the middle of a choice.
 **Click a word** in a line of Japanese to look it up. The entries open beside the stage with the
 inflection undone (見たかった is shown as 見る, -tai, past), and a click anywhere in a katakana or
 kanji word finds the whole word. `S` saves the word with the sentence it came from. A saved word
-you look up again is counted, and **Use my hardest words** in the library puts the ones you
+you look up again is counted, and **Use my hardest words** on the first page puts the ones you
 look up most into the next story.
 
 Lookups need a dictionary in Yomitan's format, and none ships with this repository. Download
@@ -83,22 +83,28 @@ kept in the story itself and in a `CREDITS.md` beside it. A story that is missin
 its title page, with a **Get them** button; a story from before characters were drawn, or one
 whose backgrounds are photographs, has them drawn the same way.
 
-- Characters are played by hand-drawn figures by わたおび, from
-  [わたおきば](https://wataokiba.net/) (free standing art for games and videos). The writer picks
-  one of 36 for each part and writes the character around it, and the app fetches it from the
-  artist's site in five expressions. Its [terms](https://wataokiba.net/利用規約/) allow use in
-  games, free or sold, and cropping; they forbid handing the files on, so the art is not in this
-  repository and must not be added to it, nor a story shared with `assets/cast/` in it. The artist
-  asks to hear from you before commercial use. To recast an older story, set `"figure"` on
+- Characters are played by 107 hand-drawn figures: 71 by くろしろや, from
+  [www.kuroshiroya.com](https://www.kuroshiroya.com/) ([terms](https://www.kuroshiroya.com/p/blog-page_6.html)),
+  and 36 by わたおび, from [わたおきば](https://wataokiba.net/)
+  ([terms](https://wataokiba.net/利用規約/)). The writer casts a whole story from one of the two,
+  so that its people look alike, and writes each character around a figure; the app fetches them
+  from the artist's site in five expressions. Both allow use in games, free or sold, and cropping.
+  They forbid handing the files on, so the art is not in this repository and must not be added to
+  it, nor a story shared with `assets/cast/` in it. わたおび asks to hear from you before commercial
+  use. To recast an older story, set `"figure"` on
   someone in the cast of its `story.json` to an id from `core/figures.blood`, then **Get them**.
-- Places are hand-drawn backgrounds by みんちり, from [みんちりえ](https://min-chi.material.jp/):
-  132 of them, most in day, evening and night. The terms, on each one's page, allow any use in a
-  game and forbid handing the files on, so the same goes for them. An older story takes one with
+- Places are 175 hand-drawn backgrounds, most in day, evening and night and some in rain or snow:
+  132 by みんちり, from [みんちりえ](https://min-chi.material.jp/) (terms on each one's page), 27 by
+  彩 雅介, from [きまぐれアフター](https://gakaisozai.seesaa.net/)
+  ([terms](https://gakaisozai.seesaa.net/article/202102article_1.html)), and 16 by 明宮村, from
+  [WinddorfBlog](https://winddorf.net/archives/free-images-top.html), who asks for the address
+  https://winddorf.net in the credits. All allow use in a game and forbid handing the files on, so
+  the same goes for them. An older story takes one with
   `"place": "living2:night"` on a background in its `story.json`, from `core/places.blood`.
 - For new stories, the writer gets a selection that favors unused characters and places in
   your library. Different lighting still counts as the same place. When choices run low, the
   least-used designs return first. A one-of-a-kind figure such as the robot can appear again.
-- What is not on either list (a spaceship, say) is drawn by a terminal agent you have, in one
+- What is not on either list (the deck of a ship, say) is drawn by a terminal agent you have, in one
   anime style, four at a time; so is everything when **Use hand-drawn characters and places** is
   off in **Settings**. The agent has to be installed and signed in, and each picture counts toward
   your own plan with it. The artist draws the expressions a character needs together on one
@@ -162,10 +168,15 @@ that character. Add `happy.png`, `sad.png`, `angry.png` and `surprised.png` besi
 supply just a missing expression without replacing the original neutral drawing. Use letters
 A–Z or a–z, digits, underscores and hyphens for these folder and file names.
 
-**Directing a scene:** `enter` and `say` take a `mood` that holds until changed. The reader
-centres a lone actor, uses the cast's marks to order a group, moves in on a reaction or a
-longer speech and leaves room for choices. Older dialogue with no directions can show a
+**Directing a scene:** `enter` and `say` take a `mood` that holds until changed. Left to itself
+the camera shows a new place whole, cuts between the two sides of a conversation, moves in on a
+reaction or on somebody who goes on speaking, looks about an empty place and leaves room for
+choices. Older dialogue with no directions can show a
 brief reaction from the words of a line. A change of location clears bystanders.
+A `shot` beat frames the one line after it: `{"do": "shot", "frame": "close", "on": "rin"}`.
+`frame` is `wide`, `two`, `close`, `reverse`, `low`, `high`, `detail` or `edge`; `on` is a
+character, or for a `detail` the `left`, `center` or `right` of the place. Give an entry in
+`starts` an `"eyes": "rin"` to tell the story from there in the first person: Rin is never drawn.
 
 **Sound** is played by the player your desktop already has: the first found of `pw-play`
 (PipeWire), `paplay` (PulseAudio), `ffplay`, `mpv`, `gst-play-1.0`, `afplay` (macOS) and `aplay` (WAV only). To use
@@ -374,7 +385,8 @@ community's.
 
 The code is under the [MIT license](LICENSE), and the example's pictures are
 [CC0](https://creativecommons.org/publicdomain/zero/1.0/). That does not cover what the app fetches
-or talks to: the characters by [Wataokiba](https://wataokiba.net/) and the places by
-[Minchirie](https://min-chi.material.jp/) are downloaded to your computer from the artists' own sites
+or talks to: the characters by [Kuroshiroya](https://www.kuroshiroya.com/) and
+[Wataokiba](https://wataokiba.net/) and the places by [Minchirie](https://min-chi.material.jp/),
+[Kimagure After](https://gakaisozai.seesaa.net/) and [Winddorf](https://winddorf.net) are downloaded to your computer from the artists' own sites
 under their terms and may not be passed on with this project, and each VOICEVOX voice has terms of
 its own. A story's `CREDITS.md` says where its pictures and sounds came from.

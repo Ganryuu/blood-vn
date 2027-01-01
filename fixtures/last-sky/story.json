@@ -41,6 +41,7 @@
       "beats": [
         {"do": "bg", "asset": "bg_hangar"},
         {"do": "music", "asset": "bgm_night"},
+        {"do": "shot", "frame": "wide"},
         {"do": "narrate", "text": "{夜|よる}の{工場|こうじょう}は{静|しず}かだった。", "en": "The factory was quiet at night."},
         {"do": "narrate", "text": "{大|おお}きなロボット「アオ」が、{暗|くら}い{中|なか}に{立|た}っている。", "en": "The great robot \"Ao\" stands in the dark."},
         {"do": "enter", "who": "kai", "at": "right"},
@@ -50,6 +51,7 @@
         {"do": "say", "who": "rin", "text": "うん。{少|すこ}しだけ、アオを{見|み}たかった。", "en": "Yeah. I just wanted to look at Ao for a little while."},
         {"do": "say", "who": "kai", "text": "{明日|あした}、{敵|てき}が{来|く}る。{町|まち}のみんなは、リンを{待|ま}っている。", "en": "Tomorrow the enemy comes. Everyone in town is counting on you, Rin.",
          "notes": [{"word": "敵", "reading": "てき", "meaning": "enemy"}]},
+        {"do": "shot", "frame": "reverse", "on": "rin"},
         {"do": "say", "who": "rin", "text": "…{知|し}っている。", "en": "...I know."}
       ],
       "next": {"kind": "choice", "prompt": "リンはどうする？", "en": "What does Rin do?", "options": [
@@ -61,6 +63,7 @@
       "id": "hangar_truth",
       "act": "act1",
       "beats": [
+        {"do": "shot", "frame": "close", "on": "rin"},
         {"do": "say", "who": "rin", "text": "{本当|ほんとう}は、{怖|こわ}い。{帰|かえ}れないかもしれない。", "en": "Honestly, I'm scared. I might not make it back.",
          "notes": [{"word": "怖い", "reading": "こわい", "meaning": "scary; afraid"}, {"word": "かもしれない", "meaning": "might; maybe"}]},
         {"do": "say", "who": "kai", "text": "{怖|こわ}くていい。{僕|ぼく}が{下|した}から{見|み}ているから。", "en": "It's okay to be scared. I'll be watching from down here."},
@@ -128,6 +131,7 @@
         {"do": "enter", "who": "rin", "at": "left"},
         {"do": "enter", "who": "kai", "at": "right"},
         {"do": "sound", "asset": "sfx_siren"},
+        {"do": "shot", "frame": "low", "on": "haru"},
         {"do": "say", "who": "haru", "text": "{時間|じかん}だ。{敵|てき}は{北|きた}の{空|そら}から{来|く}る。", "en": "It's time. The enemy comes from the northern sky."},
         {"do": "say", "who": "haru", "text": "リン、{町|まち}を{守|まも}れるのは、アオだけだ。", "en": "Rin, only Ao can protect the town.",
          "notes": [{"word": "守る", "reading": "まもる", "meaning": "to protect; to keep (a promise)"}]},
@@ -179,6 +183,7 @@
       "id": "crisis",
       "act": "act2",
       "beats": [
+        {"do": "shot", "frame": "edge", "on": "rin"},
         {"do": "narrate", "text": "その{時|とき}、アオの{左|ひだり}の{腕|うで}が{止|と}まった。", "en": "Just then, Ao's left arm stopped moving."},
         {"do": "say", "who": "rin", "text": "{動|うご}いて！ お{願|ねが}い、{動|うご}いて！", "en": "Move! Please, move!"}
       ],
@@ -262,6 +267,7 @@
         {"do": "sound", "asset": "sfx_wind"},
         {"do": "narrate", "text": "{町|まち}は{守|まも}られた。でも、アオは{帰|かえ}ってこなかった。", "en": "The town was saved. But Ao did not come back."},
         {"do": "enter", "who": "kai", "at": "center"},
+        {"do": "shot", "frame": "high", "on": "kai"},
         {"do": "narrate", "text": "カイは{毎日|まいにち}、{丘|おか}の{上|うえ}で{空|そら}を{見|み}ている。", "en": "Every day, Kai watches the sky from the top of the hill."},
         {"do": "say", "who": "kai", "text": "リン。{今日|きょう}も、{空|そら}は{青|あお}いよ。", "en": "Rin. The sky is blue again today."}
       ],

@@ -34,12 +34,11 @@ priv fn speaker_for(story: vn.story.Story, who: str) -> u64 {
         let style = if c.voice.starts_with("voicevox:") { c.voice[9..] } else { c.voice }
         let selected: Option<u64> = try std.num.parse_u64(style)
         if selected is .Some(id) { return id }
-        match c.figure {
-            "robot" => return 3
-            "grey-cardigan" | "black-hoodie" | "blue-kimono" | "school-uniform-messy" | "school-uniform-neat" | "yukata-man-black-hair" | "yukata-man-white-hair" | "vampire-waistcoat" | "field-coat" | "white-tunic" | "fox-kimono" | "suspenders" | "knit-vest" | "loose-cardigan" => return men[i % 3]
-            "" | "cape-turtleneck" => return ordinary[i % 6]
-            _ => return women[i % 3]
-        }
+        if c.figure == "robot" { return 3 }
+        // Nobody can tell from the picture, or there is none from the lists.
+        let .Some(f) = vn.figures.find(c.figure) else { return ordinary[i % 6] }
+        if f.id == "cape-turtleneck" { return ordinary[i % 6] }
+        return if f.man { men[i % 3] } else { women[i % 3] }
     }
     16
 }

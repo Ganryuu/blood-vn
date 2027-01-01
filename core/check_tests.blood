@@ -52,6 +52,51 @@ test "names that lead nowhere are errors" {
     assert !r.ok
 }
 
+/// The codes and places of what is wrong with the tiny story once `shots` open its first scene.
+priv fn shot_issues(move shots: Vec<Beat>, eyes: str) -> Vec<str> fails { std.json.Bad } {
+    let s = from_json(tiny_json())?
+    for b in s.scenes[0].beats { shots.push(b.clone()) }
+    s.scenes[0].beats = shots
+    s.starts[0].eyes = eyes.clone()
+    check(s, vn.jp.Kanji.standard()).issues.map({ i => "${i.code} ${i.at}" })
+}
+
+test "a shot needs a known frame, and somebody or some part of the place to be on" {
+    assert check(from_json(directed_json())?, vn.jp.Kanji.standard()).issues.is_empty()
+    for frame in FRAMES {
+        assert shot_issues([Beat.Shot { frame: frame.clone(), on: if frame == "detail" { "center" } else { "rin" } }], "")?.is_empty()
+    }
+    let found = shot_issues([
+        Beat.Shot { frame: "zoom", on: "rin" }
+        Beat.Shot { frame: "close", on: "ghost" }
+        Beat.Shot { frame: "two", on: "ghost" }
+        Beat.Shot { frame: "detail", on: "rin" }
+        Beat.Shot { frame: "reverse", on: "" }
+        Beat.Shot { frame: "detail", on: "" }
+        Beat.Shot { frame: "wide", on: "" }
+    ], "")?
+    assert found == [
+        "bad_frame scene hangar, beat 1"
+        "unknown_character scene hangar, beat 2"
+        "unknown_character scene hangar, beat 3"
+        "bad_detail scene hangar, beat 4"
+        "shot_on_nobody scene hangar, beat 5"
+    ]
+}
+
+test "eyes must be somebody's, and a shot on them is a warning only where no other start leads" {
+    assert shot_issues([], "ghost")? == ["unknown_character start rin_route, eyes"]
+    assert shot_issues([Beat.Shot { frame: "close", on: "kai" }], "rin")?.is_empty()
+    assert shot_issues([Beat.Shot { frame: "close", on: "rin" }], "rin")? == ["shot_on_eyes scene hangar, beat 1"]
+
+    let s = from_json(directed_json())?
+    s.starts[0].eyes = "rin"
+    let alone = check(s, vn.jp.Kanji.standard())
+    assert alone.ok && codes(alone) == ["shot_on_eyes"]
+    s.starts.push(Start { id: "outside", scene: "hangar" })
+    assert check(s, vn.jp.Kanji.standard()).issues.is_empty()
+}
+
 test "a loop with no way out is a dead end" {
     let s = from_json(tiny_json())?
     s.scenes[1].next = Next.Goto("alone")
